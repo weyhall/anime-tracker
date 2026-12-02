@@ -1,0 +1,9 @@
+.wrangler/
+wrangler.toml
+node_modules/
+.dev.vars
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.log

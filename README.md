@@ -1,0 +1,142 @@
+# 影视追番看板 (anime-tracker)
+
+基于 **Cloudflare Workers + Cloudflare KV + Workers AI** 构建的单文件、零构建、零外部 npm 依赖的多用户**动漫 / 电影 / 剧集**追番与站内排行看板。
+
+> 在线演示：[https://tv.1007.us.ci](https://tv.1007.us.ci)（访客可直接浏览三频道发现榜单与站内热门排行，注册或登录后即可管理个人追番片单、评分与短评）
+
+---
+
+## 核心功能
+
+### 1. 三频道 · 15 个发现榜单
+- **动漫追番**：当季新番、年度热门、高分口碑、喜剧推荐、剧场版
+- **最新电影**：最新热映、近期热门、高分佳作、欧美大片、日本电影
+- **最新电视剧**：综合热播、欧美剧、国产剧、日剧、韩剧
+- 点击海报卡片即可展开详情弹窗，查看评分、制作/演职信息、中文简介并一键加入个人片单。
+
+### 2. 多级容错数据源与自动中文翻译
+- **Bangumi + Cinemeta 多源容错**：优先请求 Bangumi API（`POST /v0/search/subjects`、官方 `GET /v0/subjects` 目录回退及 `/calendar`），并在异常时自动切换 Cinemeta 兜底。
+- **Workers AI 自动翻译**：绑定 `AI`（`@cf/meta/m2m100-1.2b`）将英文/日文外语简介自动译为中文（支持 MyMemory 回退与 KV 30 天缓存）。
+- **图片反盗链代理**：内置 `/api/img` 安全图片代理（仅放行 `lain.bgm.tv` 与 `img*.doubanio.com`）。
+
+### 3. 个人追番片单管理
+- 支持 **在追 / 想看 / 已看完 / 搁置** 四种状态筛选与一键切换。
+- 支持集数进度追踪（`已看集数 / 总集数`）、1-10 分个人评分、自定义标签与个人短评。
+- 支持 Bangumi 关键词搜索新增、单条/批量一键元数据补全，以及片单 JSON 导入与导出（单账号最多保存 500 条记录）。
+
+### 4. 多用户账号与管理员后台
+- **安全认证**：普通用户采用 `PBKDF2-SHA256`（10 万次迭代 + 随机盐）加密存储密码；会话使用 `HMAC-SHA256` 签名的 `HttpOnly` Cookie（30 天有效期）。
+- **注册模式可控**：内置管理员（`admin`，使用 `ACCESS_PASSWORD` Secret 登录）可在后台切换 **邀请码注册 / 开放注册 / 关闭注册**。
+- **邀请与用户管理**：支持生成带使用上限与备注的邀请码、复制 `/?invite=CODE` 直达注册链接，以及禁用账号、重置用户密码和删除用户。
+
+### 5. 站内热门排行
+- 实时聚合全站启用用户的追番数据，按 **在追人数 + 想看人数** 计算综合热度。
+- 支持按频道筛选（全部 / 动漫 / 电影 / 剧集）与多维排序（综合热度 / 在追人数 / 想看人数 / 站内评分）。
+- 展示 Top 3 领奖台徽章、站内均分及各用户的追番状态、进度、评分与短评。
+
+### 6. 极速加载与多端适配
+- **首屏 SSR 数据水合**：`GET /` 直接注入 `window.__BOOTSTRAP__` 初始数据，消除首屏接口请求瀑布。
+- **多级缓存架构**：Cloudflare Edge Cache (`caches.default`) + KV 缓存 + 客户端内存缓存，配合图片 `preconnect` 与首屏海报高优先级渐进加载。
+- **响应式与主题切换**：内置浅色 / 深色双主题；移动端（`<= 760px`）自动切换为底部悬浮 Dock 导航栏，适配安全区域并自动避让弹窗。
+
+---
+
+## 技术架构与目录结构
+
+全项目采用单文件 Worker 架构，无需打包工具与第三方运行时依赖：
+
+```text
+anime-tracker/
+├── _worker.js            # Cloudflare Worker 主程序（API 路由、SSR HTML/CSS/JS、鉴权、缓存与榜单聚合）
+├── wrangler.example.toml # Wrangler 部署配置模板（已脱敏，部署前复制为 wrangler.toml）
+├── .gitignore            # 忽略本地 wrangler.toml、.wrangler/ 及环境变量文件
+└── README.md             # 项目与看板介绍
+```
+
+### Cloudflare 资源绑定
+| 绑定名 | 类型 | 是否必选 | 用途 |
+| --- | --- | --- | --- |
+| `ANIME_KV` | KV Namespace | 必选 | 存储用户账号、邀请码、个人片单、榜单/详情/翻译缓存与站内排行缓存 |
+| `ACCESS_PASSWORD` | Worker Secret | 必选 | 管理员 `admin` 登录密码，同时作为会话 Cookie 的 HMAC 签名密钥 |
+| `AI` | Workers AI | 可选 | 使用 `@cf/meta/m2m100-1.2b` 自动将外文简介翻译为中文 |
+
+---
+
+## 快速部署指南
+
+### 1. 准备环境
+确保本地已安装 Node.js 与 Wrangler CLI，并已登录 Cloudflare 账号：
+
+```bash
+npm install -g wrangler
+wrangler login
+```
+
+### 2. 克隆仓库并创建配置
+```bash
+git clone https://github.com/weyhall/anime-tracker.git
+cd anime-tracker
+cp wrangler.example.toml wrangler.toml
+```
+
+### 3. 创建 KV 命名空间并填入 ID
+```bash
+wrangler kv namespace create ANIME_KV
+```
+将命令行返回的 `id` 填入 `wrangler.toml` 中的 `YOUR_KV_NAMESPACE_ID`。如需绑定自定义域名，可取消注释 `wrangler.toml` 中的 `[[routes]]` 配置。
+
+### 4. 配置管理员密码 Secret 并部署
+```bash
+wrangler secret put ACCESS_PASSWORD
+wrangler deploy
+```
+部署完成后，访问分配的 `*.workers.dev` 域名（或已绑定的自定义域名），点击右上角登录图标输入用户名 `admin` 与刚设置的 `ACCESS_PASSWORD` 即可进入管理后台。
+
+---
+
+## 主要 API 路由
+
+### 公开浏览与账号认证
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /` | 返回 SSR 水合后的完整看板页面 |
+| `GET /api/health` | 返回 KV、AI 绑定状态与当前注册模式 |
+| `GET /api/me` | 获取当前登录态与系统注册模式 |
+| `POST /api/login` | 登录（支持 `admin` 或普通用户名）并下发会话 Cookie |
+| `POST /api/register` | 新用户注册（按后台配置校验开放/邀请码/关闭模式） |
+| `POST /api/logout` | 退出登录并清除会话 Cookie |
+| `GET /api/discover/list` | 获取指定频道与子榜单列表（Edge Cache + KV 缓存） |
+| `GET /api/discover/detail` | 获取 Bangumi / Cinemeta 条目详情（自动翻译中文简介） |
+| `GET /api/rankings` | 获取全站「站内排行」聚合榜单 |
+| `GET /api/img` | 受信海报图片反盗链代理 |
+
+### 个人片单与元数据（需登录）
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/anime` | 获取当前用户的个人片单列表 |
+| `POST /api/anime` | 新增片单条目 |
+| `PATCH /api/anime/:id` | 更新条目状态、进度、评分、标签或短评 |
+| `DELETE /api/anime/:id` | 删除指定条目 |
+| `POST /api/anime/:id/enrich` | 从 Bangumi 拉取并补全单条元数据 |
+| `POST /api/anime/enrich-all` | 批量补全片单内缺失的动漫元数据 |
+| `POST /api/anime/import` | 导入片单 JSON 数据 |
+| `GET /api/bgm/search` | 搜索 Bangumi 条目并返回中文简介 |
+| `POST /api/account/password` | 普通用户修改个人登录密码 |
+
+### 管理员后台（需 `admin` 角色）
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/admin/overview` | 获取注册模式、邀请码列表与用户统计概览 |
+| `PATCH /api/admin/settings` | 切换注册模式（`invite` / `open` / `closed`） |
+| `POST /api/admin/invites` | 生成随机或自定义邀请码 |
+| `DELETE /api/admin/invites/:code` | 删除指定邀请码 |
+| `PATCH /api/admin/users/:username` | 启用/禁用用户或重置用户密码 |
+| `DELETE /api/admin/users/:username` | 删除用户及其个人片单并刷新排行缓存 |
+
+---
+
+## 安全与隐私说明
+
+- **配置脱敏**：真实 `wrangler.toml`（含个人 KV Namespace ID 与域名路由）以及 `.wrangler/` 已加入 `.gitignore`，仓库仅提供 `wrangler.example.toml` 模板。
+- **凭据隔离**：管理员密码与会话密钥通过 Cloudflare Worker Secret（`ACCESS_PASSWORD`）注入，不存在于源码仓库中。
+- **排行数据隔离**：`/api/rankings` 仅对外聚合公开片单字段（标题、状态、集数进度、评分、短评与用户名），不读取也不返回任何密码哈希、盐值或邀请码信息。
