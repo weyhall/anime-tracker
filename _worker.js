@@ -56,12 +56,17 @@ const DISCOVER_COLLECTIONS = {
 // ---------------------------------------------------------------------------
 const PLAY_SOURCES = [
   { key: "modu", name: "魔都资源", api: "https://caiji.moduapi.cc/api.php/provide/vod/", enabled: true },
-  { key: "bdzy", name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/", enabled: true },
+  // 百度资源的 m3u8 域名 b3.bdzybf22.com 不返回 Access-Control-Allow-Origin，
+  // 浏览器端必然被 CORS 拦截并往控制台打红字。虽然播放器会自动切到下一个源，
+  // 但为了控制台干净直接关闭；若日后其域名放开了 CORS，改回 true 即可。
+  { key: "bdzy", name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/", enabled: false },
   { key: "360zy", name: "360资源", api: "https://www.360zy.com/api.php/provide/vod/", enabled: true },
   { key: "ffzy", name: "非凡资源", api: "https://ffzy5.tv/api.php/provide/vod/", enabled: false },
   { key: "bfzy", name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/", enabled: false },
 ];
-const PLAY_SEARCH_CACHE_KEY = "cache_play_search_v1:";
+// 源开关变更时递增，作为缓存命名空间的一部分，避免旧缓存继续返回已下线源的地址
+const PLAY_SOURCES_VERSION = "v2";
+const PLAY_SEARCH_CACHE_KEY = "cache_play_search_" + PLAY_SOURCES_VERSION + ":";
 const PLAY_SEARCH_TTL_SECONDS = 21600; // 6 小时
 
 function normalizeTitleForMatch(raw) {
@@ -7596,7 +7601,9 @@ function renderHtml(bootstrap = null) {
 
     /* ================= 播放核心（详情内嵌播放器） ================= */
 
-    const PLAY_CACHE_PREFIX = "anime_play_cache_v1:";
+    // 源开关一变就换命名空间，旧缓存自然失效（与后端 PLAY_SOURCES_VERSION 保持同值）
+    const PLAY_CACHE_VERSION = "v2";
+    const PLAY_CACHE_PREFIX = "anime_play_cache_" + PLAY_CACHE_VERSION + ":";
     const PLAY_PROGRESS_LS = "anime_play_progress_v1";
     const PLAY_SEEN_PREFIX = "anime_ep_seen_v1:";
 
@@ -7744,6 +7751,20 @@ function renderHtml(bootstrap = null) {
 
     /* ---------- 搜索缓存（sessionStorage，刷新后仍可秒开） ---------- */
 
+    // 已下线片源：source 键名 + URL 域名，命中任一即视为脏缓存丢弃
+    const DEAD_SOURCE_KEYS = ["bdzy"];
+    const DEAD_SOURCE_HOSTS = ["bdzybf22.com"];
+
+    function cacheEntryIsStale(obj) {
+      const results = (obj && obj.results) || [];
+      return results.some((r) => {
+        if (DEAD_SOURCE_KEYS.includes(String(r.source || ""))) return true;
+        let urls = [];
+        try { urls = flattenEps(r).map((e) => String(e.url || "")); } catch { return false; }
+        return urls.some((u) => DEAD_SOURCE_HOSTS.some((h) => u.includes(h)));
+      });
+    }
+
     function readSearchCache(kw) {
       try {
         const raw = sessionStorage.getItem(PLAY_CACHE_PREFIX + kw.toLowerCase());
@@ -7751,6 +7772,8 @@ function renderHtml(bootstrap = null) {
         const obj = JSON.parse(raw);
         if (!obj || !Array.isArray(obj.results)) return null;
         if (Date.now() - Number(obj.ts || 0) > 30 * 60 * 1000) return null;
+        // 老版本缓存里可能还留着已下线片源，直接作废重新搜
+        if (cacheEntryIsStale(obj)) return null;
         return obj;
       } catch {
         return null;
