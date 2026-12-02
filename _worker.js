@@ -1978,21 +1978,21 @@ async function buildInitialBootstrap(request, env) {
     };
   }
 
-  const [animeCache, cachedRanking] = await Promise.all([
-    env.ANIME_KV ? env.ANIME_KV.get("cache_bgm_discover_v2_anime_season_0_18", "json") : Promise.resolve(null),
-    env.ANIME_KV ? env.ANIME_KV.get(RANKING_CACHE_KEY, "json") : Promise.resolve(null),
-  ]);
+  const animeCache = env.ANIME_KV
+    ? await env.ANIME_KV.get("cache_bgm_discover_v2_anime_season_0_18", "json")
+    : null;
   const initialAnime =
     animeCache?.data && Array.isArray(animeCache.data.items) && animeCache.data.items.length > 0
       ? animeCache.data
       : null;
 
+  // 注意：站内排行含其他用户的追番数据，游客 bootstrap 不下发（必须登录后走 /api/rankings）
   return {
     authenticated: false,
     user: null,
     registrationMode: authCfg.registrationMode,
     initialDiscover: initialAnime ? { anime_season: initialAnime } : null,
-    rankings: cachedRanking && Array.isArray(cachedRanking.items) ? cachedRanking : null,
+    rankings: null,
   };
 }
 
@@ -4263,6 +4263,57 @@ function renderHtml(bootstrap = null) {
       .player-title { font-size: 14px; }
     }
 
+    /* 游客登录引导（排行 / 片单 / 播放受限时统一使用） */
+    .login-gate {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+      padding: 44px 24px 48px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+    .login-gate svg {
+      width: 42px;
+      height: 42px;
+      padding: 9px;
+      box-sizing: border-box;
+      border-radius: 13px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      margin-bottom: 2px;
+    }
+    .login-gate h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      letter-spacing: -0.01em;
+    }
+    .login-gate p {
+      margin: 0;
+      max-width: 34em;
+      font-size: 12.5px;
+      line-height: 1.7;
+      color: var(--muted);
+    }
+    .login-gate-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 9px;
+      margin-top: 8px;
+    }
+    .login-gate-actions button { min-width: 92px; }
+    @media (max-width: 760px) {
+      .login-gate { padding: 34px 18px 38px; }
+      .login-gate-actions { width: 100%; }
+      .login-gate-actions button { flex: 1 1 0; }
+    }
+
     .detail-progress {
       padding: 12px 14px;
       border-radius: 13px;
@@ -5586,6 +5637,9 @@ function renderHtml(bootstrap = null) {
       rankingView.classList.toggle("hidden", !isRanking);
       discoverView.classList.toggle("hidden", !showDiscover);
       libraryView.classList.toggle("hidden", !showLibrary);
+      // 游客看不到排行数据，隐藏上方的排序/筛选工具条，只留登录引导
+      const rankToolbar = document.querySelector(".ranking-toolbar");
+      if (rankToolbar) rankToolbar.classList.toggle("hidden", !currentUser);
       viewSwitch.classList.toggle("hidden", !showLibrary || !currentUser);
     }
 
@@ -5627,6 +5681,16 @@ function renderHtml(bootstrap = null) {
     }
 
     async function loadRankings(refresh = false) {
+      if (!currentUser) {
+        // 游客不请求排行接口，直接渲染登录引导
+        rankingState.loaded = false;
+        rankingState.items = [];
+        if (activeChannel === "ranking") {
+          renderSummary();
+          renderRankingPanel();
+        }
+        return;
+      }
       if (rankingState.loading) return;
       rankingState.loading = true;
       rankingState.error = "";
@@ -5635,7 +5699,7 @@ function renderHtml(bootstrap = null) {
       rankingDirtyBypass = false;
       try {
         const data = await api(
-          "/api/rankings?refresh=" + (refresh && currentUser ? "1" : "0"),
+          "/api/rankings?refresh=" + (refresh ? "1" : "0"),
           bypass ? { cache: "no-store" } : {}
         );
         rankingState.items = Array.isArray(data.items) ? data.items : [];
@@ -5662,6 +5726,33 @@ function renderHtml(bootstrap = null) {
       });
 
       rankingList.innerHTML = "";
+
+      // 游客：不展示任何排行数据，只给登录引导
+      if (!currentUser) {
+        const gate = document.createElement("div");
+        gate.className = "login-gate";
+        gate.innerHTML =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+          '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' +
+          '<h3>站内排行仅限登录用户查看</h3>' +
+          '<p>登录后可查看全站追番热度、在追人数与站内评分排行。</p>';
+        const actions = document.createElement("div");
+        actions.className = "login-gate-actions";
+        const loginBtn = document.createElement("button");
+        loginBtn.type = "button";
+        loginBtn.className = "primary";
+        loginBtn.textContent = "登录";
+        loginBtn.addEventListener("click", () => openAuthModal("login"));
+        const regBtn = document.createElement("button");
+        regBtn.type = "button";
+        regBtn.textContent = "注册新账号";
+        regBtn.addEventListener("click", () => openAuthModal("register"));
+        actions.append(loginBtn, regBtn);
+        gate.appendChild(actions);
+        rankingList.appendChild(gate);
+        return;
+      }
+
       if (rankingState.loading && rankingState.items.length === 0) {
         for (let i = 0; i < 5; i++) {
           const sk = document.createElement("div");
@@ -5898,6 +5989,10 @@ function renderHtml(bootstrap = null) {
 
     function renderSummary() {
       if (activeChannel === "ranking") {
+        if (!currentUser) {
+          summaryLine.textContent = "站内热追排行 · 登录后可查看全站追番热度与在追人数";
+          return;
+        }
         const shownCount = getFilteredRankedItems().length;
         summaryLine.textContent =
           "站内热追排行 · 统计 " +
@@ -7430,11 +7525,23 @@ function renderHtml(bootstrap = null) {
     }
 
     /**
+     * 统一拦截：播放 / 排行 / 片单均仅限登录用户
+     * @returns {boolean} true 表示已拦截（需要登录）
+     */
+    function requireLogin(actionHint = "该功能") {
+      if (currentUser) return false;
+      showToast("请先登录或注册后再" + actionHint);
+      openAuthModal("login");
+      return true;
+    }
+
+    /**
      * 打开播放：先搜索，再决定直接播 / 让用户选
      * @param {string} title 片名
      * @param {object} [opts] { preferSource, episode }
      */
     async function startPlayByTitle(title, opts = {}) {
+      if (requireLogin("使用播放功能")) return;
       const kw = playSearchKeyword(title) || title;
       if (!kw) {
         showToast("片名为空，无法搜索播放资源");
@@ -7684,6 +7791,10 @@ function renderHtml(bootstrap = null) {
       if (activeDetailMode === "discover" && activeDiscoverDetail?.base) {
         renderDiscoverDetail(activeDiscoverDetail.base, activeDiscoverDetail.detail, false);
       }
+      // 登录态下才允许拉排行；之前游客阶段已把缓存清空，这里补一次
+      if (!rankingState.loaded) {
+        loadRankings(false);
+      }
     }
 
     document.getElementById("pwToggleBtn").addEventListener("click", () => {
@@ -7766,6 +7877,7 @@ function renderHtml(bootstrap = null) {
 
     function switchChannel(next) {
       if (!next || next === activeChannel) return;
+      // 站内排行：游客也可进入，但只看到登录引导页（数据由服务端拦截，不会下发）
       activeChannel = next;
       activeStatus = "全部";
       activeTag = "";
@@ -7814,6 +7926,7 @@ function renderHtml(bootstrap = null) {
       btn.addEventListener("click", () => {
         const next = btn.dataset.subview;
         if (!next || next === activeSubView) return;
+        // 个人片单：游客可切换，但只渲染登录引导卡（数据由服务端拦截）
         activeSubView = next;
         activeStatus = "全部";
         activeTag = "";
@@ -8550,6 +8663,12 @@ function renderHtml(bootstrap = null) {
       closeAdminModal();
       closeChangePwModal();
       syncAuthUI();
+      // 退出后清空排行缓存，并离开受限频道
+      rankingState.items = [];
+      rankingState.activeUserCount = 0;
+      rankingState.totalTitles = 0;
+      rankingState.loaded = false;
+      if (activeChannel === "ranking") activeChannel = "anime";
       activeSubView = "discover";
       render();
       const st = discoverState[activeChannel];
@@ -8883,14 +9002,18 @@ export default {
       }
 
       if (pathname === "/api/play/search" && method === "GET") {
+        // 播放资源仅限登录用户使用
+        if (!user) {
+          return jsonResponse({ error: "请先登录或注册后再使用播放功能" }, 401);
+        }
         const kw = (url.searchParams.get("kw") || "").trim();
         if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
         if (kw.length > 60) return jsonResponse({ error: "关键词过长" }, 400);
-        const refresh = Boolean(user) && url.searchParams.get("refresh") === "1";
+        const refresh = url.searchParams.get("refresh") === "1";
         try {
           const data = await searchPlaySources(env, kw, refresh);
           return jsonResponse(data, 200, {
-            "Cache-Control": "public, max-age=120, stale-while-revalidate=600",
+            "Cache-Control": "private, max-age=120",
           });
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
@@ -8996,21 +9119,19 @@ export default {
         }
       }
 
+      if (!user) {
+        return jsonResponse({ error: "未授权，请先登录" }, 401);
+      }
+
       if (pathname === "/api/rankings" && method === "GET") {
-        const refresh = Boolean(user) && url.searchParams.get("refresh") === "1";
+        const refresh = url.searchParams.get("refresh") === "1";
         try {
           const data = await computeCommunityRankings(env, refresh);
-          const headers = refresh
-            ? {}
-            : { "Cache-Control": "public, max-age=30, stale-while-revalidate=120" };
-          return jsonResponse(data, 200, headers);
+          // 站内排行含其他用户的追番数据，只允许登录用户读取，禁止公共缓存
+          return jsonResponse(data, 200, refresh ? {} : { "Cache-Control": "private, max-age=30" });
         } catch (err) {
           return jsonResponse({ error: err.message }, 500);
         }
-      }
-
-      if (!user) {
-        return jsonResponse({ error: "未授权，请先登录" }, 401);
       }
 
       if (pathname === "/api/account/password" && method === "POST") {

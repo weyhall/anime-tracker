@@ -2,7 +2,7 @@
 
 基于 **Cloudflare Workers + Cloudflare KV + Workers AI** 构建的单文件、零构建、零外部 npm 依赖的多用户**动漫 / 电影 / 剧集**追番与站内排行看板。
 
-> 在线演示：[https://tv.1007.us.ci](https://tv.1007.us.ci)（访客可直接浏览三频道发现榜单与站内热门排行，注册或登录后即可管理个人追番片单、评分与短评）
+> 在线演示：[https://tv.1007.us.ci](https://tv.1007.us.ci)（访客可直接浏览三频道发现榜单；**在线播放、站内排行与个人片单仅限登录 / 注册用户**使用）
 
 ---
 
@@ -29,12 +29,31 @@
 - **注册模式可控**：内置管理员（`admin`，使用 `ACCESS_PASSWORD` Secret 登录）可在后台切换 **邀请码注册 / 开放注册 / 关闭注册**。
 - **邀请与用户管理**：支持生成带使用上限与备注的邀请码、复制 `/?invite=CODE` 直达注册链接，以及禁用账号、重置用户密码和删除用户。
 
-### 5. 站内热门排行
+### 5. 站内热门排行（需登录）
 - 实时聚合全站启用用户的追番数据，按 **在追人数 + 想看人数** 计算综合热度。
 - 支持按频道筛选（全部 / 动漫 / 电影 / 剧集）与多维排序（综合热度 / 在追人数 / 想看人数 / 站内评分）。
 - 展示 Top 3 领奖台徽章、站内均分及各用户的追番状态、进度、评分与短评。
+- **仅登录用户可见**：`/api/rankings` 对游客返回 401，SSR 水合也不下发排行数据；游客进入该频道只会看到登录引导页。
 
-### 6. 极速加载与多端适配
+### 6. 在线播放（需登录）
+- **海报悬浮播放按钮**：鼠标悬停在任意海报上即出现播放键（触屏设备常显），点击直接开始搜索并播放；个人片单网格中的缩略图也有同款小按钮。
+- **详情页播放入口**：详情弹窗底部提供「立即播放」，与海报按钮走同一条播放链路。
+- **三源聚合搜索**：并行请求魔都资源 / 百度资源 / 360 资源三个 MacCMS 采集站，按标题归一化打分排序（精确 > 前缀 > 包含），KV 缓存 6 小时。
+- **HLS 播放器**：按需注入 `hls.js`，原生支持 `application/vnd.apple.mpegurl` 的浏览器走原生播放。支持多线路切换、剧集列表与断点续播提示。
+- **失败自动切源**：当前线路 manifest / 分片加载失败时自动跳到下一个片源，全部失败才提示无可用资源。
+
+```js
+// 采集站注册表（_worker.js 顶部），可自行增删
+const PLAY_SOURCES = [
+  { key: "modu",  name: "魔都资源", api: "https://caiji.moduapi.cc/api.php/provide/vod/",        enabled: true },
+  { key: "bdzy",  name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/",        enabled: true },
+  { key: "360zy", name: "360资源",  api: "https://www.360zy.com/api.php/provide/vod/",           enabled: true },
+  { key: "ffzy",  name: "非凡资源", api: "https://ffzy5.tv/api.php/provide/vod/",               enabled: false },
+  { key: "bfzy",  name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/",            enabled: false },
+];
+```
+
+### 7. 极速加载与多端适配
 - **首屏 SSR 数据水合**：`GET /` 直接注入 `window.__BOOTSTRAP__` 初始数据，消除首屏接口请求瀑布。
 - **多级缓存架构**：Cloudflare Edge Cache (`caches.default`) + KV 缓存 + 客户端内存缓存，配合图片 `preconnect` 与首屏海报高优先级渐进加载。
 - **响应式与主题切换**：内置浅色 / 深色双主题；移动端（`<= 760px`）自动切换为底部悬浮 Dock 导航栏，适配安全区域并自动避让弹窗。
@@ -107,8 +126,13 @@ wrangler deploy
 | `POST /api/logout` | 退出登录并清除会话 Cookie |
 | `GET /api/discover/list` | 获取指定频道与子榜单列表（Edge Cache + KV 缓存） |
 | `GET /api/discover/detail` | 获取 Bangumi / Cinemeta 条目详情（自动翻译中文简介） |
-| `GET /api/rankings` | 获取全站「站内排行」聚合榜单 |
 | `GET /api/img` | 受信海报图片反盗链代理 |
+
+### 受限功能（需登录，游客返回 `401`）
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/rankings` | 获取全站「站内排行」聚合榜单（含他人追番数据，不公开缓存） |
+| `GET /api/play/search` | 聚合搜索播放资源（`kw` 关键词，`refresh=1` 强制刷新缓存） |
 
 ### 个人片单与元数据（需登录）
 | 方法与路径 | 说明 |
@@ -140,3 +164,5 @@ wrangler deploy
 - **配置脱敏**：真实 `wrangler.toml`（含个人 KV Namespace ID 与域名路由）以及 `.wrangler/` 已加入 `.gitignore`，仓库仅提供 `wrangler.example.toml` 模板。
 - **凭据隔离**：管理员密码与会话密钥通过 Cloudflare Worker Secret（`ACCESS_PASSWORD`）注入，不存在于源码仓库中。
 - **排行数据隔离**：`/api/rankings` 仅对外聚合公开片单字段（标题、状态、集数进度、评分、短评与用户名），不读取也不返回任何密码哈希、盐值或邀请码信息。
+- **访问边界**：站内排行、个人片单与在线播放均要求登录态。排行接口对游客直接返回 `401`，SSR `window.__BOOTSTRAP__` 也不再向游客下发排行快照；前端在游客进入这些区域时只渲染登录引导页，不请求也不展示任何受限数据。
+- **播放源说明**：播放资源来自第三方公开采集站，站点仅提供索引与播放能力，不存储、不转存任何视频文件。
