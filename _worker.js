@@ -43,6 +43,165 @@ const DISCOVER_COLLECTIONS = {
   tv_kr: { mediaType: "tv", label: "韩剧" },
 };
 
+// ---------------------------------------------------------------------------
+// 播放资源（第三方采集站）
+// 均遵循 MacCMS 通用采集协议：/api.php/provide/vod/?ac=videolist&wd=<关键词>
+// 返回 { list: [{ vod_name, vod_year, vod_play_url, ... }] }，
+// vod_play_url 形如 "第01集$https://.../index.m3u8#第02集$https://.../index.m3u8"，
+// 多播放源之间用 "$$$" 分隔。所有源均已实测支持 CORS(ACAO: *)，
+// 因此浏览器可直接用 hls.js 播放，无需 Worker 中转。
+// 新增/替换源只需改这个数组；enabled:false 可临时下线某一家。
+// ---------------------------------------------------------------------------
+const PLAY_SOURCES = [
+  { key: "modu", name: "魔都资源", api: "https://caiji.moduapi.cc/api.php/provide/vod/", enabled: true },
+  { key: "bdzy", name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/", enabled: true },
+  { key: "360zy", name: "360资源", api: "https://www.360zy.com/api.php/provide/vod/", enabled: true },
+  { key: "ffzy", name: "非凡资源", api: "https://ffzy5.tv/api.php/provide/vod/", enabled: false },
+  { key: "bfzy", name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/", enabled: false },
+];
+const PLAY_SEARCH_CACHE_KEY = "cache_play_search_v1:";
+const PLAY_SEARCH_TTL_SECONDS = 21600; // 6 小时
+
+function normalizeTitleForMatch(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[\s\u3000]/g, "")
+    .replace(/[：:·・,，.。!！?？'"“”‘’《》()（）\[\]【】\-—–_/\\|~～]/g, "")
+    .replace(/(国语|粤语|日语|英语|中字|高清|蓝光|完整版|未删减|第[一二三四五六七八九十\d]+季)/g, "")
+    .trim();
+}
+
+function scoreTitleMatch(target, candidate) {
+  const a = normalizeTitleForMatch(target);
+  const b = normalizeTitleForMatch(candidate);
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  if (b.startsWith(a) || a.startsWith(b)) {
+    const shorter = Math.min(a.length, b.length);
+    const longer = Math.max(a.length, b.length);
+    return 70 + Math.round((shorter / longer) * 25);
+  }
+  if (b.includes(a)) {
+    return 55 + Math.round((a.length / b.length) * 20);
+  }
+  return 0;
+}
+
+function parsePlayEpisodes(vodPlayUrl) {
+  const groups = [];
+  for (const groupRaw of String(vodPlayUrl || "").split("$$$")) {
+    const episodes = [];
+    for (const piece of groupRaw.split("#")) {
+      const trimmed = piece.trim();
+      if (!trimmed) continue;
+      const sepIdx = trimmed.indexOf("$");
+      let label = "";
+      let url = trimmed;
+      if (sepIdx >= 0) {
+        label = trimmed.slice(0, sepIdx).trim();
+        url = trimmed.slice(sepIdx + 1).trim();
+      }
+      if (!/^https?:\/\//i.test(url)) continue;
+      episodes.push({ label: label || "第" + (episodes.length + 1) + "集", url });
+    }
+    if (episodes.length > 0) groups.push(episodes);
+  }
+  return groups;
+}
+
+async function searchOnePlaySource(source, keyword) {
+  const target =
+    source.api + "?ac=videolist&wd=" + encodeURIComponent(keyword) + "&pg=1";
+  let res;
+  try {
+    res = await fetch(target, {
+      headers: {
+        "User-Agent": DOUBAN_UA,
+        Accept: "application/json, text/plain, */*",
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+  } catch {
+    return [];
+  }
+  if (!res.ok) return [];
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(data?.list) ? data.list : [];
+  const out = [];
+  for (const row of list) {
+    const title = String(row.vod_name || "").trim();
+    if (!title) continue;
+    const groups = parsePlayEpisodes(row.vod_play_url);
+    if (groups.length === 0) continue;
+    const score = scoreTitleMatch(keyword, title);
+    if (score <= 0) continue;
+    out.push({
+      source: source.key,
+      sourceName: source.name,
+      title,
+      year: String(row.vod_year || "").trim(),
+      area: String(row.vod_area || "").trim(),
+      score, // 标题相似度，用于排序（不对外暴露为评分）
+      remarks: String(row.vod_remarks || "").trim(),
+      typeName: String(row.type_name || "").trim(),
+      updatedAt: String(row.vod_time || "").trim(),
+      groups,
+    });
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out.slice(0, 6);
+}
+
+async function searchPlaySources(env, keyword, refresh = false) {
+  const kw = String(keyword || "").trim();
+  if (!kw) return { keyword: "", results: [], errors: [] };
+  const cacheKey = PLAY_SEARCH_CACHE_KEY + kw.toLowerCase();
+  if (!refresh && env?.ANIME_KV) {
+    try {
+      const cached = await env.ANIME_KV.get(cacheKey, "json");
+      if (cached && Array.isArray(cached.results)) return cached;
+    } catch {
+      // 缓存读失败不影响主流程
+    }
+  }
+
+  const active = PLAY_SOURCES.filter((s) => s.enabled);
+  const settled = await Promise.all(
+    active.map((s) =>
+      searchOnePlaySource(s, kw).catch(() => [])
+    )
+  );
+  const results = [];
+  const errors = [];
+  settled.forEach((list, idx) => {
+    if (list.length === 0) errors.push(active[idx].name);
+    else results.push(...list);
+  });
+  // 跨源统一按「标题相似度」排序，同分时保持源内顺序
+  results.sort((a, b) => b.score - a.score);
+  const payload = {
+    keyword: kw,
+    results: results.slice(0, 30),
+    errors,
+    fetchedAt: Date.now(),
+  };
+  if (env?.ANIME_KV && payload.results.length > 0) {
+    try {
+      await env.ANIME_KV.put(cacheKey, JSON.stringify(payload), {
+        expirationTtl: PLAY_SEARCH_TTL_SECONDS,
+      });
+    } catch {
+      // 写入失败忽略
+    }
+  }
+  return payload;
+}
+
 const SEED_ITEMS = [
   {
     id: "seed-makeine",
@@ -3313,6 +3472,7 @@ function renderHtml(bootstrap = null) {
       flex: 1;
     }
     .poster-thumb {
+      position: relative;
       width: 70px;
       height: 98px;
       border-radius: 11px;
@@ -3805,6 +3965,302 @@ function renderHtml(bootstrap = null) {
       border-color: transparent;
       color: var(--green);
       font-weight: 650;
+    }
+
+    /* ---------------- 播放：海报悬浮按钮 ---------------- */
+    .poster-play-btn {
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      border: none !important;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 3;
+      cursor: pointer;
+      color: #fff;
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.35), inset 0 0 0 1.5px rgba(255, 255, 255, 0.55);
+      opacity: 0;
+      transform: scale(0.82);
+      transition: opacity 0.18s ease, transform 0.18s ease, background 0.18s ease;
+      pointer-events: none;
+    }
+    .poster-play-btn svg {
+      width: 24px;
+      height: 24px;
+      margin-left: 3px;
+      fill: currentColor;
+      display: block;
+    }
+    .poster-card:hover .poster-play-btn,
+    .poster-wall-card:hover .poster-play-btn,
+    .poster-play-btn:focus-visible {
+      opacity: 1;
+      transform: scale(1);
+      pointer-events: auto;
+    }
+    .poster-play-btn:hover {
+      background: var(--accent);
+      box-shadow: 0 8px 26px rgba(91, 108, 249, 0.45), inset 0 0 0 1.5px rgba(255, 255, 255, 0.6);
+    }
+    .poster-play-btn.loading { pointer-events: none; }
+    .poster-play-btn.loading svg { display: none; }
+    .poster-play-btn.mini {
+      width: 28px;
+      height: 28px;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+    }
+    .poster-play-btn.mini svg { width: 13px; height: 13px; margin-left: 1.5px; }
+    .anime-card:hover .poster-play-btn.mini { opacity: 1; transform: scale(1); pointer-events: auto; }
+    .poster-play-btn.loading::after {
+      content: "";
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #fff;
+      animation: playspin 0.7s linear infinite;
+    }
+    @keyframes playspin { to { transform: rotate(360deg); } }
+    /* 触屏设备没有 hover，直接常驻显示 */
+    @media (hover: none) {
+      .poster-play-btn {
+        opacity: 1;
+        transform: scale(1);
+        pointer-events: auto;
+        width: 44px;
+        height: 44px;
+      }
+      .poster-play-btn svg { width: 20px; height: 20px; }
+    }
+
+    /* ---------------- 播放：详情页播放面板 ---------------- */
+    .play-panel {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface-soft);
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .play-panel-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .play-panel-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .play-panel-title svg { width: 15px; height: 15px; color: var(--accent); }
+    .play-panel-status {
+      font-size: 12px;
+      color: var(--muted);
+      margin-right: auto;
+    }
+    .play-panel-status.error { color: var(--danger); }
+    .play-src-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 10px 14px 0;
+    }
+    .play-src-tab {
+      font-size: 12px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+    .play-src-tab:hover { border-color: var(--border-strong); color: var(--text); }
+    .play-src-tab.active {
+      background: var(--accent-soft);
+      border-color: rgba(91, 108, 249, 0.35);
+      color: var(--accent);
+    }
+    .play-stage {
+      position: relative;
+      background: #05070d;
+      aspect-ratio: 16 / 9;
+      width: 100%;
+    }
+    .play-stage video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #05070d;
+    }
+    .play-stage-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: rgba(255, 255, 255, 0.72);
+      font-size: 13px;
+      text-align: center;
+      padding: 16px;
+    }
+    .play-stage-empty svg { width: 34px; height: 34px; opacity: 0.55; }
+    .play-eps {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 11px 14px 12px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .play-eps:empty { display: none; }
+    .play-ep-btn {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-weight: 600;
+      min-width: 42px;
+    }
+    .play-ep-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .play-ep-btn.active {
+      background: var(--accent-grad);
+      border-color: transparent;
+      color: #fff;
+      box-shadow: 0 3px 10px rgba(91, 108, 249, 0.3);
+    }
+    .play-empty-hint {
+      padding: 16px 14px;
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    /* 全屏播放弹窗 */
+    .player-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(5, 8, 16, 0.92);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .player-backdrop.hidden { display: none; }
+    .player-shell {
+      width: min(1180px, 100%);
+      max-height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .player-topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: #fff;
+    }
+    .player-title {
+      font-size: 15px;
+      font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .player-sub {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.6);
+      margin-right: auto;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .player-close {
+      margin-left: auto;
+      width: 32px;
+      height: 32px;
+      flex: none;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.18) !important;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .player-close:hover { background: rgba(255, 255, 255, 0.2); }
+    .player-close svg { width: 16px; height: 16px; }
+    .player-video-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .player-video-wrap video { width: 100%; height: 100%; display: block; background: #000; }
+    .player-srcbar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .player-srcbar .play-src-tab {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.14);
+      color: rgba(255, 255, 255, 0.78);
+    }
+    .player-srcbar .play-src-tab.active {
+      background: rgba(91, 108, 249, 0.9);
+      border-color: transparent;
+      color: #fff;
+    }
+    .player-eps {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      max-height: 92px;
+      overflow-y: auto;
+    }
+    .player-eps .play-ep-btn {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.14);
+      color: rgba(255, 255, 255, 0.85);
+    }
+    .player-eps .play-ep-btn.active {
+      background: var(--accent-grad);
+      border-color: transparent;
+      color: #fff;
+    }
+    .player-tip {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.5);
+      line-height: 1.5;
+    }
+    @media (max-width: 760px) {
+      .player-backdrop { padding: 0; align-items: stretch; }
+      .player-shell { gap: 8px; padding: 10px; }
+      .player-video-wrap { border-radius: 10px; }
+      .player-title { font-size: 14px; }
     }
 
     .detail-progress {
@@ -4414,6 +4870,10 @@ function renderHtml(bootstrap = null) {
         <div class="detail-footer">
           <a id="detailExtLink" class="ext-link hidden" target="_blank" rel="noopener noreferrer">查看外部条目 ↗</a>
           <div style="display:flex;gap:8px;margin-left:auto;flex-wrap:wrap;">
+            <button type="button" id="detailPlayNowBtn" class="primary hidden">
+              <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20" fill="currentColor" stroke="none"/></svg>
+              <span>立即播放</span>
+            </button>
             <button type="button" id="detailCollectWantBtn" class="primary hidden">+ 加入我的想看</button>
             <button type="button" id="detailCollectWatchBtn" class="hidden">+ 加入正在追</button>
             <button type="button" id="detailGoSavedBtn" class="hidden">✓ 已在我的清单 · 去查看</button>
@@ -4677,6 +5137,25 @@ function renderHtml(bootstrap = null) {
 
   <div id="toast" class="toast hidden"></div>
 
+  <!-- 全屏播放器 -->
+  <div id="playerBackdrop" class="player-backdrop hidden">
+    <div class="player-shell">
+      <div class="player-topbar">
+        <span id="playerTitle" class="player-title">播放</span>
+        <span id="playerSub" class="player-sub"></span>
+        <button type="button" id="playerCloseBtn" class="player-close" aria-label="关闭播放器">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="player-video-wrap">
+        <video id="playerVideo" controls playsinline preload="metadata" crossorigin="anonymous"></video>
+      </div>
+      <div id="playerSrcBar" class="player-srcbar"></div>
+      <div id="playerEps" class="player-eps"></div>
+      <div id="playerTip" class="player-tip"></div>
+    </div>
+  </div>
+
   <script>
     window.__BOOTSTRAP__ = ${bootstrapScript};
     const STATUS_ORDER = ["全部", "在追", "想看", "已看完", "搁置"];
@@ -4865,12 +5344,14 @@ function renderHtml(bootstrap = null) {
     }
 
     function syncBodyScrollLock() {
+      const playerEl = document.getElementById("playerBackdrop");
       const anyOpen =
         !detailBackdrop.classList.contains("hidden") ||
         !modalBackdrop.classList.contains("hidden") ||
         !authBackdrop.classList.contains("hidden") ||
         !adminBackdrop.classList.contains("hidden") ||
-        !changePwBackdrop.classList.contains("hidden");
+        !changePwBackdrop.classList.contains("hidden") ||
+        Boolean(playerEl && !playerEl.classList.contains("hidden"));
       document.body.classList.toggle("modal-open", anyOpen);
     }
 
@@ -5666,6 +6147,15 @@ function renderHtml(bootstrap = null) {
           sp.textContent = "★ " + item.score;
           coverBox.appendChild(sp);
         }
+        // 海报悬浮播放按钮
+        const playBtn = playPosterButton();
+        playBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          startPlayByTitle(item.title);
+        });
+        coverBox.appendChild(playBtn);
+
         if (saved) {
           const sv = document.createElement("span");
           sv.className = "saved-pill";
@@ -6146,6 +6636,15 @@ function renderHtml(bootstrap = null) {
       stPill.textContent = item.status;
       coverBox.appendChild(stPill);
 
+      // 海报悬浮播放按钮
+      const playBtn = playPosterButton();
+      playBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        startPlayByTitle(item.title);
+      });
+      coverBox.appendChild(playBtn);
+
       const done = isItemDone(item);
       const isMovie = isMovieSingleItem(item);
       const qBtn = document.createElement("button");
@@ -6275,6 +6774,15 @@ function renderHtml(bootstrap = null) {
         const thumb = document.createElement("div");
         thumb.className = "poster-thumb";
         fillPosterElement(thumb, item, gradient);
+
+        // 缩略图悬浮播放角标
+        const thumbPlay = playPosterButton("mini");
+        thumbPlay.addEventListener("click", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          startPlayByTitle(item.title);
+        });
+        thumb.appendChild(thumbPlay);
 
         const titleWrap = document.createElement("div");
         titleWrap.className = "card-title-wrap";
@@ -6570,6 +7078,7 @@ function renderHtml(bootstrap = null) {
 
       const isAnime = getItemMediaType(item) === "anime";
       document.getElementById("detailEnrichBtn").classList.toggle("hidden", !isAnime);
+      document.getElementById("detailPlayNowBtn").classList.remove("hidden");
       document.getElementById("detailCollectWantBtn").classList.add("hidden");
       document.getElementById("detailCollectWatchBtn").classList.add("hidden");
       document.getElementById("detailGoSavedBtn").classList.add("hidden");
@@ -6666,6 +7175,7 @@ function renderHtml(bootstrap = null) {
       document.getElementById("detailProgress").classList.add("hidden");
       document.getElementById("detailNoteSection").classList.add("hidden");
       document.getElementById("detailEnrichBtn").classList.add("hidden");
+      document.getElementById("detailPlayNowBtn").classList.remove("hidden");
       document.getElementById("detailEditBtn").classList.add("hidden");
 
       const tagsWrap = document.getElementById("detailTags");
@@ -6724,6 +7234,295 @@ function renderHtml(bootstrap = null) {
         renderSavedDetail(data.item);
       }
       return data.item;
+    }
+
+    // ======================================================================
+    // 播放模块：第三方采集站搜索 + hls.js 播放
+    // ======================================================================
+    const playSearchInflight = new Map(); // kw -> Promise
+    const playSearchCache = new Map(); // kw -> payload
+    let hlsLoaderPromise = null;
+
+    function loadHlsLib() {
+      if (window.Hls) return Promise.resolve(window.Hls);
+      if (hlsLoaderPromise) return hlsLoaderPromise;
+      hlsLoaderPromise = new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+        s.async = true;
+        s.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error("hls.js 加载失败")));
+        s.onerror = () => reject(new Error("hls.js 加载失败，请检查网络"));
+        document.head.appendChild(s);
+      });
+      return hlsLoaderPromise;
+    }
+
+    function playPosterButton(extraClass = "") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "poster-play-btn" + (extraClass ? " " + extraClass : "");
+      btn.setAttribute("aria-label", "播放");
+      btn.title = "播放";
+      btn.innerHTML =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.54.84l10.28-6.86a1 1 0 0 0 0-1.68L9.54 4.3A1 1 0 0 0 8 5.14z"/></svg>';
+      return btn;
+    }
+
+    async function searchPlay(keyword, refresh = false) {
+      const kw = String(keyword || "").trim();
+      if (!kw) return { keyword: "", results: [], errors: [] };
+      const cacheKey = kw.toLowerCase();
+      if (!refresh && playSearchCache.has(cacheKey)) return playSearchCache.get(cacheKey);
+      if (playSearchInflight.has(cacheKey)) return playSearchInflight.get(cacheKey);
+      const p = api(
+        "/api/play/search?kw=" + encodeURIComponent(kw) + (refresh ? "&refresh=1" : "")
+      )
+        .then((data) => {
+          const payload = { results: [], errors: [], ...data };
+          playSearchCache.set(cacheKey, payload);
+          return payload;
+        })
+        .finally(() => playSearchInflight.delete(cacheKey));
+      playSearchInflight.set(cacheKey, p);
+      return p;
+    }
+
+    // 从标题里剥掉「第X季」「剧场版」等噪音，用于提高采集站命中率
+    // 注意：本文件整体是一个模板字符串，正则里的反斜杠必须写成双份。
+    function playSearchKeyword(title) {
+      return String(title || "")
+        .replace(/[（(【\\[][^）)】\\]]*[）)】\\]]/g, " ")
+        .replace(/\\s*第\\s*[0-9一二三四五六七八九十]+\\s*[季期部]\\s*/g, " ")
+        .replace(/\\s*(剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD)\\s*/gi, " ")
+        .replace(/\\s+/g, " ")
+        .trim();
+    }
+
+    let activePlayState = null; // { title, results, srcIndex, epIndex }
+    let hlsInstance = null;
+    let onPlayFatal = null; // 当前播放失败时的兜底回调（自动切源）
+
+    function destroyPlayer() {
+      onPlayFatal = null;
+      if (hlsInstance) {
+        try { hlsInstance.destroy(); } catch {}
+        hlsInstance = null;
+      }
+      const v = document.getElementById("playerVideo");
+      if (v) {
+        try { v.pause(); } catch {}
+        v.removeAttribute("src");
+        v.load();
+      }
+    }
+
+    async function playUrl(url, title, subLabel, fatalHandler = null) {
+      const video = document.getElementById("playerVideo");
+      const tip = document.getElementById("playerTip");
+      document.getElementById("playerTitle").textContent = title || "播放";
+      document.getElementById("playerSub").textContent = subLabel || "";
+      tip.textContent = "";
+
+      destroyPlayer();
+      onPlayFatal = fatalHandler;
+      const isM3u8 = /\\.m3u8(\\?|$)/i.test(url);
+
+      if (isM3u8) {
+        try {
+          const Hls = await loadHlsLib();
+          if (Hls.isSupported()) {
+            hlsInstance = new Hls({
+              enableWorker: true,
+              lowLatencyMode: false,
+              maxBufferLength: 30,
+              manifestLoadingTimeOut: 12000,
+              manifestLoadingMaxRetry: 1,
+            });
+            hlsInstance.loadSource(url);
+            hlsInstance.attachMedia(video);
+            hlsInstance.on(Hls.Events.ERROR, (_evt, data) => {
+              if (!data?.fatal) return;
+              const detail = data.details || "无法加载";
+              const isNetErr = /manifest|level|frag|timeout/i.test(detail);
+              // 网络类致命错误交给上层自动切源；其它错误只提示
+              if (isNetErr && typeof onPlayFatal === "function") {
+                const fn = onPlayFatal;
+                onPlayFatal = null;
+                fn(detail);
+              } else {
+                tip.textContent = "该线路播放失败（" + detail + "），请换一个片源或剧集。";
+              }
+            });
+          } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+            video.src = url; // Safari 原生 HLS
+          } else {
+            tip.textContent = "当前浏览器不支持 HLS 播放，请换用 Chrome / Edge / Safari。";
+          }
+        } catch (err) {
+          tip.textContent = err.message;
+          return;
+        }
+      } else {
+        video.src = url;
+      }
+
+      try {
+        await video.play();
+      } catch {
+        // 自动播放被浏览器拦截，用户手动点一下播放键即可
+      }
+    }
+
+    function renderSrcBar(container, state, onChange) {
+      container.innerHTML = "";
+      const seen = new Set();
+      state.results.forEach((r, i) => {
+        const key = r.source + "|" + r.title + "|" + (r.year || "");
+        const label = r.sourceName + (r.year ? " " + r.year : "");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "play-src-tab" + (i === state.srcIndex ? " active" : "");
+        btn.textContent = seen.has(label) ? label + "·" + (r.title || "") : label;
+        seen.add(label);
+        btn.title = r.title + (r.remarks ? " · " + r.remarks : "") + " · " + (r.groups[0]?.length || 0) + " 集";
+        btn.addEventListener("click", () => onChange(i));
+        container.appendChild(btn);
+      });
+    }
+
+    function renderEpList(container, state, onPick) {
+      container.innerHTML = "";
+      const cur = state.results[state.srcIndex];
+      if (!cur) return;
+      const groups = cur.groups;
+      // 多个播放分组时展开成「组-集」编号，避免重复
+      let flatIdx = 0;
+      groups.forEach((eps, gi) => {
+        eps.forEach((ep, ei) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "play-ep-btn" + (flatIdx === state.epIndex ? " active" : "");
+          btn.textContent = groups.length > 1 ? gi + 1 + "-" + ep.label : ep.label;
+          btn.addEventListener("click", () => onPick(flatIdx));
+          container.appendChild(btn);
+          flatIdx++;
+        });
+      });
+    }
+
+    function flattenEps(source) {
+      const out = [];
+      (source?.groups || []).forEach((eps, gi) => {
+        eps.forEach((ep) => out.push({ ...ep, group: gi }));
+      });
+      return out;
+    }
+
+    function openPlayer() {
+      document.getElementById("playerBackdrop").classList.remove("hidden");
+      syncBodyScrollLock();
+    }
+
+    function closePlayer() {
+      document.getElementById("playerBackdrop").classList.add("hidden");
+      destroyPlayer();
+      syncBodyScrollLock();
+    }
+
+    /**
+     * 打开播放：先搜索，再决定直接播 / 让用户选
+     * @param {string} title 片名
+     * @param {object} [opts] { preferSource, episode }
+     */
+    async function startPlayByTitle(title, opts = {}) {
+      const kw = playSearchKeyword(title) || title;
+      if (!kw) {
+        showToast("片名为空，无法搜索播放资源");
+        return;
+      }
+      openPlayer();
+      const srcBar = document.getElementById("playerSrcBar");
+      const epsBox = document.getElementById("playerEps");
+      const tip = document.getElementById("playerTip");
+      srcBar.innerHTML = "";
+      epsBox.innerHTML = "";
+      document.getElementById("playerTitle").textContent = title;
+      document.getElementById("playerSub").textContent = "正在搜索播放资源…";
+      tip.textContent = "";
+
+      let data;
+      try {
+        data = await searchPlay(kw);
+      } catch (err) {
+        document.getElementById("playerSub").textContent = "";
+        tip.textContent = "搜索失败：" + err.message;
+        return;
+      }
+
+      const results = (data.results || []).filter((r) => flattenEps(r).length > 0);
+      if (results.length === 0) {
+        document.getElementById("playerSub").textContent = "";
+        tip.textContent =
+          "没有找到《" + title + "》的可用片源。" +
+          (data.errors && data.errors.length ? "（" + data.errors.join("、") + " 暂时不可用）" : "") +
+          " 可尝试在片名里去掉季数后缀，或换一部同类影片。";
+        return;
+      }
+
+      activePlayState = {
+        title,
+        results,
+        srcIndex: 0,
+        epIndex: 0,
+      };
+
+      let switchSource; // 先声明，供 pickEpisode 引用
+      let triedCount = 0; // 本轮已尝试的源数，防止无限跳
+
+      const pickEpisode = (flatIdx) => {
+        const cur = activePlayState.results[activePlayState.srcIndex];
+        const eps = flattenEps(cur);
+        const ep = eps[flatIdx];
+        if (!ep) return;
+        activePlayState.epIndex = flatIdx;
+        renderSrcBar(srcBar, activePlayState, switchSource);
+        renderEpList(epsBox, activePlayState, pickEpisode);
+        document.getElementById("playerSub").textContent =
+          cur.sourceName + " · " + cur.title + (cur.year ? "（" + cur.year + "）" : "") + " · " + ep.label;
+        playUrl(ep.url, title, cur.sourceName + " · " + ep.label, (detail) => {
+          // 当前源播不了，自动找一个能播的下一个源
+          const total = activePlayState.results.length;
+          if (triedCount + 1 >= total) {
+            document.getElementById("playerTip").textContent =
+              "所有片源都无法播放（" + detail + "）。可能是该片暂无可用资源，或网络访问受限。";
+            return;
+          }
+          const next = (activePlayState.srcIndex + 1) % total;
+          triedCount += 1;
+          document.getElementById("playerTip").textContent =
+            cur.sourceName + " 线路不可用，正在切换到下一个片源…";
+          switchSource(next);
+        });
+      };
+
+      switchSource = (idx) => {
+        activePlayState.srcIndex = idx;
+        activePlayState.epIndex = 0;
+        renderSrcBar(srcBar, activePlayState, switchSource);
+        renderEpList(epsBox, activePlayState, pickEpisode);
+        pickEpisode(0);
+      };
+
+      renderSrcBar(srcBar, activePlayState, switchSource);
+      renderEpList(epsBox, activePlayState, pickEpisode);
+
+      // 指定优先片源（详情页里可能已经选过）
+      let startIdx = 0;
+      if (opts.preferSource) {
+        const found = results.findIndex((r) => r.source + "|" + r.title === opts.preferSource);
+        if (found >= 0) startIdx = found;
+      }
+      switchSource(startIdx);
     }
 
     function openDetail(id) {
@@ -7234,6 +8033,30 @@ function renderHtml(bootstrap = null) {
 
     document.getElementById("detailCloseTop").addEventListener("click", closeDetail);
     document.getElementById("detailCloseBtn").addEventListener("click", closeDetail);
+
+    // ---- 播放器交互 ----
+    document.getElementById("detailPlayNowBtn").addEventListener("click", () => {
+      const title =
+        activeDetailMode === "saved"
+          ? allItems.find((x) => x.id === activeDetailId)?.title
+          : activeDiscoverDetail?.base?.title;
+      if (!title) return;
+      closeDetail();
+      startPlayByTitle(title);
+    });
+    document.getElementById("playerCloseBtn").addEventListener("click", closePlayer);
+    document.getElementById("playerBackdrop").addEventListener("click", (e) => {
+      if (e.target === document.getElementById("playerBackdrop")) closePlayer();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const pb = document.getElementById("playerBackdrop");
+      if (pb && !pb.classList.contains("hidden")) {
+        e.stopPropagation();
+        closePlayer();
+      }
+    });
+
     detailBackdrop.addEventListener("click", (e) => {
       if (e.target === detailBackdrop) closeDetail();
     });
@@ -8057,6 +8880,21 @@ export default {
             "Cache-Control": "public, max-age=86400",
           },
         });
+      }
+
+      if (pathname === "/api/play/search" && method === "GET") {
+        const kw = (url.searchParams.get("kw") || "").trim();
+        if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
+        if (kw.length > 60) return jsonResponse({ error: "关键词过长" }, 400);
+        const refresh = Boolean(user) && url.searchParams.get("refresh") === "1";
+        try {
+          const data = await searchPlaySources(env, kw, refresh);
+          return jsonResponse(data, 200, {
+            "Cache-Control": "public, max-age=120, stale-while-revalidate=600",
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
       }
 
       if (pathname === "/api/discover/list" && method === "GET") {
