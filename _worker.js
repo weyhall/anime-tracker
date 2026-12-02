@@ -7647,14 +7647,19 @@ function renderHtml(bootstrap = null) {
     }
 
     // 服务端只存精简记录（用于跨设备「上次看到第几集」）
+    // opts.position / opts.duration 可显式覆盖（切集瞬间 video 还停留在上一集的秒数）
     function pushProgressToServer(opts = {}) {
       if (!currentUser || !playSession || !playSession.key) return;
       const cur = playSession.results[playSession.srcIndex];
       const ep = playSession.eps[playSession.epIndex];
       if (!cur || !ep) return;
       const video = document.getElementById("dplayerVideo");
-      const position = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
-      const duration = video && Number.isFinite(video.duration) ? video.duration : 0;
+      const position = typeof opts.position === "number"
+        ? opts.position
+        : video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const duration = typeof opts.duration === "number"
+        ? opts.duration
+        : video && Number.isFinite(video.duration) ? video.duration : 0;
       const payload = {
         key: playSession.key,
         title: playSession.title,
@@ -7985,6 +7990,7 @@ function renderHtml(bootstrap = null) {
       const curEp = playSession.eps[playSession.epIndex];
       const sameEp =
         curEp && rec.epLabel && (curEp.label === rec.epLabel || epOrder(curEp.label) === epOrder(rec.epLabel));
+      // 已经在播这一集时，续播条没有意义（进度条本身就是续播）；切集后才提示
       if (sameEp) {
         bar.classList.add("hidden");
         return;
@@ -8040,11 +8046,10 @@ function renderHtml(bootstrap = null) {
       playSession.epIndex = flatIdx;
       // 选集即视为已观看过（不依赖视频是否成功出画面）
       markSeenEp(playSession.key, seenKeyOf(ep, flatIdx));
-      renderEpisodeGrid();
-      renderResumeBar();
 
       const sub = cur.sourceName + " · " + ep.label;
       const startAt = Number(opts.startAt) || 0;
+      // 先落盘再渲染：续播条与底部按钮都读这份记录，顺序反了会显示上一集
       saveLocalProgress({
         epIndex: flatIdx,
         epLabel: ep.label,
@@ -8053,6 +8058,13 @@ function renderHtml(bootstrap = null) {
         position: startAt,
         duration: 0,
       });
+      // 切集属于逻辑动作，立即把「看到第几集」同步到服务端（跨设备生效）。
+      // 必须显式传 position，否则会把上一集残留的 currentTime 写到新集上。
+      pushProgressToServer({ immediate: true, position: startAt, duration: 0 });
+
+      renderEpisodeGrid();
+      renderResumeBar();
+      refreshDetailPlayBtn(playSession.key, playSession.title);
 
       playUrl(ep.url, playSession.title, sub, (detail) => {
         // 当前线路不可用：自动找个没试过的源
@@ -8109,6 +8121,12 @@ function renderHtml(bootstrap = null) {
       const label = btn.querySelector("span");
       const rec = resolveProgress(key, title);
       const has = rec && (rec.epLabel || Number(rec.position) > 3);
+      // 播放器已展开且正在播这一集时，按钮与胶囊都是冗余信息，收起提示
+      const playerOpen = !document.getElementById("detailPlayer").classList.contains("hidden");
+      const curEp = playSession && playSession.key === key ? playSession.eps[playSession.epIndex] : null;
+      const playingThisEp =
+        !!(playerOpen && curEp && rec && rec.epLabel &&
+          (curEp.label === rec.epLabel || epOrder(curEp.label) === epOrder(rec.epLabel)));
       if (has) {
         const pos = Number(rec.position) || 0;
         const where = rec.epLabel || "上次进度";
@@ -8116,7 +8134,7 @@ function renderHtml(bootstrap = null) {
         btn.title = "从上次的进度继续观看";
         if (hint && hintText) {
           hintText.textContent = "上次看到 " + where + (pos > 3 ? " · " + formatDuration(pos) : "");
-          hint.classList.remove("hidden");
+          hint.classList.toggle("hidden", playingThisEp);
         }
       } else {
         if (label) label.textContent = "开始播放";
@@ -8152,6 +8170,8 @@ function renderHtml(bootstrap = null) {
 
     /** 关闭播放区：停止播放并落盘进度 */
     function teardownPlayer() {
+      const prevKey = playSession ? playSession.key : "";
+      const prevTitle = playSession ? playSession.title : "";
       if (playSession) pushProgressToServer({ immediate: true });
       clearTimeout(progressSaveTimer);
       document.exitFullscreen?.().catch(() => {});
@@ -8169,6 +8189,8 @@ function renderHtml(bootstrap = null) {
       const tip = document.getElementById("dplayerTip");
       if (tip) { tip.textContent = ""; tip.classList.remove("error"); }
       hideOverlay();
+      // 关闭后详情页的按钮/胶囊要反映刚存下的记录
+      if (prevKey) refreshDetailPlayBtn(prevKey, prevTitle);
     }
 
     /** 播放器视频事件绑定（只绑一次） */
@@ -8186,8 +8208,8 @@ function renderHtml(bootstrap = null) {
           const ep = playSession.eps[playSession.epIndex];
           if (ep) markSeenEp(playSession.key, seenKeyOf(ep, playSession.epIndex));
           renderEpisodeGrid();
+          // 起播瞬间的 currentTime 可能还是上一集残留的秒数，只写集标识与时长
           saveLocalProgress({
-            position: video.currentTime || 0,
             duration: Number.isFinite(video.duration) ? video.duration : 0,
           });
         }
@@ -8319,6 +8341,12 @@ function renderHtml(bootstrap = null) {
       renderEpisodeGrid();
 
       // 上次的线路优先
+      // 跨设备场景：本地没有记录时，服务端记录可能还在路上，必须先等它回来，
+      // 否则 resolveProgress 拿到 null 会从第 1 集重新开始。
+      if (!opts.skipResume && currentUser && !remoteProgressLoaded) {
+        await loadRemoteProgress();
+        if (seq !== playSearchSeq) return;
+      }
       const rec = opts.skipResume ? null : resolveProgress(key, title);
       let startSrc = 0;
       if (opts.preferSource) {
@@ -8338,6 +8366,8 @@ function renderHtml(bootstrap = null) {
       const safeEp = Math.min(Math.max(0, startEp), playSession.eps.length - 1);
       pickEpisode(safeEp, { startAt });
       renderResumeBar();
+      // 起播后按钮文案应立刻变成「继续播放」，否则用户会以为记录没生效
+      refreshDetailPlayBtn(key, title);
     }
 
     function openDetail(id) {
@@ -8351,7 +8381,12 @@ function renderHtml(bootstrap = null) {
       renderSavedDetail(item);
       detailBackdrop.classList.remove("hidden");
       syncBodyScrollLock();
-      loadRemoteProgress().catch(() => {});
+      // 远程记录返回后刷新按钮文案（跨设备打开详情时第一次读不到服务端数据）
+      loadRemoteProgress().then(() => {
+        if (activeDetailMode === "saved" && activeDetailId === id) {
+          refreshDetailPlayBtn(item.id, item.title);
+        }
+      }).catch(() => {});
       if (getItemMediaType(item) === "anime" && (!item.cover || !item.summary)) {
         enrichOne(id, false).catch(() => {});
       }
@@ -8364,6 +8399,15 @@ function renderHtml(bootstrap = null) {
       activeDiscoverDetail = { base: item, detail: null };
       teardownPlayer();
       hideDetailPlayer();
+
+      // 发现详情同样要显示续播状态：远程记录回来后刷新按钮文案
+      const syncBtn = () => {
+        if (activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
+          refreshDetailPlayBtn(key || item.title, item.title);
+        }
+      };
+      loadRemoteProgress().then(syncBtn).catch(() => {});
+
       if (!key) {
         renderDiscoverDetail(item, null, false);
         detailBackdrop.classList.remove("hidden");
@@ -8377,11 +8421,13 @@ function renderHtml(bootstrap = null) {
         renderDiscoverDetail(item, cachedDetail, false);
         detailBackdrop.classList.remove("hidden");
         syncBodyScrollLock();
+        syncBtn();
         return;
       }
       renderDiscoverDetail(item, null, true);
       detailBackdrop.classList.remove("hidden");
       syncBodyScrollLock();
+      syncBtn();
 
       try {
         const detail = await api(
