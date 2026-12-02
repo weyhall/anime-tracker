@@ -8,3 +8,7 @@ node_modules/
 Thumbs.db
 *.log
 .tmpcheck/
+.tc/
+.tmpcheck_extract.js
+.client_check.js
+.playcore.js

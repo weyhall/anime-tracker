@@ -6,6 +6,8 @@ const AUTH_INVITES_KEY = "auth_invites_v1";
 const AUTH_USERS_INDEX_KEY = "auth_users_index_v1";
 const AUTH_USER_PREFIX = "auth_user_v1:";
 const USER_LIST_PREFIX = "user_list_v1:";
+const PLAY_PROGRESS_PREFIX = "play_progress_v1:";
+const MAX_PLAY_PROGRESS = 300;
 const RANKING_CACHE_KEY = "cache_community_ranking_v2";
 const MAX_USER_ITEMS = 500;
 const VALID_REG_MODES = ["invite", "open", "closed"];
@@ -1729,6 +1731,47 @@ async function invalidateRankingCache(env) {
 async function writeAnimeList(env, user, items) {
   await env.ANIME_KV.put(getListStorageKey(user), JSON.stringify(items));
   await invalidateRankingCache(env);
+}
+
+/* ---------------- 播放记录（跨设备续播） ---------------- */
+
+function getPlayProgressKey(user) {
+  return `${PLAY_PROGRESS_PREFIX}${user && user.uid ? user.uid : "admin"}`;
+}
+
+function sanitizeProgressRecord(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const key = String(raw.key || "").trim().slice(0, 160);
+  const title = String(raw.title || "").trim().slice(0, 120);
+  if (!key || !title) return null;
+  const clampNum = (v, min, max) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.min(max, Math.max(min, Math.round(n * 10) / 10));
+  };
+  return {
+    key,
+    title,
+    mediaType: VALID_MEDIA_TYPES.includes(raw.mediaType) ? raw.mediaType : "anime",
+    source: String(raw.source || "").slice(0, 32),
+    sourceName: String(raw.sourceName || "").slice(0, 40),
+    sourceTitle: String(raw.sourceTitle || "").slice(0, 120),
+    epIndex: Math.max(0, Math.round(Number(raw.epIndex) || 0)),
+    epLabel: String(raw.epLabel || "").slice(0, 40),
+    position: clampNum(raw.position, 0, 86400),
+    duration: clampNum(raw.duration, 0, 86400),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+async function readPlayProgress(env, user) {
+  if (!env.ANIME_KV) return {};
+  const raw = await env.ANIME_KV.get(getPlayProgressKey(user), "json");
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
+
+async function writePlayProgress(env, user, map) {
+  await env.ANIME_KV.put(getPlayProgressKey(user), JSON.stringify(map));
 }
 
 function normalizeRankTitle(title) {
@@ -4041,226 +4084,319 @@ function renderHtml(bootstrap = null) {
       .poster-play-btn svg { width: 20px; height: 20px; }
     }
 
-    /* ---------------- 播放：详情页播放面板 ---------------- */
-    .play-panel {
+    /* ---------------- 详情内嵌播放器 ---------------- */
+    .dplayer {
+      margin-bottom: 16px;
       border: 1px solid var(--border);
-      border-radius: 14px;
+      border-radius: 16px;
       background: var(--surface-soft);
       overflow: hidden;
-      margin-bottom: 12px;
+      box-shadow: var(--shadow-sm);
+      animation: dplayerIn 0.26s ease;
     }
-    .play-panel-head {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
+    @keyframes dplayerIn {
+      from { opacity: 0; transform: translateY(-6px); }
+      to { opacity: 1; transform: none; }
     }
-    .play-panel-title {
-      font-size: 13.5px;
-      font-weight: 700;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .play-panel-title svg { width: 15px; height: 15px; color: var(--accent); }
-    .play-panel-status {
-      font-size: 12px;
-      color: var(--muted);
-      margin-right: auto;
-    }
-    .play-panel-status.error { color: var(--danger); }
-    .play-src-tabs {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      padding: 10px 14px 0;
-    }
-    .play-src-tab {
-      font-size: 12px;
-      padding: 4px 11px;
-      border-radius: 999px;
-      background: var(--surface-solid);
-      border: 1px solid var(--border);
-      color: var(--text-secondary);
-      font-weight: 600;
-    }
-    .play-src-tab:hover { border-color: var(--border-strong); color: var(--text); }
-    .play-src-tab.active {
-      background: var(--accent-soft);
-      border-color: rgba(91, 108, 249, 0.35);
-      color: var(--accent);
-    }
-    .play-stage {
+    .dplayer.hidden { display: none; }
+
+    .dplayer-stage {
       position: relative;
-      background: #05070d;
-      aspect-ratio: 16 / 9;
       width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #05070d;
+      overflow: hidden;
     }
-    .play-stage video {
+    .dplayer-stage video {
       width: 100%;
       height: 100%;
       display: block;
       background: #05070d;
+      outline: none;
     }
-    .play-stage-empty {
+
+    /* 加载 / 错误遮罩 */
+    .dplayer-overlay {
       position: absolute;
       inset: 0;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      color: rgba(255, 255, 255, 0.72);
-      font-size: 13px;
-      text-align: center;
-      padding: 16px;
-    }
-    .play-stage-empty svg { width: 34px; height: 34px; opacity: 0.55; }
-    .play-eps {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      padding: 11px 14px 12px;
-      max-height: 150px;
-      overflow-y: auto;
-    }
-    .play-eps:empty { display: none; }
-    .play-ep-btn {
-      font-size: 12px;
-      padding: 4px 10px;
-      border-radius: 8px;
-      background: var(--surface-solid);
-      border: 1px solid var(--border);
-      color: var(--text-secondary);
-      font-weight: 600;
-      min-width: 42px;
-    }
-    .play-ep-btn:hover { border-color: var(--accent); color: var(--accent); }
-    .play-ep-btn.active {
-      background: var(--accent-grad);
-      border-color: transparent;
-      color: #fff;
-      box-shadow: 0 3px 10px rgba(91, 108, 249, 0.3);
-    }
-    .play-empty-hint {
-      padding: 16px 14px;
-      font-size: 12.5px;
-      color: var(--muted);
-      line-height: 1.6;
-    }
-
-    /* 全屏播放弹窗 */
-    .player-backdrop {
-      position: fixed;
-      inset: 0;
-      z-index: 200;
-      background: rgba(5, 8, 16, 0.92);
-      backdrop-filter: blur(6px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      gap: 12px;
       padding: 20px;
+      text-align: center;
+      font-size: 13px;
+      line-height: 1.6;
+      color: rgba(255, 255, 255, 0.82);
+      background: radial-gradient(120% 90% at 50% 40%, rgba(11, 17, 32, 0.72) 0%, rgba(5, 7, 13, 0.94) 100%);
+      backdrop-filter: blur(2px);
+      transition: opacity 0.22s ease;
+      z-index: 2;
     }
-    .player-backdrop.hidden { display: none; }
-    .player-shell {
-      width: min(1180px, 100%);
-      max-height: 100%;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+    .dplayer-overlay.hidden { display: none; }
+    .dplayer-overlay.is-error #dplayerOverlayText { max-width: 30em; }
+    .dplayer-spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(255, 255, 255, 0.18);
+      border-top-color: #fff;
+      animation: dpspin 0.85s linear infinite;
     }
-    .player-topbar {
-      display: flex;
-      align-items: center;
+    .dplayer-overlay.is-error .dplayer-spinner {
+      animation: none;
+      border-color: rgba(244, 63, 94, 0.35);
+      border-top-color: #f43f5e;
+      position: relative;
+    }
+    @keyframes dpspin { to { transform: rotate(360deg); } }
+
+    /* 全屏后的标题浮层 */
+    .dplayer-fs-head {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      display: none;
+      align-items: baseline;
       gap: 10px;
+      padding: 14px 18px 40px;
       color: #fff;
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, transparent 100%);
+      pointer-events: none;
+      z-index: 3;
+      transition: opacity 0.25s ease;
     }
-    .player-title {
+    .dplayer-fs-title {
       font-size: 15px;
       font-weight: 700;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .player-sub {
+    .dplayer-fs-sub {
       font-size: 12px;
-      color: rgba(255, 255, 255, 0.6);
-      margin-right: auto;
-      white-space: nowrap;
+      color: rgba(255, 255, 255, 0.66);
       overflow: hidden;
       text-overflow: ellipsis;
-    }
-    .player-close {
-      margin-left: auto;
-      width: 32px;
-      height: 32px;
+      white-space: nowrap;
       flex: none;
-      border-radius: 9px;
-      background: rgba(255, 255, 255, 0.1);
-      border: 1px solid rgba(255, 255, 255, 0.18) !important;
-      color: #fff;
+      max-width: 50%;
+    }
+    .dplayer-stage:fullscreen { border-radius: 0; }
+    .dplayer-stage:fullscreen .dplayer-fs-head { display: flex; }
+    .dplayer-stage:fullscreen .dplayer-fs-btn { opacity: 0; pointer-events: none; }
+    .dplayer-stage:-webkit-full-screen { border-radius: 0; }
+    .dplayer-stage:-webkit-full-screen .dplayer-fs-head { display: flex; }
+    .dplayer-stage:-webkit-full-screen .dplayer-fs-btn { opacity: 0; pointer-events: none; }
+
+    .dplayer-fs-btn {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      width: 38px;
+      height: 38px;
+      padding: 0;
+      border-radius: 10px;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 0;
-    }
-    .player-close:hover { background: rgba(255, 255, 255, 0.2); }
-    .player-close svg { width: 16px; height: 16px; }
-    .player-video-wrap {
-      position: relative;
-      width: 100%;
-      aspect-ratio: 16 / 9;
-      background: #000;
-      border-radius: 14px;
-      overflow: hidden;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-    }
-    .player-video-wrap video { width: 100%; height: 100%; display: block; background: #000; }
-    .player-srcbar {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-    .player-srcbar .play-src-tab {
-      background: rgba(255, 255, 255, 0.08);
-      border-color: rgba(255, 255, 255, 0.14);
-      color: rgba(255, 255, 255, 0.78);
-    }
-    .player-srcbar .play-src-tab.active {
-      background: rgba(91, 108, 249, 0.9);
-      border-color: transparent;
       color: #fff;
+      background: rgba(10, 14, 25, 0.5);
+      border: 1px solid rgba(255, 255, 255, 0.16) !important;
+      backdrop-filter: blur(8px);
+      opacity: 0;
+      transition: opacity 0.18s ease, background 0.18s ease;
+      z-index: 4;
     }
-    .player-eps {
+    .dplayer-fs-btn svg { width: 17px; height: 17px; }
+    .dplayer-stage:hover .dplayer-fs-btn { opacity: 1; }
+    .dplayer-fs-btn:hover { background: rgba(91, 108, 249, 0.85); }
+    .dplayer-fs-btn:focus-visible { opacity: 1; }
+
+    /* 下方面板 */
+    .dplayer-panel {
+      padding: 12px 14px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* 续播提示条 */
+    .dplayer-resume {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 9px 12px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(91, 108, 249, 0.22);
+    }
+    .dplayer-resume.hidden { display: none; }
+    .dplayer-resume-ico {
+      width: 16px;
+      height: 16px;
+      flex: none;
+      color: var(--accent);
+    }
+    .dplayer-resume-text {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-right: auto;
+    }
+    .dplayer-resume-text b { color: var(--text); font-weight: 700; }
+    .dplayer-resume-time { color: var(--muted); margin-left: 2px; }
+    .dplayer-resume-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+    .dplayer-resume-actions button {
+      font-size: 12px;
+      padding: 5px 11px;
+      border-radius: 9px;
+    }
+
+    .dplayer-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .dplayer-label {
+      flex: none;
+      min-width: 38px;
+      padding-top: 4px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .dplayer-label-sub {
+      font-style: normal;
+      font-weight: 600;
+      color: var(--muted);
+      opacity: 0.75;
+      margin-left: 1px;
+    }
+
+    .dplayer-sources {
       display: flex;
       gap: 6px;
       flex-wrap: wrap;
-      max-height: 92px;
+      flex: 1;
+      min-width: 0;
+    }
+    .dplayer-source {
+      font-size: 12px;
+      font-weight: 650;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+    .dplayer-source:hover { border-color: var(--border-strong); color: var(--text); }
+    .dplayer-source.active {
+      background: var(--accent-soft);
+      border-color: rgba(91, 108, 249, 0.4);
+      color: var(--accent);
+    }
+    .dplayer-source .dplayer-source-badge {
+      display: inline-block;
+      margin-left: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--green-soft);
+      color: var(--green);
+      vertical-align: 1px;
+    }
+
+    /* 剧集网格 */
+    .dplayer-eps {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+      max-height: 156px;
       overflow-y: auto;
+      padding-right: 2px;
+      scrollbar-width: thin;
     }
-    .player-eps .play-ep-btn {
-      background: rgba(255, 255, 255, 0.08);
-      border-color: rgba(255, 255, 255, 0.14);
-      color: rgba(255, 255, 255, 0.85);
+    .dplayer-ep {
+      position: relative;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 4px;
+      border-radius: 8px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      text-align: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, transform 0.12s ease;
     }
-    .player-eps .play-ep-btn.active {
+    .dplayer-ep:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      transform: translateY(-1px);
+    }
+    .dplayer-ep.active {
       background: var(--accent-grad);
       border-color: transparent;
       color: #fff;
+      box-shadow: 0 3px 12px rgba(91, 108, 249, 0.34);
     }
-    .player-tip {
-      font-size: 12px;
-      color: rgba(255, 255, 255, 0.5);
-      line-height: 1.5;
+    .dplayer-ep.active::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      bottom: 3px;
+      width: 4px;
+      height: 4px;
+      margin-left: -2px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.85);
     }
+    /* 看过的集数标记 */
+    .dplayer-ep.seen:not(.active) {
+      border-color: rgba(16, 185, 129, 0.32);
+      color: var(--green);
+      background: var(--green-soft);
+    }
+
+    .dplayer-tip {
+      font-size: 11.5px;
+      line-height: 1.6;
+      color: var(--muted);
+      min-height: 0;
+    }
+    .dplayer-tip:empty { display: none; }
+    .dplayer-tip.error { color: var(--danger); }
+
     @media (max-width: 760px) {
-      .player-backdrop { padding: 0; align-items: stretch; }
-      .player-shell { gap: 8px; padding: 10px; }
-      .player-video-wrap { border-radius: 10px; }
-      .player-title { font-size: 14px; }
+      .dplayer { border-radius: 13px; margin-bottom: 13px; }
+      .dplayer-panel { padding: 10px 11px 11px; gap: 9px; }
+      .dplayer-row { flex-direction: column; gap: 6px; }
+      .dplayer-label { padding-top: 0; }
+      /* 竖排时子项必须占满宽度，否则 flex:1 会塌成 0 宽 */
+      .dplayer-row > .dplayer-sources,
+      .dplayer-row > .dplayer-eps { width: 100%; flex: none; }
+      .dplayer-eps {
+        grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+        max-height: 132px;
+      }
+      .dplayer-resume { padding: 8px 10px; }
+      .dplayer-resume-actions { width: 100%; }
+      .dplayer-resume-actions button { flex: 1; }
+      .dplayer-fs-btn { width: 34px; height: 34px; right: 9px; bottom: 9px; }
+    }
+    @media (max-width: 420px) {
+      .dplayer-eps { grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); }
     }
 
     /* 游客登录引导（排行 / 片单 / 播放受限时统一使用） */
@@ -4440,6 +4576,27 @@ function renderHtml(bootstrap = null) {
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+    }
+    /* 详情底部的续播提示 */
+    .detail-resume-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(91, 108, 249, 0.22);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      max-width: 100%;
+    }
+    .detail-resume-hint.hidden { display: none; }
+    .detail-resume-hint .ico { width: 13px; height: 13px; flex: none; }
+    .detail-resume-hint span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .ext-link {
       font-size: 13px;
@@ -4886,6 +5043,57 @@ function renderHtml(bootstrap = null) {
           </div>
         </div>
 
+        <!-- 内嵌播放区：选集 / 线路 / 续播记录 -->
+        <div id="detailPlayer" class="dplayer hidden">
+          <div id="dplayerStage" class="dplayer-stage">
+            <video id="dplayerVideo" controls playsinline preload="metadata" crossorigin="anonymous"></video>
+            <div id="dplayerOverlay" class="dplayer-overlay">
+              <div class="dplayer-spinner"></div>
+              <span id="dplayerOverlayText">正在搜索播放资源…</span>
+            </div>
+            <div id="dplayerFsHead" class="dplayer-fs-head">
+              <span id="dplayerFsTitle" class="dplayer-fs-title"></span>
+              <span id="dplayerFsSub" class="dplayer-fs-sub"></span>
+            </div>
+            <button type="button" id="dplayerFsBtn" class="dplayer-fs-btn" aria-label="全屏播放">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/>
+                <path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="dplayer-panel">
+            <div id="dplayerResume" class="dplayer-resume hidden">
+              <svg class="dplayer-resume-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
+              </svg>
+              <span class="dplayer-resume-text">
+                上次看到 <b id="dplayerResumeLabel">第 1 集</b>
+                <span id="dplayerResumeTime" class="dplayer-resume-time"></span>
+              </span>
+              <div class="dplayer-resume-actions">
+                <button type="button" id="dplayerResumeBtn" class="primary">继续播放</button>
+                <button type="button" id="dplayerRestartBtn" class="ghost-btn">从头开始</button>
+              </div>
+            </div>
+            <div class="dplayer-row">
+              <span class="dplayer-label">线路</span>
+              <div id="dplayerSources" class="dplayer-sources"></div>
+            </div>
+
+            <div class="dplayer-row">
+              <span class="dplayer-label">
+                选集
+                <em id="dplayerEpCount" class="dplayer-label-sub"></em>
+              </span>
+              <div id="dplayerEps" class="dplayer-eps"></div>
+            </div>
+
+            <div id="dplayerTip" class="dplayer-tip"></div>
+          </div>
+        </div>
+
         <div class="detail-section">
           <div class="detail-section-head">
             <h3>剧情简介</h3>
@@ -4920,6 +5128,12 @@ function renderHtml(bootstrap = null) {
 
         <div class="detail-footer">
           <a id="detailExtLink" class="ext-link hidden" target="_blank" rel="noopener noreferrer">查看外部条目 ↗</a>
+          <div id="detailResumeHint" class="detail-resume-hint hidden">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
+            </svg>
+            <span id="detailResumeText"></span>
+          </div>
           <div style="display:flex;gap:8px;margin-left:auto;flex-wrap:wrap;">
             <button type="button" id="detailPlayNowBtn" class="primary hidden">
               <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20" fill="currentColor" stroke="none"/></svg>
@@ -5188,25 +5402,6 @@ function renderHtml(bootstrap = null) {
 
   <div id="toast" class="toast hidden"></div>
 
-  <!-- 全屏播放器 -->
-  <div id="playerBackdrop" class="player-backdrop hidden">
-    <div class="player-shell">
-      <div class="player-topbar">
-        <span id="playerTitle" class="player-title">播放</span>
-        <span id="playerSub" class="player-sub"></span>
-        <button type="button" id="playerCloseBtn" class="player-close" aria-label="关闭播放器">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="player-video-wrap">
-        <video id="playerVideo" controls playsinline preload="metadata" crossorigin="anonymous"></video>
-      </div>
-      <div id="playerSrcBar" class="player-srcbar"></div>
-      <div id="playerEps" class="player-eps"></div>
-      <div id="playerTip" class="player-tip"></div>
-    </div>
-  </div>
-
   <script>
     window.__BOOTSTRAP__ = ${bootstrapScript};
     const STATUS_ORDER = ["全部", "在追", "想看", "已看完", "搁置"];
@@ -5395,14 +5590,12 @@ function renderHtml(bootstrap = null) {
     }
 
     function syncBodyScrollLock() {
-      const playerEl = document.getElementById("playerBackdrop");
       const anyOpen =
         !detailBackdrop.classList.contains("hidden") ||
         !modalBackdrop.classList.contains("hidden") ||
         !authBackdrop.classList.contains("hidden") ||
         !adminBackdrop.classList.contains("hidden") ||
-        !changePwBackdrop.classList.contains("hidden") ||
-        Boolean(playerEl && !playerEl.classList.contains("hidden"));
+        !changePwBackdrop.classList.contains("hidden");
       document.body.classList.toggle("modal-open", anyOpen);
     }
 
@@ -6242,12 +6435,12 @@ function renderHtml(bootstrap = null) {
           sp.textContent = "★ " + item.score;
           coverBox.appendChild(sp);
         }
-        // 海报悬浮播放按钮
+        // 海报悬浮播放按钮：先打开详情，再在详情内开始播放
         const playBtn = playPosterButton();
         playBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           e.preventDefault();
-          startPlayByTitle(item.title);
+          playFromDiscoverCard(item);
         });
         coverBox.appendChild(playBtn);
 
@@ -6731,12 +6924,15 @@ function renderHtml(bootstrap = null) {
       stPill.textContent = item.status;
       coverBox.appendChild(stPill);
 
-      // 海报悬浮播放按钮
+      // 海报悬浮播放按钮：先打开详情，再在详情内开始播放
       const playBtn = playPosterButton();
       playBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         e.preventDefault();
-        startPlayByTitle(item.title);
+        openDetail(item.id);
+        requestAnimationFrame(() => {
+          startPlayByTitle(item.title, { key: item.id, mediaType: getItemMediaType(item) });
+        });
       });
       coverBox.appendChild(playBtn);
 
@@ -6870,12 +7066,15 @@ function renderHtml(bootstrap = null) {
         thumb.className = "poster-thumb";
         fillPosterElement(thumb, item, gradient);
 
-        // 缩略图悬浮播放角标
+        // 缩略图悬浮播放角标：打开详情并开始播放
         const thumbPlay = playPosterButton("mini");
         thumbPlay.addEventListener("click", (e) => {
           e.stopPropagation();
           e.preventDefault();
-          startPlayByTitle(item.title);
+          openDetail(item.id);
+          requestAnimationFrame(() => {
+            startPlayByTitle(item.title, { key: item.id, mediaType: getItemMediaType(item) });
+          });
         });
         thumb.appendChild(thumbPlay);
 
@@ -7174,6 +7373,7 @@ function renderHtml(bootstrap = null) {
       const isAnime = getItemMediaType(item) === "anime";
       document.getElementById("detailEnrichBtn").classList.toggle("hidden", !isAnime);
       document.getElementById("detailPlayNowBtn").classList.remove("hidden");
+      refreshDetailPlayBtn(item.id, item.title);
       document.getElementById("detailCollectWantBtn").classList.add("hidden");
       document.getElementById("detailCollectWatchBtn").classList.add("hidden");
       document.getElementById("detailGoSavedBtn").classList.add("hidden");
@@ -7271,6 +7471,7 @@ function renderHtml(bootstrap = null) {
       document.getElementById("detailNoteSection").classList.add("hidden");
       document.getElementById("detailEnrichBtn").classList.add("hidden");
       document.getElementById("detailPlayNowBtn").classList.remove("hidden");
+      refreshDetailPlayBtn(getDiscoverKey(merged) || merged.title, merged.title);
       document.getElementById("detailEditBtn").classList.add("hidden");
 
       const tagsWrap = document.getElementById("detailTags");
@@ -7393,9 +7594,219 @@ function renderHtml(bootstrap = null) {
         .trim();
     }
 
-    let activePlayState = null; // { title, results, srcIndex, epIndex }
+    /* ================= 播放核心（详情内嵌播放器） ================= */
+
+    const PLAY_CACHE_PREFIX = "anime_play_cache_v1:";
+    const PLAY_PROGRESS_LS = "anime_play_progress_v1";
+    const PLAY_SEEN_PREFIX = "anime_ep_seen_v1:";
+
+    let playSession = null; // { key, title, mediaType, results, srcIndex, epIndex, eps }
     let hlsInstance = null;
-    let onPlayFatal = null; // 当前播放失败时的兜底回调（自动切源）
+    let onPlayFatal = null; // 致命错误的兜底回调（自动切源 / 连播）
+    let playSearchSeq = 0; // 防止旧请求覆盖新会话
+    let progressSaveTimer = null;
+    let remoteProgressSyncTimer = null;
+
+    /* ---------- 本地进度（含秒级断点） ---------- */
+
+    function readLocalProgress() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(PLAY_PROGRESS_LS) || "{}");
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function writeLocalProgress(map) {
+      try {
+        localStorage.setItem(PLAY_PROGRESS_LS, JSON.stringify(map));
+      } catch {}
+    }
+
+    function getLocalProgress(key) {
+      if (!key) return null;
+      const rec = readLocalProgress()[key];
+      return rec && typeof rec === "object" ? rec : null;
+    }
+
+    function saveLocalProgress(patch) {
+      if (!playSession || !playSession.key) return;
+      const map = readLocalProgress();
+      const prev = map[playSession.key] || {};
+      map[playSession.key] = { ...prev, ...patch, title: playSession.title, updatedAt: Date.now() };
+      // 只保留最近 120 条，防 localStorage 膨胀
+      const keys = Object.keys(map);
+      if (keys.length > 120) {
+        keys
+          .sort((a, b) => Number(map[b].updatedAt || 0) - Number(map[a].updatedAt || 0))
+          .slice(120)
+          .forEach((k) => delete map[k]);
+      }
+      writeLocalProgress(map);
+    }
+
+    // 服务端只存精简记录（用于跨设备「上次看到第几集」）
+    function pushProgressToServer(opts = {}) {
+      if (!currentUser || !playSession || !playSession.key) return;
+      const cur = playSession.results[playSession.srcIndex];
+      const ep = playSession.eps[playSession.epIndex];
+      if (!cur || !ep) return;
+      const video = document.getElementById("dplayerVideo");
+      const position = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const duration = video && Number.isFinite(video.duration) ? video.duration : 0;
+      const payload = {
+        key: playSession.key,
+        title: playSession.title,
+        mediaType: playSession.mediaType || "anime",
+        source: cur.source,
+        sourceName: cur.sourceName,
+        sourceTitle: cur.title,
+        epIndex: playSession.epIndex,
+        epLabel: ep.label,
+        position: position,
+        duration: duration,
+      };
+      clearTimeout(remoteProgressSyncTimer);
+      const fire = () => {
+        api("/api/play/progress", { method: "PUT", body: JSON.stringify(payload) })
+          .then((data) => {
+            if (data && data.record) remoteProgressCache[playSession ? playSession.key : payload.key] = data.record;
+          })
+          .catch(() => {});
+      };
+      // 逻辑动作（切集 / 关闭）立即同步，播放中拖动则节流
+      if (opts.immediate) fire();
+      else remoteProgressSyncTimer = setTimeout(fire, 4000);
+    }
+
+    let remoteProgressCache = {}; // key -> record（当前会话内的服务端记录镜像）
+
+    async function loadRemoteProgress(force = false) {
+      if (!currentUser) {
+        remoteProgressCache = {};
+        return {};
+      }
+      if (!force && remoteProgressLoaded) return remoteProgressCache;
+      remoteProgressLoaded = true;
+      try {
+        const data = await api("/api/play/progress");
+        remoteProgressCache = data && data.items ? data.items : {};
+      } catch {
+        remoteProgressCache = {};
+      }
+      return remoteProgressCache;
+    }
+    let remoteProgressLoaded = false;
+
+    /** 合并本地（有秒数）与服务端（跨设备）记录 */
+    function resolveProgress(key, title) {
+      const local = getLocalProgress(key);
+      const remote = remoteProgressCache[key];
+      if (local && remote) {
+        return Number(local.updatedAt || 0) > Date.parse(remote.updatedAt || 0) ? local : { ...remote, updatedAt: Date.parse(remote.updatedAt || 0) || 0 };
+      }
+      if (local) return local;
+      if (remote) return { ...remote, updatedAt: Date.parse(remote.updatedAt || 0) || 0 };
+      // 退化为按标题匹配（列表里改过标题时仍能续上）
+      const hit = Object.values({ ...remoteProgressCache, ...readLocalProgress() }).find(
+        (r) => r && r.title && title && r.title === title
+      );
+      return hit || null;
+    }
+
+    /* ---------- 已看集数标记 ---------- */
+
+    function readSeenEps(key) {
+      if (!key) return new Set();
+      try {
+        const raw = JSON.parse(localStorage.getItem(PLAY_SEEN_PREFIX + key) || "[]");
+        return new Set(Array.isArray(raw) ? raw.map(String) : []);
+      } catch {
+        return new Set();
+      }
+    }
+
+    function markSeenEp(key, fingerprint) {
+      if (!key || !fingerprint) return;
+      const seen = readSeenEps(key);
+      if (seen.has(fingerprint)) return;
+      seen.add(fingerprint);
+      try {
+        localStorage.setItem(PLAY_SEEN_PREFIX + key, JSON.stringify([...seen].slice(-400)));
+      } catch {}
+    }
+
+    /* ---------- 搜索缓存（sessionStorage，刷新后仍可秒开） ---------- */
+
+    function readSearchCache(kw) {
+      try {
+        const raw = sessionStorage.getItem(PLAY_CACHE_PREFIX + kw.toLowerCase());
+        if (!raw) return null;
+        const obj = JSON.parse(raw);
+        if (!obj || !Array.isArray(obj.results)) return null;
+        if (Date.now() - Number(obj.ts || 0) > 30 * 60 * 1000) return null;
+        return obj;
+      } catch {
+        return null;
+      }
+    }
+
+    function writeSearchCache(kw, payload) {
+      try {
+        sessionStorage.setItem(
+          PLAY_CACHE_PREFIX + kw.toLowerCase(),
+          JSON.stringify({ ts: Date.now(), results: payload.results || [], errors: payload.errors || [] })
+        );
+      } catch {}
+    }
+
+    /* ---------- 工具 ---------- */
+
+    function flattenEps(source) {
+      const out = [];
+      (source?.groups || []).forEach((eps, gi) => {
+        eps.forEach((ep) => out.push({ ...ep, group: gi }));
+      });
+      return out;
+    }
+
+    function epFingerprint(source, ep) {
+      return (source?.source || "") + "|" + (ep?.url || "");
+    }
+
+    /** 已看的稳定标识：优先用集数序号，退化为下标（跨线路可复用） */
+    function seenKeyOf(ep, idx) {
+      const n = epOrder(ep?.label);
+      return n > 0 ? "e" + n : "i" + idx;
+    }
+
+    /** 从「第12集 / 12 / EP12 / 第十二集」里抽出集数序号，用于跨线路对齐 */
+    function epOrder(label) {
+      const s = String(label || "");
+      const m = s.match(/[0-9]+/);
+      if (m) return parseInt(m[0], 10);
+      // 中文数字兜底
+      const cn = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+      const cm = s.match(/第([一二三四五六七八九十]+)[集话期]/);
+      if (cm) {
+        const t = cm[1];
+        if (t.length === 1) return cn[t] || 0;
+        if (t.length === 2 && t[0] === "十") return 10 + (cn[t[1]] || 0);
+        if (t.length === 2 && t[1] === "十") return (cn[t[0]] || 0) * 10;
+        if (t.length === 3 && t[1] === "十") return (cn[t[0]] || 0) * 10 + (cn[t[2]] || 0);
+      }
+      return 0;
+    }
+
+    function formatDuration(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const ss = s % 60;
+      const pad = (n) => String(n).padStart(2, "0");
+      return h > 0 ? h + ":" + pad(m) + ":" + pad(ss) : m + ":" + pad(ss);
+    }
 
     function destroyPlayer() {
       onPlayFatal = null;
@@ -7403,7 +7814,7 @@ function renderHtml(bootstrap = null) {
         try { hlsInstance.destroy(); } catch {}
         hlsInstance = null;
       }
-      const v = document.getElementById("playerVideo");
+      const v = document.getElementById("dplayerVideo");
       if (v) {
         try { v.pause(); } catch {}
         v.removeAttribute("src");
@@ -7411,16 +7822,46 @@ function renderHtml(bootstrap = null) {
       }
     }
 
-    async function playUrl(url, title, subLabel, fatalHandler = null) {
-      const video = document.getElementById("playerVideo");
-      const tip = document.getElementById("playerTip");
-      document.getElementById("playerTitle").textContent = title || "播放";
-      document.getElementById("playerSub").textContent = subLabel || "";
+    function setOverlay(text, isError = false, showSpinner = true) {
+      const ov = document.getElementById("dplayerOverlay");
+      const spinner = ov.querySelector(".dplayer-spinner");
+      document.getElementById("dplayerOverlayText").textContent = text;
+      ov.classList.toggle("is-error", Boolean(isError));
+      ov.classList.remove("hidden");
+      if (spinner) spinner.style.display = showSpinner && !isError ? "" : "none";
+    }
+
+    function hideOverlay() {
+      document.getElementById("dplayerOverlay").classList.add("hidden");
+    }
+
+    function setFsHead(title, sub) {
+      document.getElementById("dplayerFsTitle").textContent = title || "";
+      document.getElementById("dplayerFsSub").textContent = sub || "";
+    }
+
+    /* ---------- 底层播放 ---------- */
+
+    async function playUrl(url, title, subLabel, fatalHandler = null, startAt = 0) {
+      const video = document.getElementById("dplayerVideo");
+      const tip = document.getElementById("dplayerTip");
       tip.textContent = "";
+      tip.classList.remove("error");
+      setFsHead(title, subLabel);
+      setOverlay("正在加载视频…", false, true);
 
       destroyPlayer();
       onPlayFatal = fatalHandler;
       const isM3u8 = /\\.m3u8(\\?|$)/i.test(url);
+      const seekTo = Number(startAt) || 0;
+
+      const attachSeek = () => {
+        if (seekTo > 3) {
+          try { video.currentTime = seekTo; } catch {}
+        }
+      };
+
+      video.addEventListener("loadedmetadata", attachSeek, { once: true });
 
       if (isM3u8) {
         try {
@@ -7435,26 +7876,31 @@ function renderHtml(bootstrap = null) {
             });
             hlsInstance.loadSource(url);
             hlsInstance.attachMedia(video);
+            hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+              setOverlay("正在缓冲…", false, true);
+            });
             hlsInstance.on(Hls.Events.ERROR, (_evt, data) => {
               if (!data?.fatal) return;
               const detail = data.details || "无法加载";
               const isNetErr = /manifest|level|frag|timeout/i.test(detail);
-              // 网络类致命错误交给上层自动切源；其它错误只提示
               if (isNetErr && typeof onPlayFatal === "function") {
                 const fn = onPlayFatal;
                 onPlayFatal = null;
                 fn(detail);
               } else {
-                tip.textContent = "该线路播放失败（" + detail + "），请换一个片源或剧集。";
+                setOverlay("该线路播放失败（" + detail + "）", true, false);
+                tip.textContent = "可以换一个线路或剧集再试。";
+                tip.classList.add("error");
               }
             });
           } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
             video.src = url; // Safari 原生 HLS
           } else {
-            tip.textContent = "当前浏览器不支持 HLS 播放，请换用 Chrome / Edge / Safari。";
+            setOverlay("当前浏览器不支持 HLS 播放", true, false);
+            return;
           }
         } catch (err) {
-          tip.textContent = err.message;
+          setOverlay(err.message, true, false);
           return;
         }
       } else {
@@ -7464,64 +7910,183 @@ function renderHtml(bootstrap = null) {
       try {
         await video.play();
       } catch {
-        // 自动播放被浏览器拦截，用户手动点一下播放键即可
+        // 自动播放被拦截时保留遮罩以外的控件，用户点一下即播
       }
     }
 
-    function renderSrcBar(container, state, onChange) {
-      container.innerHTML = "";
-      const seen = new Set();
-      state.results.forEach((r, i) => {
-        const key = r.source + "|" + r.title + "|" + (r.year || "");
+    /* ---------- 渲染：线路 / 剧集 / 续播条 ---------- */
+
+    function renderSourceTabs() {
+      const box = document.getElementById("dplayerSources");
+      box.innerHTML = "";
+      if (!playSession) return;
+      const seenLabel = new Set();
+      playSession.results.forEach((r, i) => {
         const label = r.sourceName + (r.year ? " " + r.year : "");
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "play-src-tab" + (i === state.srcIndex ? " active" : "");
-        btn.textContent = seen.has(label) ? label + "·" + (r.title || "") : label;
-        seen.add(label);
-        btn.title = r.title + (r.remarks ? " · " + r.remarks : "") + " · " + (r.groups[0]?.length || 0) + " 集";
-        btn.addEventListener("click", () => onChange(i));
-        container.appendChild(btn);
+        btn.className = "dplayer-source" + (i === playSession.srcIndex ? " active" : "");
+        btn.textContent = seenLabel.has(label) ? r.sourceName : label;
+        if (seenLabel.has(label)) {
+          const badge = document.createElement("span");
+          badge.className = "dplayer-source-badge";
+          badge.textContent = r.year || "备";
+          btn.appendChild(badge);
+        }
+        seenLabel.add(label);
+        const count = flattenEps(r).length;
+        btn.title = r.title + (r.remarks ? " · " + r.remarks : "") + " · " + count + " 集";
+        btn.addEventListener("click", () => switchSource(i));
+        box.appendChild(btn);
       });
     }
 
-    function renderEpList(container, state, onPick) {
-      container.innerHTML = "";
-      const cur = state.results[state.srcIndex];
-      if (!cur) return;
-      const groups = cur.groups;
-      // 多个播放分组时展开成「组-集」编号，避免重复
-      let flatIdx = 0;
-      groups.forEach((eps, gi) => {
-        eps.forEach((ep, ei) => {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "play-ep-btn" + (flatIdx === state.epIndex ? " active" : "");
-          btn.textContent = groups.length > 1 ? gi + 1 + "-" + ep.label : ep.label;
-          btn.addEventListener("click", () => onPick(flatIdx));
-          container.appendChild(btn);
-          flatIdx++;
-        });
+    function renderEpisodeGrid() {
+      const box = document.getElementById("dplayerEps");
+      const countEl = document.getElementById("dplayerEpCount");
+      box.innerHTML = "";
+      if (!playSession) return;
+      const cur = playSession.results[playSession.srcIndex];
+      playSession.eps = flattenEps(cur);
+      if (countEl) countEl.textContent = playSession.eps.length ? "共 " + playSession.eps.length + " 集" : "";
+      const seen = readSeenEps(playSession.key);
+
+      playSession.eps.forEach((ep, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const isActive = idx === playSession.epIndex;
+        const isSeen = seen.has(seenKeyOf(ep, idx));
+        btn.className = "dplayer-ep" + (isActive ? " active" : "") + (isSeen && !isActive ? " seen" : "");
+        btn.textContent = ep.label || "第 " + (idx + 1) + " 集";
+        btn.title = (ep.label || "") + (isSeen ? "（已看过）" : "");
+        btn.addEventListener("click", () => pickEpisode(idx));
+        box.appendChild(btn);
       });
+
+      // 让当前集滚动到可视区
+      const active = box.querySelector(".dplayer-ep.active");
+      if (active && typeof active.scrollIntoView === "function") {
+        try { active.scrollIntoView({ block: "nearest" }); } catch {}
+      }
     }
 
-    function flattenEps(source) {
-      const out = [];
-      (source?.groups || []).forEach((eps, gi) => {
-        eps.forEach((ep) => out.push({ ...ep, group: gi }));
+    function renderResumeBar() {
+      const bar = document.getElementById("dplayerResume");
+      if (!playSession) {
+        bar.classList.add("hidden");
+        return;
+      }
+      const rec = resolveProgress(playSession.key, playSession.title);
+      if (!rec || !rec.epLabel) {
+        bar.classList.add("hidden");
+        return;
+      }
+      // 只有当「上次记录」与当前正在播放的集数不同，才提示续播
+      const curEp = playSession.eps[playSession.epIndex];
+      const sameEp =
+        curEp && rec.epLabel && (curEp.label === rec.epLabel || epOrder(curEp.label) === epOrder(rec.epLabel));
+      if (sameEp) {
+        bar.classList.add("hidden");
+        return;
+      }
+      document.getElementById("dplayerResumeLabel").textContent = rec.epLabel;
+      const tEl = document.getElementById("dplayerResumeTime");
+      const pos = Number(rec.position || 0);
+      tEl.textContent = pos > 3 ? "（" + formatDuration(pos) + "）" : "";
+      bar.classList.remove("hidden");
+      bar.dataset.resumeIndex = String(Number(rec.epIndex) || 0);
+      bar.dataset.resumePosition = String(pos);
+      bar.dataset.resumeSource = rec.source || "";
+    }
+
+    /* ---------- 会话控制 ---------- */
+
+    function switchSource(idx, opts = {}) {
+      if (!playSession) return;
+      if (idx < 0 || idx >= playSession.results.length) return;
+      // 记住切换前的集数标签，尽量在新线路里定位到同一集
+      const prevEp = playSession.eps[playSession.epIndex];
+      const prevLabel = opts.keepEpisode === false ? "" : prevEp?.label || "";
+      const prevIndex = playSession.epIndex;
+      playSession.srcIndex = idx;
+      playSession.triedSources = new Set(playSession.triedSources || []);
+      renderSourceTabs();
+
+      // 先刷新集数（renderEpisodeGrid 会重建 playSession.eps）
+      playSession.epIndex = 0;
+      renderEpisodeGrid();
+
+      let startEp = 0;
+      if (prevLabel) {
+        // 先按标签精确匹配，再按集数序号对齐（「第1集」↔「第01集」）
+        let hit = playSession.eps.findIndex((e) => e.label === prevLabel);
+        if (hit < 0) {
+          const n = epOrder(prevLabel);
+          if (n > 0) hit = playSession.eps.findIndex((e) => epOrder(e.label) === n);
+        }
+        if (hit < 0) hit = Math.min(prevIndex, playSession.eps.length - 1);
+        startEp = Math.max(0, hit);
+      }
+      if (typeof opts.epIndex === "number") startEp = opts.epIndex;
+      startEp = Math.min(Math.max(0, startEp), playSession.eps.length - 1);
+      pickEpisode(startEp, { startAt: opts.startAt || 0 });
+    }
+
+    function pickEpisode(flatIdx, opts = {}) {
+      if (!playSession) return;
+      const cur = playSession.results[playSession.srcIndex];
+      const ep = playSession.eps[flatIdx];
+      if (!ep) return;
+      playSession.epIndex = flatIdx;
+      // 选集即视为已观看过（不依赖视频是否成功出画面）
+      markSeenEp(playSession.key, seenKeyOf(ep, flatIdx));
+      renderEpisodeGrid();
+      renderResumeBar();
+
+      const sub = cur.sourceName + " · " + ep.label;
+      const startAt = Number(opts.startAt) || 0;
+      saveLocalProgress({
+        epIndex: flatIdx,
+        epLabel: ep.label,
+        source: cur.source,
+        sourceName: cur.sourceName,
+        position: startAt,
+        duration: 0,
       });
-      return out;
+
+      playUrl(ep.url, playSession.title, sub, (detail) => {
+        // 当前线路不可用：自动找个没试过的源
+        const tried = playSession.triedSources || (playSession.triedSources = new Set());
+        tried.add(playSession.srcIndex);
+        const total = playSession.results.length;
+        if (tried.size >= total) {
+          setOverlay("所有片源都无法播放", true, false);
+          const tip = document.getElementById("dplayerTip");
+          tip.textContent = "该片暂时没有可用的播放资源（" + detail + "），可稍后再试或换一部。";
+          tip.classList.add("error");
+          return;
+        }
+        let next = -1;
+        for (let i = 1; i <= total; i++) {
+          const cand = (playSession.srcIndex + i) % total;
+          if (!tried.has(cand)) { next = cand; break; }
+        }
+        const tip = document.getElementById("dplayerTip");
+        tip.textContent = cur.sourceName + " 线路不可用，正在自动切换到下一个片源…";
+        setOverlay("线路不可用，正在切换片源…", false, true);
+        switchSource(next < 0 ? 0 : next);
+      }, startAt);
     }
 
-    function openPlayer() {
-      document.getElementById("playerBackdrop").classList.remove("hidden");
-      syncBodyScrollLock();
-    }
-
-    function closePlayer() {
-      document.getElementById("playerBackdrop").classList.add("hidden");
-      destroyPlayer();
-      syncBodyScrollLock();
+    /** 连播下一集 */
+    function playNextEpisode() {
+      if (!playSession) return false;
+      const next = playSession.epIndex + 1;
+      if (next >= playSession.eps.length) return false;
+      const tip = document.getElementById("dplayerTip");
+      tip.textContent = "正在连播下一集…";
+      pickEpisode(next);
+      return true;
     }
 
     /**
@@ -7535,101 +8100,244 @@ function renderHtml(bootstrap = null) {
       return true;
     }
 
+    /** 让「立即播放」按钮与底部续播提示反映观看记录 */
+    function refreshDetailPlayBtn(key, title) {
+      const btn = document.getElementById("detailPlayNowBtn");
+      const hint = document.getElementById("detailResumeHint");
+      const hintText = document.getElementById("detailResumeText");
+      if (!btn) return;
+      const label = btn.querySelector("span");
+      const rec = resolveProgress(key, title);
+      const has = rec && (rec.epLabel || Number(rec.position) > 3);
+      if (has) {
+        const pos = Number(rec.position) || 0;
+        const where = rec.epLabel || "上次进度";
+        if (label) label.textContent = "继续播放";
+        btn.title = "从上次的进度继续观看";
+        if (hint && hintText) {
+          hintText.textContent = "上次看到 " + where + (pos > 3 ? " · " + formatDuration(pos) : "");
+          hint.classList.remove("hidden");
+        }
+      } else {
+        if (label) label.textContent = "开始播放";
+        btn.title = "搜索片源并开始播放";
+        if (hint) hint.classList.add("hidden");
+      }
+    }
+
+    /** 发现榜单卡片：打开详情后立即开始播放 */
+    async function playFromDiscoverCard(item) {
+      if (requireLogin("使用播放功能")) return;
+      await openDiscoverDetail(item);
+      const meta = {
+        title: item.title,
+        key: getDiscoverKey(item) || item.title,
+        mediaType: item.mediaType || "anime",
+      };
+      startPlayByTitle(meta.title, { key: meta.key, mediaType: meta.mediaType });
+    }
+
+    function openDetailPlayer() {
+      const el = document.getElementById("detailPlayer");
+      el.classList.remove("hidden");
+      // 滚动到播放区，避免用户看不到
+      requestAnimationFrame(() => {
+        try { el.scrollIntoView({ behavior: "smooth", block: "start" }); } catch {}
+      });
+    }
+
+    function hideDetailPlayer() {
+      document.getElementById("detailPlayer").classList.add("hidden");
+    }
+
+    /** 关闭播放区：停止播放并落盘进度 */
+    function teardownPlayer() {
+      if (playSession) pushProgressToServer({ immediate: true });
+      clearTimeout(progressSaveTimer);
+      document.exitFullscreen?.().catch(() => {});
+      destroyPlayer();
+      hlsInstance = null;
+      onPlayFatal = null;
+      playSession = null;
+      remoteProgressSyncTimer = null;
+      const box = document.getElementById("dplayerEps");
+      if (box) box.innerHTML = "";
+      const src = document.getElementById("dplayerSources");
+      if (src) src.innerHTML = "";
+      const resume = document.getElementById("dplayerResume");
+      if (resume) resume.classList.add("hidden");
+      const tip = document.getElementById("dplayerTip");
+      if (tip) { tip.textContent = ""; tip.classList.remove("error"); }
+      hideOverlay();
+    }
+
+    /** 播放器视频事件绑定（只绑一次） */
+    let playerEventsBound = false;
+    function bindPlayerEvents() {
+      if (playerEventsBound) return;
+      playerEventsBound = true;
+      const video = document.getElementById("dplayerVideo");
+
+      const onReady = () => {
+        hideOverlay();
+        // 记录本次已看
+        if (playSession) {
+          const cur = playSession.results[playSession.srcIndex];
+          const ep = playSession.eps[playSession.epIndex];
+          if (ep) markSeenEp(playSession.key, seenKeyOf(ep, playSession.epIndex));
+          renderEpisodeGrid();
+          saveLocalProgress({
+            position: video.currentTime || 0,
+            duration: Number.isFinite(video.duration) ? video.duration : 0,
+          });
+        }
+      };
+      video.addEventListener("loadeddata", onReady);
+
+      // 真正出画面就撤掉遮罩（playing / timeupdate 双保险，避免 waiting 卡住遮罩）
+      const dismissOverlay = () => {
+        if (video.readyState >= 2) hideOverlay();
+      };
+      video.addEventListener("playing", dismissOverlay);
+      video.addEventListener("canplay", dismissOverlay);
+      video.addEventListener("timeupdate", () => {
+        if (video.currentTime > 0.15) dismissOverlay();
+      });
+      video.addEventListener("waiting", () => {
+        // 只在确实还没出画面时提示缓冲
+        if (video.readyState < 2) setOverlay("正在缓冲…", false, true);
+      });
+
+      video.addEventListener("timeupdate", () => {
+        if (!playSession || !video.duration) return;
+        saveLocalProgress({
+          position: video.currentTime || 0,
+          duration: Number.isFinite(video.duration) ? video.duration : 0,
+        });
+      });
+
+      video.addEventListener("pause", () => {
+        if (playSession) pushProgressToServer({ immediate: false });
+      });
+
+      video.addEventListener("ended", () => {
+        if (!playSession) return;
+        saveLocalProgress({ position: 0, duration: 0 });
+        pushProgressToServer({ immediate: true });
+        if (!playNextEpisode()) {
+          const tip = document.getElementById("dplayerTip");
+          tip.textContent = "已播放完整部剧集。";
+          setOverlay("播放完毕", false, false);
+        }
+      });
+
+      video.addEventListener("error", () => {
+        if (!playSession) return;
+        const tip = document.getElementById("dplayerTip");
+        tip.textContent = "视频加载失败，请换一个线路或剧集。";
+        tip.classList.add("error");
+        setOverlay("视频加载失败", true, false);
+      });
+
+      // 每 15 秒把进度回写服务端（跨设备）
+      setInterval(() => {
+        if (!playSession) return;
+        if (document.getElementById("dplayerVideo")?.paused) return;
+        pushProgressToServer({ immediate: true });
+      }, 15000);
+    }
+
     /**
-     * 打开播放：先搜索，再决定直接播 / 让用户选
+     * 统一入口：打开详情内嵌播放器
      * @param {string} title 片名
-     * @param {object} [opts] { preferSource, episode }
+     * @param {object} opts { key, mediaType, preferSource, epIndex, startAt, skipResume }
      */
     async function startPlayByTitle(title, opts = {}) {
       if (requireLogin("使用播放功能")) return;
+      const key = opts.key || title || "";
       const kw = playSearchKeyword(title) || title;
       if (!kw) {
         showToast("片名为空，无法搜索播放资源");
         return;
       }
-      openPlayer();
-      const srcBar = document.getElementById("playerSrcBar");
-      const epsBox = document.getElementById("playerEps");
-      const tip = document.getElementById("playerTip");
-      srcBar.innerHTML = "";
-      epsBox.innerHTML = "";
-      document.getElementById("playerTitle").textContent = title;
-      document.getElementById("playerSub").textContent = "正在搜索播放资源…";
-      tip.textContent = "";
 
-      let data;
-      try {
-        data = await searchPlay(kw);
-      } catch (err) {
-        document.getElementById("playerSub").textContent = "";
-        tip.textContent = "搜索失败：" + err.message;
-        return;
+      openDetailPlayer();
+      bindPlayerEvents();
+
+      const tip = document.getElementById("dplayerTip");
+      const epsBox = document.getElementById("dplayerEps");
+      const srcBox = document.getElementById("dplayerSources");
+      epsBox.innerHTML = "";
+      srcBox.innerHTML = "";
+      tip.textContent = "";
+      tip.classList.remove("error");
+      document.getElementById("dplayerEpCount").textContent = "";
+      document.getElementById("dplayerResume").classList.add("hidden");
+      setFsHead(title, "正在搜索播放资源…");
+      setOverlay("正在搜索播放资源…", false, true);
+
+      const seq = ++playSearchSeq;
+
+      // 已缓存则秒开
+      let data = readSearchCache(kw);
+      if (!data) {
+        try {
+          data = await searchPlay(kw);
+          writeSearchCache(kw, data);
+        } catch (err) {
+          if (seq !== playSearchSeq) return;
+          setOverlay("搜索播放资源失败", true, false);
+          tip.textContent = err.message || "搜索失败，请稍后重试。";
+          tip.classList.add("error");
+          return;
+        }
       }
+      if (seq !== playSearchSeq) return; // 期间切了别的片子
 
       const results = (data.results || []).filter((r) => flattenEps(r).length > 0);
       if (results.length === 0) {
-        document.getElementById("playerSub").textContent = "";
+        setOverlay("没有找到可用片源", true, false);
         tip.textContent =
-          "没有找到《" + title + "》的可用片源。" +
+          "没有找到《" + title + "》的播放资源。" +
           (data.errors && data.errors.length ? "（" + data.errors.join("、") + " 暂时不可用）" : "") +
-          " 可尝试在片名里去掉季数后缀，或换一部同类影片。";
+          " 可以试试去掉季数后缀，或换一部同类影片。";
+        tip.classList.add("error");
         return;
       }
 
-      activePlayState = {
+      playSession = {
+        key,
         title,
+        mediaType: opts.mediaType || "anime",
         results,
         srcIndex: 0,
         epIndex: 0,
+        eps: [],
+        triedSources: new Set(),
       };
+      renderSourceTabs();
+      renderEpisodeGrid();
 
-      let switchSource; // 先声明，供 pickEpisode 引用
-      let triedCount = 0; // 本轮已尝试的源数，防止无限跳
-
-      const pickEpisode = (flatIdx) => {
-        const cur = activePlayState.results[activePlayState.srcIndex];
-        const eps = flattenEps(cur);
-        const ep = eps[flatIdx];
-        if (!ep) return;
-        activePlayState.epIndex = flatIdx;
-        renderSrcBar(srcBar, activePlayState, switchSource);
-        renderEpList(epsBox, activePlayState, pickEpisode);
-        document.getElementById("playerSub").textContent =
-          cur.sourceName + " · " + cur.title + (cur.year ? "（" + cur.year + "）" : "") + " · " + ep.label;
-        playUrl(ep.url, title, cur.sourceName + " · " + ep.label, (detail) => {
-          // 当前源播不了，自动找一个能播的下一个源
-          const total = activePlayState.results.length;
-          if (triedCount + 1 >= total) {
-            document.getElementById("playerTip").textContent =
-              "所有片源都无法播放（" + detail + "）。可能是该片暂无可用资源，或网络访问受限。";
-            return;
-          }
-          const next = (activePlayState.srcIndex + 1) % total;
-          triedCount += 1;
-          document.getElementById("playerTip").textContent =
-            cur.sourceName + " 线路不可用，正在切换到下一个片源…";
-          switchSource(next);
-        });
-      };
-
-      switchSource = (idx) => {
-        activePlayState.srcIndex = idx;
-        activePlayState.epIndex = 0;
-        renderSrcBar(srcBar, activePlayState, switchSource);
-        renderEpList(epsBox, activePlayState, pickEpisode);
-        pickEpisode(0);
-      };
-
-      renderSrcBar(srcBar, activePlayState, switchSource);
-      renderEpList(epsBox, activePlayState, pickEpisode);
-
-      // 指定优先片源（详情页里可能已经选过）
-      let startIdx = 0;
+      // 上次的线路优先
+      const rec = opts.skipResume ? null : resolveProgress(key, title);
+      let startSrc = 0;
       if (opts.preferSource) {
         const found = results.findIndex((r) => r.source + "|" + r.title === opts.preferSource);
-        if (found >= 0) startIdx = found;
+        if (found >= 0) startSrc = found;
+      } else if (rec && rec.source) {
+        const found = results.findIndex((r) => r.source === rec.source);
+        if (found >= 0) startSrc = found;
       }
-      switchSource(startIdx);
+      playSession.srcIndex = startSrc;
+      renderSourceTabs();
+
+      const startEp = typeof opts.epIndex === "number" ? opts.epIndex : rec ? Number(rec.epIndex) || 0 : 0;
+      const startAt = typeof opts.startAt === "number" && opts.startAt > 0 ? opts.startAt : 0;
+
+      renderEpisodeGrid();
+      const safeEp = Math.min(Math.max(0, startEp), playSession.eps.length - 1);
+      pickEpisode(safeEp, { startAt });
+      renderResumeBar();
     }
 
     function openDetail(id) {
@@ -7638,9 +8346,12 @@ function renderHtml(bootstrap = null) {
       activeDetailMode = "saved";
       activeDetailId = id;
       activeDiscoverDetail = null;
+      teardownPlayer();
+      hideDetailPlayer();
       renderSavedDetail(item);
       detailBackdrop.classList.remove("hidden");
       syncBodyScrollLock();
+      loadRemoteProgress().catch(() => {});
       if (getItemMediaType(item) === "anime" && (!item.cover || !item.summary)) {
         enrichOne(id, false).catch(() => {});
       }
@@ -7651,6 +8362,8 @@ function renderHtml(bootstrap = null) {
       activeDetailMode = "discover";
       activeDetailId = null;
       activeDiscoverDetail = { base: item, detail: null };
+      teardownPlayer();
+      hideDetailPlayer();
       if (!key) {
         renderDiscoverDetail(item, null, false);
         detailBackdrop.classList.remove("hidden");
@@ -7696,6 +8409,9 @@ function renderHtml(bootstrap = null) {
       activeDetailMode = null;
       activeDetailId = null;
       activeDiscoverDetail = null;
+      // 关闭详情即结束播放会话，并落盘进度
+      teardownPlayer();
+      hideDetailPlayer();
       detailBackdrop.classList.add("hidden");
       syncBodyScrollLock();
     }
@@ -8147,26 +8863,46 @@ function renderHtml(bootstrap = null) {
     document.getElementById("detailCloseTop").addEventListener("click", closeDetail);
     document.getElementById("detailCloseBtn").addEventListener("click", closeDetail);
 
-    // ---- 播放器交互 ----
+    // ---- 播放器交互（详情内嵌） ----
+    function currentDetailPlayMeta() {
+      if (activeDetailMode === "saved") {
+        const item = allItems.find((x) => x.id === activeDetailId);
+        if (!item) return null;
+        return { title: item.title, key: item.id, mediaType: getItemMediaType(item) };
+      }
+      const base = activeDiscoverDetail?.base;
+      if (!base) return null;
+      return { title: base.title, key: getDiscoverKey(base) || base.title, mediaType: base.mediaType || "anime" };
+    }
+
     document.getElementById("detailPlayNowBtn").addEventListener("click", () => {
-      const title =
-        activeDetailMode === "saved"
-          ? allItems.find((x) => x.id === activeDetailId)?.title
-          : activeDiscoverDetail?.base?.title;
-      if (!title) return;
-      closeDetail();
-      startPlayByTitle(title);
+      const meta = currentDetailPlayMeta();
+      if (!meta) return;
+      startPlayByTitle(meta.title, { key: meta.key, mediaType: meta.mediaType });
     });
-    document.getElementById("playerCloseBtn").addEventListener("click", closePlayer);
-    document.getElementById("playerBackdrop").addEventListener("click", (e) => {
-      if (e.target === document.getElementById("playerBackdrop")) closePlayer();
+
+    // 续播条：继续 / 从头
+    document.getElementById("dplayerResumeBtn").addEventListener("click", () => {
+      const bar = document.getElementById("dplayerResume");
+      const idx = Number(bar.dataset.resumeIndex) || 0;
+      const pos = Number(bar.dataset.resumePosition) || 0;
+      bar.classList.add("hidden");
+      pickEpisode(idx, { startAt: pos });
     });
-    document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      const pb = document.getElementById("playerBackdrop");
-      if (pb && !pb.classList.contains("hidden")) {
-        e.stopPropagation();
-        closePlayer();
+    document.getElementById("dplayerRestartBtn").addEventListener("click", () => {
+      const bar = document.getElementById("dplayerResume");
+      const idx = Number(bar.dataset.resumeIndex) || 0;
+      bar.classList.add("hidden");
+      pickEpisode(idx, { startAt: 0 });
+    });
+
+    // 全屏
+    document.getElementById("dplayerFsBtn").addEventListener("click", () => {
+      const stage = document.getElementById("dplayerStage");
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (stage.requestFullscreen) {
+        stage.requestFullscreen().catch(() => {});
       }
     });
 
@@ -9314,6 +10050,38 @@ export default {
           return jsonResponse({ results: translated });
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/play/progress" && method === "GET") {
+        try {
+          const map = await readPlayProgress(env, user);
+          return jsonResponse({ items: map }, 200, { "Cache-Control": "no-store" });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 500);
+        }
+      }
+
+      if (pathname === "/api/play/progress" && method === "PUT") {
+        const body = await parseJsonBody(request);
+        if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+        const rec = sanitizeProgressRecord(body);
+        if (!rec) return jsonResponse({ error: "缺少必填字段 key / title" }, 400);
+        try {
+          const map = await readPlayProgress(env, user);
+          map[rec.key] = rec;
+          // 超出上限时按更新时间淘汰最旧记录，避免 KV 无限膨胀
+          const keys = Object.keys(map);
+          if (keys.length > MAX_PLAY_PROGRESS) {
+            keys
+              .sort((a, b) => String(map[a].updatedAt || "").localeCompare(String(map[b].updatedAt || "")))
+              .slice(0, keys.length - MAX_PLAY_PROGRESS)
+              .forEach((k) => delete map[k]);
+          }
+          await writePlayProgress(env, user, map);
+          return jsonResponse({ ok: true, record: rec }, 200, { "Cache-Control": "no-store" });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 500);
         }
       }
 
