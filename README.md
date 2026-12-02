@@ -38,7 +38,7 @@
 ### 6. 在线播放（需登录）
 - **海报悬浮播放按钮**：鼠标悬停在任意海报上即出现播放键（触屏设备常显），点击先打开该条目的详情弹窗，再自动开始搜索并播放；个人片单网格中的缩略图也有同款小按钮。
 - **详情弹窗内嵌播放器**：点击海报进入详情弹窗，播放器就嵌在弹窗内（简介上方），不再弹出单独的全屏浮层，全场只有一份播放器 DOM。全屏通过 Fullscreen API 作用在播放舞台元素上，退出全屏后自然回到弹窗内。
-- **三源聚合搜索**：并行请求魔都资源 / 百度资源 / 360 资源三个 MacCMS 采集站，按标题归一化打分排序（精确 > 前缀 > 包含），KV 缓存 6 小时。
+- **多源聚合搜索**：并行请求魔都资源 / 360 资源两个 MacCMS 采集站（百度资源因 m3u8 域名不放行 CORS 已下线），按标题归一化打分排序（精确 > 前缀 > 包含），KV 缓存 6 小时。缓存键带 `PLAY_SOURCES_VERSION`，改源开关后旧缓存自动失效；客户端另有一层「脏缓存识别」，命中已下线源的键名或 URL 域名即作废重搜。
 - **线路与选集双面板**：
   - 线路标签显示可用片源，切换线路时**保持当前集数**（先按标签精确匹配，再按集数序号对齐，`第1集` ↔ `第01集` 视为同一集）。
   - 选集网格按 `auto-fill` 自适应列数，已看过的集打绿色标记；「已看」用集数序号作为稳定标识，换线路后依然保留。
@@ -52,9 +52,11 @@
 
 ```js
 // 采集站注册表（_worker.js 顶部），可自行增删
+// 改 enabled 开关后，建议同时把 PLAY_SOURCES_VERSION 递增，让旧搜索缓存自动失效
 const PLAY_SOURCES = [
   { key: "modu",  name: "魔都资源", api: "https://caiji.moduapi.cc/api.php/provide/vod/",        enabled: true },
-  { key: "bdzy",  name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/",        enabled: true },
+  // 百度资源的 m3u8 域名 b3.bdzybf22.com 不返回 CORS 头，浏览器端必被拦截，故关闭
+  { key: "bdzy",  name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/",        enabled: false },
   { key: "360zy", name: "360资源",  api: "https://www.360zy.com/api.php/provide/vod/",           enabled: true },
   { key: "ffzy",  name: "非凡资源", api: "https://ffzy5.tv/api.php/provide/vod/",               enabled: false },
   { key: "bfzy",  name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/",            enabled: false },
