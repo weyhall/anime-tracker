@@ -4832,12 +4832,12 @@ function renderHtml(bootstrap = null) {
         flex-direction: row;
         align-items: stretch;
         border-radius: 14px;
-        min-height: 152px;
+        min-height: 180px;
       }
-      /* 106 宽配 2:3 → 159 高，与 min-height 匹配，海报不裁切也不拉伸 */
+      /* 120 宽配 2:3 → 180 高，与 min-height 匹配，海报不裁切也不拉伸 */
       .discover-grid .poster-card-cover {
-        width: 106px;
-        flex: 0 0 106px;
+        width: 120px;
+        flex: 0 0 120px;
         aspect-ratio: 2 / 3;
         align-self: center;
       }
@@ -4879,8 +4879,8 @@ function renderHtml(bootstrap = null) {
         align-items: stretch;
       }
       .cards-grid.poster-wall .poster-wall-cover {
-        width: 106px;
-        flex: 0 0 106px;
+        width: 120px;
+        flex: 0 0 120px;
         aspect-ratio: 2 / 3;
         align-self: center;
       }
@@ -6598,9 +6598,14 @@ function renderHtml(bootstrap = null) {
         titleEl.className = "poster-card-title";
         titleEl.textContent = item.title;
 
-        const subEl = document.createElement("p");
-        subEl.className = "poster-card-sub";
-        subEl.textContent = item.subtitle || item.summary || "点击查看剧情简介";
+        // 简介只在「未收藏」时展示：已收藏的条目信息密度更高，
+        // 省掉两行简介能让标题与按钮更聚焦，也避免大段重复文案。
+        let subEl = null;
+        if (!saved) {
+          subEl = document.createElement("p");
+          subEl.className = "poster-card-sub";
+          subEl.textContent = item.subtitle || item.summary || "点击查看剧情简介";
+        }
 
         const btn = document.createElement("button");
         btn.type = "button";
@@ -6626,7 +6631,8 @@ function renderHtml(bootstrap = null) {
           }
         });
 
-        body.append(titleEl, subEl, btn);
+        if (subEl) body.append(titleEl, subEl, btn);
+        else body.append(titleEl, btn);
         card.append(coverBox, body);
         discoverGrid.appendChild(card);
       }
