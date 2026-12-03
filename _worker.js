@@ -1763,6 +1763,151 @@ async function writeAnimeList(env, user, items) {
   await invalidateRankingCache(env);
 }
 
+/* ---------------- 观看历程 ---------------- */
+const WATCH_HISTORY_PREFIX = "watch_history_v1:";
+const WATCH_HISTORY_MAX_ROUNDS = 1000;
+const WATCH_HISTORY_MAX_EVENTS = 10000;
+
+function watchHistoryKey(uid, itemId) {
+  return WATCH_HISTORY_PREFIX + uid + ":" + itemId;
+}
+
+function emptyRound() {
+  return { roundNumber: 0, isCurrent: false, status: "", watchedEps: 0, totalEps: 0, startedOn: "", completedOn: "", rating: null, note: "", voided: false };
+}
+
+function emptyHistoryShell() {
+  return { version: 1, revision: 0, rounds: [], events: [] };
+}
+
+async function readWatchHistory(env, uid, itemId) {
+  if (!env || !env.ANIME_KV || !uid || !itemId) return emptyHistoryShell();
+  try {
+    const raw = await env.ANIME_KV.get(watchHistoryKey(uid, itemId), "json");
+    if (raw && typeof raw === "object" && Array.isArray(raw.rounds)) {
+      return { version: 1, revision: raw.revision || 0, rounds: raw.rounds || [], events: Array.isArray(raw.events) ? raw.events : [] };
+    }
+  } catch {}
+  return emptyHistoryShell();
+}
+
+async function writeWatchHistory(env, uid, itemId, history) {
+  if (!env || !env.ANIME_KV || !uid || !itemId) return;
+  if (history.rounds.length > WATCH_HISTORY_MAX_ROUNDS) history.rounds = history.rounds.slice(-WATCH_HISTORY_MAX_ROUNDS);
+  if (history.events.length > WATCH_HISTORY_MAX_EVENTS) history.events = history.events.slice(-WATCH_HISTORY_MAX_EVENTS);
+  history.revision = (history.revision || 0) + 1;
+  await env.ANIME_KV.put(watchHistoryKey(uid, itemId), JSON.stringify(history));
+  return history;
+}
+
+function ensureBaselineRound(history, item) {
+  if (history.rounds.length > 0) return history;
+  const r = emptyRound();
+  r.roundNumber = 1;
+  r.isCurrent = true;
+  r.status = item.status || "想看";
+  r.watchedEps = Number(item.watched) || 0;
+  r.totalEps = Number(item.total) || 0;
+  history.rounds.push(r);
+  return history;
+}
+
+async function recordTransitionEvent(env, uid, itemId, item, prevItem, occurredOn = "") {
+  if (!uid || !itemId) return;
+  const changed = prevItem.status !== item.status || prevItem.watched !== item.watched || prevItem.total !== item.total;
+  if (!changed) return;
+  const history = await readWatchHistory(env, uid, itemId);
+  ensureBaselineRound(history, prevItem || item);
+  const current = history.rounds.find((r) => r.isCurrent && !r.voided);
+  if (current) {
+    current.status = item.status || current.status;
+    current.watchedEps = Number(item.watched) || 0;
+    current.totalEps = Number(item.total) || 0;
+    if (item.status === "已看完" && !current.completedOn) current.completedOn = occurredOn || todayString();
+  }
+  history.events.push({
+    version: history.revision + 1, action: "transition", source: "patch",
+    occurredOn: occurredOn || todayString(), note: "",
+    recordedAt: new Date().toISOString(), operationId: crypto.randomUUID(),
+    snapshot: { status: item.status, watched: item.watched, total: item.total },
+  });
+  await writeWatchHistory(env, uid, itemId, history);
+}
+
+async function applyHistoryCommand(env, uid, itemId, item, command) {
+  const history = await readWatchHistory(env, uid, itemId);
+  ensureBaselineRound(history, item);
+  const opId = crypto.randomUUID();
+  if (command.action === "start-rewatch") {
+    const current = history.rounds.find((r) => r.isCurrent && !r.voided);
+    if (!current || current.status !== "已看完") throw new Error("当前轮次未完成，无法开始重看");
+    current.isCurrent = false;
+    const nextNum = history.rounds.length + 1;
+    const newRound = emptyRound();
+    newRound.roundNumber = nextNum;
+    newRound.isCurrent = true;
+    newRound.status = "在追";
+    newRound.watchedEps = 0;
+    newRound.totalEps = Number(item.total) || current.totalEps;
+    newRound.startedOn = command.startedOn || "";
+    history.rounds.push(newRound);
+    history.events.push({ version: history.revision + 1, action: "start-rewatch", source: command.source || "ui", occurredOn: command.startedOn || "", note: command.note || "", recordedAt: new Date().toISOString(), operationId: opId });
+  } else if (command.action === "note") {
+    if (!command.note || !command.note.trim()) throw new Error("随记内容不能为空");
+    history.events.push({ version: history.revision + 1, action: "note", source: command.source || "ui", occurredOn: command.occurredOn || "", note: command.note, recordedAt: new Date().toISOString(), operationId: opId });
+  } else if (command.action === "memory") {
+    if (!command.note || !command.note.trim()) throw new Error("补录内容不能为空");
+    if (!command.occurredOn || !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(command.occurredOn)) throw new Error("补录须填写日期（YYYY / YYYY-MM / YYYY-MM-DD）");
+    history.events.push({ version: history.revision + 1, action: "memory", source: command.source || "ui", occurredOn: command.occurredOn, note: command.note, recordedAt: new Date().toISOString(), operationId: opId });
+  } else if (command.action === "undo") {
+    const last = [...history.events].reverse().find((e) => e.action !== "undo");
+    if (!last) throw new Error("没有可撤销的操作");
+    if (last.action === "start-rewatch") {
+      const rewatchRound = history.rounds.find((r) => r.roundNumber === history.rounds.length && r.isCurrent);
+      if (rewatchRound) rewatchRound.voided = true;
+      const prev = history.rounds.find((r) => r.isCurrent && !r.voided && r.roundNumber < (rewatchRound?.roundNumber || Infinity));
+      if (prev) prev.isCurrent = true;
+    }
+    history.events.push({ version: history.revision + 1, action: "undo", source: command.source || "ui", occurredOn: "", note: "", recordedAt: new Date().toISOString(), operationId: opId, targetRevision: last.version });
+  } else {
+    throw new Error("不支持的操作：" + command.action);
+  }
+  await writeWatchHistory(env, uid, itemId, history);
+  return { history };
+}
+
+function buildAnnualReview(history, item, year) {
+  const yearNum = Number(year);
+  if (!yearNum || yearNum < 1000 || yearNum > 9999) return null;
+  const months = [];
+  for (let m = 1; m <= 12; m++) months.push({ month: `${yearNum}-${String(m).padStart(2, "0")}`, facts: 0, works: new Set() });
+  let activityFacts = 0, notes = 0, completedRounds = 0, ratingSum = 0, ratingCount = 0;
+  const monthUnknown = { facts: 0, works: new Set() };
+  for (const ev of history.events) {
+    if (ev.action === "note" || ev.action === "memory") { notes++; continue; }
+    if (!ev.occurredOn) continue;
+    const yearPart = ev.occurredOn.slice(0, 4);
+    if (yearPart !== String(yearNum)) continue;
+    const monthPart = ev.occurredOn.slice(0, 7);
+    if (monthPart.length === 7) {
+      const idx = monthPart.slice(5) - 1;
+      if (idx >= 0 && idx < 12) { months[idx].facts++; months[idx].works.add(item.id); }
+    } else { monthUnknown.facts++; monthUnknown.works.add(item.id); }
+    activityFacts++;
+    if (ev.action === "transition" && ev.snapshot?.status === "已看完") completedRounds++;
+  }
+  for (const r of history.rounds) {
+    if (r.voided) continue;
+    if (r.status === "已看完" && r.rating) { ratingSum += Number(r.rating); ratingCount++; }
+  }
+  return {
+    year: String(yearNum),
+    months: months.map((m) => ({ month: m.month, facts: m.facts, works: m.works.size })),
+    summary: { activityFacts, notes, works: new Set([...months.reduce((s, m) => { s.add(...m.works); return s; }, new Set()), ...monthUnknown.works]).size, completedRounds, avgRating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null, ratingCount },
+    monthUnknown: { facts: monthUnknown.facts, works: monthUnknown.works.size },
+  };
+}
+
 /* ---------------- 播放记录（跨设备续播） ---------------- */
 
 function getPlayProgressKey(user) {
@@ -4807,6 +4952,55 @@ const APP_CSS = `
       transform: translateY(0);
     }
 
+    /* ---------- 观看历程 ---------- */
+    .history-timeline { display: flex; flex-direction: column; gap: 0; }
+    .history-empty { padding: 14px 12px; text-align: center; font-size: 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 10px; }
+    .history-round { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .history-round:last-child { border-bottom: none; }
+    .history-round-voided { opacity: 0.45; }
+    .history-round-num { width: 26px; flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #fff; background: var(--accent-grad); }
+    .history-round.done .history-round-num { background: linear-gradient(135deg, #10b981, #2dd4bf); }
+    .history-round-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .history-round-status { font-size: 12.5px; font-weight: 650; color: var(--text); }
+    .history-round-meta { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; }
+    .history-round-meta b { font-weight: 600; color: var(--text); }
+    .history-round-note { font-size: 11.5px; color: var(--text); line-height: 1.5; }
+    .history-round-voided-tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(239,68,68,.1); color: #ef4444; border: 1px solid rgba(239,68,68,.3); }
+    .history-event { display: flex; gap: 8px; padding: 6px 0 6px 36px; font-size: 11px; color: var(--muted); border-bottom: 1px dashed var(--border); }
+    .history-event:last-child { border-bottom: none; }
+    .history-event-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; margin-top: 5px; background: var(--border-strong); }
+    .history-event-action { font-weight: 600; color: var(--text); }
+    .history-event-date { color: var(--muted); }
+    .history-event-note { color: var(--text); }
+    .history-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+    /* ---------- 年度回顾 ---------- */
+    .annual-review-modal { width: min(680px, 92vw); max-height: 86vh; display: flex; flex-direction: column; }
+    .annual-review-modal .review-page { overflow-y: auto; padding: 4px 4px 20px; }
+    .review-year-picker { padding: 6px 10px; border-radius: 8px; font-size: 13px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+    .review-page { padding: 20px 0 40px; }
+    .review-head { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+    .review-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .review-stat-card { padding: 14px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+    .review-stat-val { font-size: 24px; font-weight: 750; color: var(--text); }
+    .review-stat-label { font-size: 11.5px; color: var(--muted); }
+    .review-months { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; margin-bottom: 20px; }
+    .review-month { padding: 10px 8px; border-radius: 10px; text-align: center; background: var(--surface-soft); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; }
+    .review-month-label { font-size: 11px; color: var(--muted); }
+    .review-month-val { font-size: 18px; font-weight: 700; color: var(--text); }
+    .review-month-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin-top: 4px; }
+    .review-month-bar-fill { height: 100%; background: var(--accent-grad); border-radius: 2px; transition: width 0.4s ease; }
+    .review-empty { padding: 40px 20px; text-align: center; color: var(--muted); font-size: 13px; }
+
+    /* ---------- 系列关系 ---------- */
+    .series-section { margin-top: 12px; }
+    .series-group { margin-bottom: 10px; }
+    .series-group-title { font-size: 13px; font-weight: 650; color: var(--text); margin-bottom: 6px; }
+    .series-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; transition: background 0.15s; }
+    .series-item:hover { background: var(--surface-soft); }
+    .series-item-title { font-size: 13px; color: var(--text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .series-item-type { font-size: 11px; color: var(--muted); flex-shrink: 0; }
+
     @media (max-width: 760px) {
       .container { padding: 12px 12px calc(94px + env(safe-area-inset-bottom, 0px)); }
       .topbar {
@@ -5136,6 +5330,10 @@ function renderHtml(bootstrap = null) {
               <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
               <span>补全动漫封面与简介</span>
             </button>
+            <button type="button" id="annualReviewBtn" class="dropdown-item">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20"/></svg>
+              <span>年度回顾</span>
+            </button>
             <div class="dropdown-sep"></div>
             <button type="button" id="exportMdBtn" class="dropdown-item">
               <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
@@ -5387,6 +5585,24 @@ function renderHtml(bootstrap = null) {
               </div>
             </div>
           </div>
+        </div>
+
+        <div id="detailHistorySection" class="detail-section hidden">
+          <div class="detail-section-head">
+            <h3>观看历程</h3>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="detailRewatchBtn" class="ghost-btn" style="font-size:12px;padding:4px 10px;">开始重看</button>
+              <button type="button" id="detailMemoryBtn" class="ghost-btn" style="font-size:12px;padding:4px 10px;">补录往事</button>
+            </div>
+          </div>
+          <div id="detailHistoryTimeline" class="history-timeline"></div>
+        </div>
+
+        <div id="detailSeriesSection" class="detail-section series-section hidden">
+          <div class="detail-section-head">
+            <h3>系列关系</h3>
+          </div>
+          <div id="detailSeriesBody"></div>
         </div>
 
         <div class="detail-footer">
@@ -5656,6 +5872,22 @@ function renderHtml(bootstrap = null) {
         </div>
         <div id="changePwError" class="error-msg"></div>
       </form>
+    </div>
+  </div>
+
+  <!-- 年度回顾弹窗 -->
+  <div id="annualReviewBackdrop" class="modal-backdrop hidden">
+    <div class="modal annual-review-modal">
+      <div class="modal-header">
+        <h2>年度回顾</h2>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select id="annualReviewYear" class="review-year-picker"></select>
+          <button type="button" id="closeAnnualReviewX" class="ghost-btn" aria-label="关闭">
+            <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="annualReviewBody" class="review-page"></div>
     </div>
   </div>
 
@@ -8882,10 +9114,14 @@ const APP_JS = `
         if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           activeDiscoverDetail.detail = detail;
           renderDiscoverDetail(item, detail, false);
+          loadDetailHistory(item.id);
+          if (item.bgmId) loadSeriesRelations(item.bgmId);
         }
       } catch {
         if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           renderDiscoverDetail(item, null, false);
+          loadDetailHistory(item.id);
+          if (item.bgmId) loadSeriesRelations(item.bgmId);
         }
       }
     }
@@ -9453,6 +9689,16 @@ const APP_JS = `
     detailBackdrop.addEventListener("click", (e) => {
       if (e.target === detailBackdrop) closeDetail();
     });
+    document.getElementById("detailRewatchBtn").addEventListener("click", () => {
+      if (activeDetailId) startRewatch(activeDetailId);
+    });
+    document.getElementById("detailMemoryBtn").addEventListener("click", () => {
+      if (activeDetailId) addMemory(activeDetailId);
+    });
+    document.getElementById("closeAnnualReviewX").addEventListener("click", closeAnnualReview);
+    document.getElementById("annualReviewBackdrop").addEventListener("click", (e) => {
+      if (e.target === document.getElementById("annualReviewBackdrop")) closeAnnualReview();
+    });
     document.getElementById("detailEditBtn").addEventListener("click", () => {
       const item = allItems.find((x) => x.id === activeDetailId);
       if (!item) return;
@@ -9898,6 +10144,10 @@ const APP_JS = `
         showToast(err.message);
       }
     });
+    document.getElementById("annualReviewBtn").addEventListener("click", () => {
+      moreMenu.classList.add("hidden");
+      openAnnualReview();
+    });
 
     document.getElementById("exportMdBtn").addEventListener("click", () => {
       moreMenu.classList.add("hidden");
@@ -9985,6 +10235,206 @@ const APP_JS = `
         loadDiscover(activeChannel, false, false);
       }
     });
+
+    /* ==================== 观看历程 ==================== */
+    let detailHistory = null;
+    let detailHistorySeq = 0;
+
+    async function loadDetailHistory(itemId) {
+      const seq = ++detailHistorySeq;
+      const section = document.getElementById("detailHistorySection");
+      const timeline = document.getElementById("detailHistoryTimeline");
+      if (!section || !timeline) return;
+      try {
+        const data = await api("/api/anime/" + encodeURIComponent(itemId) + "/history");
+        if (seq !== detailHistorySeq) return;
+        detailHistory = data.history;
+        renderDetailHistory(data.history);
+      } catch {
+        if (seq !== detailHistorySeq) return;
+        section.classList.add("hidden");
+      }
+    }
+
+    function renderDetailHistory(history) {
+      const section = document.getElementById("detailHistorySection");
+      const timeline = document.getElementById("detailHistoryTimeline");
+      if (!section || !timeline) return;
+      const rounds = (history.rounds || []).filter((r) => !r.voided);
+      const events = history.events || [];
+      if (!rounds.length && !events.length) { section.classList.add("hidden"); timeline.innerHTML = ""; return; }
+      section.classList.remove("hidden");
+      timeline.innerHTML = "";
+      for (const r of rounds) {
+        const card = document.createElement("div");
+        card.className = "history-round" + (r.status === "已看完" ? " done" : "");
+        if (r.voided) card.classList.add("history-round-voided");
+        const num = document.createElement("div");
+        num.className = "history-round-num";
+        num.textContent = r.roundNumber;
+        card.appendChild(num);
+        const body = document.createElement("div");
+        body.className = "history-round-body";
+        const status = document.createElement("div");
+        status.className = "history-round-status";
+        status.textContent = r.status + (r.isCurrent ? "（当前）" : "");
+        body.appendChild(status);
+        const meta = document.createElement("div");
+        meta.className = "history-round-meta";
+        const parts = [];
+        if (r.watchedEps || r.totalEps) parts.push("进度 " + (r.watchedEps || 0) + "/" + (r.totalEps || "?"));
+        if (r.startedOn) parts.push("开始 " + r.startedOn);
+        if (r.completedOn) parts.push("完成 " + r.completedOn);
+        if (r.rating) parts.push("评分 " + r.rating);
+        meta.textContent = parts.join(" · ");
+        body.appendChild(meta);
+        if (r.note) { const note = document.createElement("div"); note.className = "history-round-note"; note.textContent = r.note; body.appendChild(note); }
+        if (r.voided) { const tag = document.createElement("span"); tag.className = "history-round-voided-tag"; tag.textContent = "已撤销"; body.appendChild(tag); }
+        card.appendChild(body);
+        timeline.appendChild(card);
+      }
+      const recent = [...events].reverse().slice(0, 20);
+      for (const ev of recent) {
+        const row = document.createElement("div");
+        row.className = "history-event";
+        const dot = document.createElement("div");
+        dot.className = "history-event-dot";
+        row.appendChild(dot);
+        const action = document.createElement("span");
+        action.className = "history-event-action";
+        const labels = { transition: "进度更新", "start-rewatch": "开始重看", note: "随记", memory: "补录往事", undo: "撤销操作" };
+        action.textContent = labels[ev.action] || ev.action;
+        row.appendChild(action);
+        if (ev.occurredOn) { const date = document.createElement("span"); date.className = "history-event-date"; date.textContent = " · " + ev.occurredOn; row.appendChild(date); }
+        if (ev.note) { const note = document.createElement("span"); note.className = "history-event-note"; note.textContent = " · " + ev.note; row.appendChild(note); }
+        timeline.appendChild(row);
+      }
+    }
+
+    async function startRewatch(itemId) {
+      if (!currentUser) { showToast("请先登录"); return; }
+      try {
+        await api("/api/anime/" + encodeURIComponent(itemId) + "/history", { method: "POST", body: JSON.stringify({ action: "start-rewatch" }) });
+        showToast("已开始重看");
+        await loadDetailHistory(itemId);
+        render();
+      } catch (err) { showToast(err.message || "操作失败"); }
+    }
+
+    async function addMemory(itemId) {
+      const note = prompt("补录往事：填写日期和内容（格式：YYYY-MM-DD 内容）");
+      if (!note) return;
+      const parts = note.split(/\\s+/);
+      const date = parts[0] || "";
+      const text = parts.slice(1).join(" ") || note;
+      if (!/^\\d{4}(-\\d{2}(-\\d{2})?)?$/.test(date)) { showToast("日期格式应为 YYYY / YYYY-MM / YYYY-MM-DD"); return; }
+      try {
+        await api("/api/anime/" + encodeURIComponent(itemId) + "/history", { method: "POST", body: JSON.stringify({ action: "memory", occurredOn: date, note: text }) });
+        showToast("已补录");
+        await loadDetailHistory(itemId);
+      } catch (err) { showToast(err.message || "补录失败"); }
+    }
+
+    /* ==================== 系列关系 ==================== */
+    async function loadSeriesRelations(bgmId) {
+      const section = document.getElementById("detailSeriesSection");
+      const body = document.getElementById("detailSeriesBody");
+      if (!section || !body || !bgmId) return;
+      section.classList.remove("hidden");
+      body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">加载中...</div>';
+      try {
+        const data = await api("/api/series?bgmId=" + bgmId);
+        renderSeriesRelations(data);
+      } catch {
+        body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">系列关系加载失败</div>';
+      }
+    }
+
+    function renderSeriesRelations(data) {
+      const body = document.getElementById("detailSeriesBody");
+      if (!body) return;
+      const groups = data.groups || {};
+      const typeLabels = { "续作": "续", "前作": "前", "外传": "外", "衍生": "衍", "其他": "他" };
+      let html = "";
+      const order = ["续作", "前作", "外传", "衍生", "其他"];
+      for (const type of order) {
+        const items = groups[type];
+        if (!items || !items.length) continue;
+        html += '<div class="series-group">';
+        html += '<div class="series-group-title">' + type + '（' + items.length + '）</div>';
+        for (const item of items) {
+          html += '<div class="series-item" data-bgm-id="' + item.bgmId + '">';
+          html += '<span class="series-item-title">' + (item.title || item.originalTitle || "未知") + '</span>';
+          html += '<span class="series-item-type">' + (typeLabels[type] || "") + '</span>';
+          html += '</div>';
+        }
+        html += '</div>';
+      }
+      if (!html) html = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">暂无系列关系</div>';
+      body.innerHTML = html;
+      body.querySelectorAll(".series-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          const bgmId = el.dataset.bgmId;
+          if (bgmId) openDiscoverByBgmId(parseInt(bgmId, 10));
+        });
+      });
+    }
+
+    /* ==================== 年度回顾 ==================== */
+    function openAnnualReview(year) {
+      const overlay = document.getElementById("annualReviewBackdrop");
+      if (!overlay) return;
+      const y = year || new Date().getFullYear();
+      overlay.dataset.year = y;
+      overlay.classList.remove("hidden");
+      loadAnnualReview(y);
+    }
+
+    function closeAnnualReview() {
+      document.getElementById("annualReviewBackdrop").classList.add("hidden");
+    }
+
+    async function loadAnnualReview(year) {
+      const body = document.getElementById("annualReviewBody");
+      if (!body) return;
+      body.innerHTML = '<div class="review-empty">加载中...</div>';
+      try {
+        const data = await api("/api/watch-review?year=" + year);
+        renderAnnualReview(data);
+      } catch (err) {
+        body.innerHTML = '<div class="review-empty">' + (err.message || "加载失败") + "</div>";
+      }
+    }
+
+    function renderAnnualReview(data) {
+      const body = document.getElementById("annualReviewBody");
+      if (!body) return;
+      const s = data.summary;
+      const maxFacts = Math.max(1, ...data.months.map((m) => m.facts));
+      const cards = [
+        { val: s.works, label: "观看作品" },
+        { val: s.completedRounds, label: "完成轮次" },
+        { val: s.activityFacts, label: "观看记录" },
+        { val: s.notes, label: "随记/补录" },
+        { val: s.avgRating ?? "—", label: "评分均分" },
+      ];
+      let html = '<div class="review-summary-grid">';
+      for (const c of cards) {
+        html += '<div class="review-stat-card"><div class="review-stat-val">' + c.val + '</div><div class="review-stat-label">' + c.label + '</div></div>';
+      }
+      html += "</div>";
+      html += '<div class="review-months">';
+      for (const m of data.months) {
+        const pct = maxFacts > 0 ? Math.round((m.facts / maxFacts) * 100) : 0;
+        html += '<div class="review-month"><div class="review-month-label">' + m.month.split("-")[1] + "月</div><div class='review-month-val'>" + m.facts + '</div><div class="review-month-bar"><div class="review-month-bar-fill" style="width:' + pct + '%"></div></div></div>';
+      }
+      html += "</div>";
+      if (data.monthUnknown && data.monthUnknown.facts > 0) {
+        html += '<div style="font-size:12px;color:var(--muted);padding:10px 0;">另有 ' + data.monthUnknown.facts + " 条记录只有年份精度，未分配到具体月份。</div>";
+      }
+      if (!s.works && !s.activityFacts) html = '<div class="review-empty">这一年还没有观看记录</div>' + html;
+      body.innerHTML = html;
+    }
 
     async function initApp() {
       initTheme();
@@ -10098,6 +10548,18 @@ const APP_JS = `
         }
       }
     }
+
+    // 年度回顾年份选择器：填充最近 5 年
+    (function initReviewYearPicker() {
+      const sel = document.getElementById("annualReviewYear");
+      if (!sel) return;
+      const curYear = new Date().getFullYear();
+      let html = "";
+      for (let y = curYear; y >= curYear - 4; y--) {
+        html += '<option value="' + y + '"' + (y === curYear ? " selected" : "") + ">" + y + " 年</option>";
+      }
+      sel.innerHTML = html;
+    })();
 
     initApp();`;
 
@@ -10783,10 +11245,72 @@ export default {
         return jsonResponse({ updated: updatedCount, items: nextItems });
       }
 
+      if (pathname === "/api/series" && method === "GET") {
+        if (!user) return jsonResponse({ error: "请先登录" }, 401);
+        const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
+        if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
+        try {
+          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}`, {
+            headers: { Accept: "application/json", "User-Agent": BGM_UA },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!res.ok) return jsonResponse({ error: "Bangumi 请求失败" }, 502);
+          const subj = await res.json();
+          const relations = Array.isArray(subj.relatedSubjects)
+            ? subj.relatedSubjects.map((r) => ({
+                bgmId: Number(r.id) || 0,
+                title: sanitizeText(r.name_cn || r.name || "", 120),
+                originalTitle: sanitizeText(r.name || "", 150),
+                type: String(r.type || "").trim(),
+                relation: String(r.relation || "").trim(),
+              })).filter((r) => r.bgmId)
+            : [];
+          const groups = { "续作": [], "前作": [], "外传": [], "衍生": [], "其他": [] };
+          const typeMap = { 0: "续作", 1: "前作", 2: "外传", 3: "衍生", 4: "其他" };
+          for (const r of relations) {
+            const label = typeMap[r.type] || "其他";
+            if (!groups[label]) groups[label] = [];
+            groups[label].push(r);
+          }
+          return jsonResponse({ bgmId, relations, groups });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/watch-review" && method === "GET") {
+        if (!user) return jsonResponse({ error: "请先登录" }, 401);
+        const year = (url.searchParams.get("year") || "").trim();
+        if (!/^\d{4}$/.test(year)) return jsonResponse({ error: "年份须为四位数字" }, 400);
+        const items = await readAnimeList(env, user);
+        const yearNum = Number(year);
+        const allMonths = Array.from({ length: 12 }, (_, i) => ({ month: `${year}-${String(i + 1).padStart(2, "0")}`, facts: 0, works: 0 }));
+        let totalFacts = 0, totalNotes = 0, totalCompleted = 0, totalWorks = 0, ratingSum = 0, ratingCount = 0;
+        const monthUnknown = { facts: 0, works: 0 };
+        for (const item of items) {
+          const history = await readWatchHistory(env, user.uid, item.id);
+          if (!history.events.length && !history.rounds.length) continue;
+          const review = buildAnnualReview(history, item, yearNum);
+          if (!review) continue;
+          for (let i = 0; i < 12; i++) { allMonths[i].facts += review.months[i].facts; allMonths[i].works += review.months[i].works; }
+          monthUnknown.facts += review.monthUnknown.facts; monthUnknown.works += review.monthUnknown.works;
+          totalFacts += review.summary.activityFacts; totalNotes += review.summary.notes;
+          totalCompleted += review.summary.completedRounds; totalWorks += review.summary.works;
+          if (review.summary.avgRating) { ratingSum += review.summary.avgRating * (review.summary.ratingCount || 0); ratingCount += review.summary.ratingCount || 0; }
+        }
+        return jsonResponse({
+          year, months: allMonths,
+          summary: { activityFacts: totalFacts, notes: totalNotes, works: totalWorks, completedRounds: totalCompleted, avgRating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null, ratingCount },
+          monthUnknown: { facts: monthUnknown.facts, works: monthUnknown.works },
+        });
+      }
+
       if (pathname.startsWith("/api/anime/")) {
         const rest = pathname.slice("/api/anime/".length);
         const isEnrich = rest.endsWith("/enrich");
-        const idRaw = isEnrich ? rest.slice(0, -"/enrich".length) : rest;
+        const isHistory = rest.endsWith("/history");
+        const isAnimeSub = isEnrich || isHistory;
+        const idRaw = isEnrich ? rest.slice(0, -"/enrich".length) : (isHistory ? rest.slice(0, -"/history".length) : rest);
         const id = decodeURIComponent(idRaw);
         if (!id || id.includes("/")) {
           return jsonResponse({ error: "Not Found" }, 404);
@@ -10817,23 +11341,47 @@ export default {
           }
         }
 
-        if (!isEnrich && method === "PATCH") {
+        // 观看历程：读取
+        if (isHistory && method === "GET") {
+          const historyId = rest.slice(0, -"/history".length);
+          const history = await readWatchHistory(env, user.uid, historyId);
+          return jsonResponse({ history });
+        }
+
+        // 观看历程：手动操作
+        if (isHistory && method === "POST") {
+          const historyId = rest.slice(0, -"/history".length);
+          const body = await parseJsonBody(request);
+          if (!body || !body.action) return jsonResponse({ error: "缺少操作类型" }, 400);
+          try {
+            const result = await applyHistoryCommand(env, user.uid, historyId, items[idx], body);
+            return jsonResponse(result);
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 400);
+          }
+        }
+
+        if (!isAnimeSub && method === "PATCH") {
           const body = await parseJsonBody(request);
           if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
           try {
-            const updated = sanitizeItem(body, items[idx]);
+            const prev = items[idx];
+            const updated = sanitizeItem(body, prev);
             if (body.summary !== undefined && updated.summary) {
               updated.summary = await ensureChineseSummary(env, updated.summary);
             }
             items[idx] = updated;
             await writeAnimeList(env, user, items);
+            if (prev.status !== updated.status || prev.watched !== updated.watched || prev.total !== updated.total) {
+              try { await recordTransitionEvent(env, user.uid, id, updated, prev); } catch {}
+            }
             return jsonResponse({ item: updated });
           } catch (err) {
             return jsonResponse({ error: err.message }, 400);
           }
         }
 
-        if (!isEnrich && method === "DELETE") {
+        if (!isAnimeSub && method === "DELETE") {
           items.splice(idx, 1);
           await writeAnimeList(env, user, items);
           return jsonResponse({ ok: true });
