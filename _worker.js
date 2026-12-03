@@ -65,7 +65,8 @@ const PLAY_SOURCES = [
   { key: "bfzy", name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/", enabled: false },
 ];
 // 源开关变更时递增，作为缓存命名空间的一部分，避免旧缓存继续返回已下线源的地址
-const PLAY_SOURCES_VERSION = "v2";
+// v3：搜索结果新增 vodId（纠错面板定位用），旧缓存缺该字段，整体换代
+const PLAY_SOURCES_VERSION = "v3";
 const PLAY_SEARCH_CACHE_KEY = "cache_play_search_" + PLAY_SOURCES_VERSION + ":";
 const PLAY_SEARCH_TTL_SECONDS = 21600; // 6 小时
 
@@ -116,6 +117,17 @@ function parsePlayEpisodes(vodPlayUrl) {
   return groups;
 }
 
+// 服务端版本：把多线路 groups 摊平成单一剧集列表，用于纠错面板统计集数
+function flattenPlayGroups(groups) {
+  const out = [];
+  for (const g of Array.isArray(groups) ? groups : []) {
+    for (const ep of Array.isArray(g) ? g : []) {
+      if (ep && ep.url) out.push(ep);
+    }
+  }
+  return out;
+}
+
 async function searchOnePlaySource(source, keyword) {
   const target =
     source.api + "?ac=videolist&wd=" + encodeURIComponent(keyword) + "&pg=1";
@@ -150,6 +162,7 @@ async function searchOnePlaySource(source, keyword) {
     out.push({
       source: source.key,
       sourceName: source.name,
+      vodId: String(row.vod_id || "").trim(),
       title,
       year: String(row.vod_year || "").trim(),
       area: String(row.vod_area || "").trim(),
@@ -744,6 +757,16 @@ function normalizeBgmSubject(subj) {
       ? subj.meta_tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
       : [],
     platform: sanitizeText(subj.platform || "", 30),
+    // 系列关系：Bangumi relatedSubjects → 统一形状
+    relations: Array.isArray(subj.relatedSubjects)
+      ? subj.relatedSubjects.map((r) => ({
+          bgmId: Number(r.id) || 0,
+          title: sanitizeText(r.name_cn || r.name || "", 120),
+          originalTitle: sanitizeText(r.name || "", 150),
+          type: String(r.type || "").trim(), // 0=续/1=前/2=外传/3=衍生/4=其他
+          relation: String(r.relation || "").trim(),
+        })).filter((r) => r.bgmId)
+      : [],
   };
 }
 
@@ -835,6 +858,650 @@ async function fetchBgmById(bgmId) {
   return normalizeBgmSubject(subj);
 }
 
+/* ============================================================================
+ * 多源元数据回退层
+ * ----------------------------------------------------------------------------
+ * Bangumi 是国内动漫资料最全的源，但电影 / 冷门剧集 / 新番常查不到。
+ * 这里按 TMDB → TheTVDB → 豆瓣 的顺序补齐，且**只在 Bangumi 未命中时触发**，
+ * 命中后同样只填空字段，不覆盖用户已有的 Bangumi 数据。
+ *
+ * 凭据策略：TMDB / TheTVDB 都需要 API Key，不在代码里写死，而是走
+ * KV 里的 meta_sources_v1，由管理员在后台填写；没有配置就静默跳过该源。
+ * 豆瓣的 subject_suggest 无需鉴权，已实测从 Cloudflare 出口可用（200）。
+ * ========================================================================== */
+
+const META_SOURCES_KEY = "meta_sources_v1";
+const META_SOURCE_ORDER = ["tmdb", "tvdb", "douban"];
+const META_SOURCE_LABELS = { bgm: "Bangumi", tmdb: "TMDB", tvdb: "TheTVDB", douban: "豆瓣" };
+const META_CACHE_TTL = 86400;
+
+async function readMetaSourceConfig(env) {
+  const fallback = { tmdbKey: "", tvdbKey: "", enabled: { tmdb: true, tvdb: true, douban: true } };
+  if (!env || !env.ANIME_KV) return fallback;
+  try {
+    const raw = await env.ANIME_KV.get(META_SOURCES_KEY, "json");
+    if (!raw || typeof raw !== "object") return fallback;
+    return {
+      tmdbKey: sanitizeText(raw.tmdbKey || "", 200),
+      tvdbKey: sanitizeText(raw.tvdbKey || "", 200),
+      enabled: {
+        tmdb: raw.enabled?.tmdb !== false,
+        tvdb: raw.enabled?.tvdb !== false,
+        douban: raw.enabled?.douban !== false,
+      },
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeMetaSourceConfig(env, cfg) {
+  if (!env || !env.ANIME_KV) throw new Error("存储未配置");
+  await env.ANIME_KV.put(META_SOURCES_KEY, JSON.stringify(cfg));
+}
+
+/* ============================================================================
+ * 观看历程与年度回顾
+ * ----------------------------------------------------------------------------
+ * 每条私人记录独立的历程版本：普通 PATCH 只读，不把重看当新增作品。
+ * 轮次（round）记录观看轮次编号、状态、进度、起止日期、评分、备注；
+ * 事件（event）追加保存，撤销也追加一条事件，不改写过去的日志。
+ * 日期以 YYYY / YYYY-MM / YYYY-MM-DD 保存，空字符串表示未知。
+ * ========================================================================== */
+
+const WATCH_HISTORY_PREFIX = "watch_history_v1:";
+const WATCH_HISTORY_MAX_ROUNDS = 1000;
+const WATCH_HISTORY_MAX_EVENTS = 10000;
+
+function watchHistoryKey(uid, itemId) {
+  return WATCH_HISTORY_PREFIX + uid + ":" + itemId;
+}
+
+function emptyRound() {
+  return {
+    roundNumber: 0,
+    isCurrent: false,
+    status: "",
+    watchedEps: 0,
+    totalEps: 0,
+    startedOn: "",
+    completedOn: "",
+    rating: null,
+    note: "",
+    voided: false,
+  };
+}
+
+function emptyHistoryShell() {
+  return { version: 1, revision: 0, rounds: [], events: [] };
+}
+
+async function readWatchHistory(env, uid, itemId) {
+  if (!env || !env.ANIME_KV || !uid || !itemId) return emptyHistoryShell();
+  try {
+    const raw = await env.ANIME_KV.get(watchHistoryKey(uid, itemId), "json");
+    if (raw && typeof raw === "object" && Array.isArray(raw.rounds)) {
+      return {
+        version: 1,
+        revision: raw.revision || 0,
+        rounds: raw.rounds || [],
+        events: Array.isArray(raw.events) ? raw.events : [],
+      };
+    }
+  } catch {
+    // 读失败返回空壳，不影响主流程
+  }
+  return emptyHistoryShell();
+}
+
+async function writeWatchHistory(env, uid, itemId, history) {
+  if (!env || !env.ANIME_KV || !uid || !itemId) return;
+  if (history.rounds.length > WATCH_HISTORY_MAX_ROUNDS) {
+    history.rounds = history.rounds.slice(-WATCH_HISTORY_MAX_ROUNDS);
+  }
+  if (history.events.length > WATCH_HISTORY_MAX_EVENTS) {
+    history.events = history.events.slice(-WATCH_HISTORY_MAX_EVENTS);
+  }
+  history.revision = (history.revision || 0) + 1;
+  await env.ANIME_KV.put(
+    watchHistoryKey(uid, itemId),
+    JSON.stringify(history)
+  );
+  return history;
+}
+
+// 从主记录同步当前轮次：首次物化时创建基线轮次
+function ensureBaselineRound(history, item) {
+  if (history.rounds.length > 0) return history;
+  const r = emptyRound();
+  r.roundNumber = 1;
+  r.isCurrent = true;
+  r.status = item.status || "想看";
+  r.watchedEps = Number(item.watched) || 0;
+  r.totalEps = Number(item.total) || 0;
+  // 不回填所谓"当时评分"——旧记录没有历程，不推定历史
+  history.rounds.push(r);
+  return history;
+}
+
+// PATCH 变更时自动记录 transition 事件
+async function recordTransitionEvent(env, uid, itemId, item, prevItem, occurredOn = "") {
+  if (!uid || !itemId) return;
+  const changed =
+    prevItem.status !== item.status ||
+    prevItem.watched !== item.watched ||
+    prevItem.total !== item.total;
+  if (!changed) return;
+  const history = await readWatchHistory(env, uid, itemId);
+  ensureBaselineRound(history, prevItem || item);
+  const current = history.rounds.find((r) => r.isCurrent && !r.voided);
+  if (current) {
+    current.status = item.status || current.status;
+    current.watchedEps = Number(item.watched) || 0;
+    current.totalEps = Number(item.total) || 0;
+    if (item.status === "已看完" && !current.completedOn) {
+      current.completedOn = occurredOn || todayString();
+    }
+    if (item.status !== "已看完" && current.completedOn && !current.startedOn) {
+      // 从已看完切回在看，开始日期保持未知
+    }
+  }
+  history.events.push({
+    version: history.revision + 1,
+    action: "transition",
+    source: "patch",
+    occurredOn: occurredOn || todayString(),
+    note: "",
+    recordedAt: new Date().toISOString(),
+    operationId: crypto.randomUUID(),
+    snapshot: {
+      status: item.status,
+      watched: item.watched,
+      total: item.total,
+    },
+  });
+  await writeWatchHistory(env, uid, itemId, history);
+}
+
+// 手动操作：start-rewatch / note / memory / undo
+async function applyHistoryCommand(env, uid, itemId, item, command) {
+  const history = await readWatchHistory(env, uid, itemId);
+  ensureBaselineRound(history, item);
+  const opId = crypto.randomUUID();
+  let replayed = false;
+
+  if (command.action === "start-rewatch") {
+    // 当前轮次须已完成
+    const current = history.rounds.find((r) => r.isCurrent && !r.voided);
+    if (!current || current.status !== "已看完") {
+      throw new Error("当前轮次未完成，无法开始重看");
+    }
+    current.isCurrent = false;
+    const nextNum = history.rounds.length + 1;
+    const newRound = emptyRound();
+    newRound.roundNumber = nextNum;
+    newRound.isCurrent = true;
+    newRound.status = "在追";
+    newRound.watchedEps = 0;
+    newRound.totalEps = Number(item.total) || current.totalEps;
+    newRound.startedOn = command.startedOn || "";
+    history.rounds.push(newRound);
+    history.events.push({
+      version: history.revision + 1,
+      action: "start-rewatch",
+      source: command.source || "ui",
+      occurredOn: command.startedOn || "",
+      note: command.note || "",
+      recordedAt: new Date().toISOString(),
+      operationId: opId,
+    });
+  } else if (command.action === "note") {
+    if (!command.note || !command.note.trim()) {
+      throw new Error("随记内容不能为空");
+    }
+    history.events.push({
+      version: history.revision + 1,
+      action: "note",
+      source: command.source || "ui",
+      occurredOn: command.occurredOn || "",
+      note: command.note,
+      recordedAt: new Date().toISOString(),
+      operationId: opId,
+    });
+  } else if (command.action === "memory") {
+    if (!command.note || !command.note.trim()) {
+      throw new Error("补录内容不能为空");
+    }
+    if (!command.occurredOn || !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(command.occurredOn)) {
+      throw new Error("补录须填写日期（YYYY / YYYY-MM / YYYY-MM-DD）");
+    }
+    history.events.push({
+      version: history.revision + 1,
+      action: "memory",
+      source: command.source || "ui",
+      occurredOn: command.occurredOn,
+      note: command.note,
+      recordedAt: new Date().toISOString(),
+      operationId: opId,
+    });
+  } else if (command.action === "undo") {
+    // 只允许撤销最近一次非撤销操作
+    const last = [...history.events].reverse().find((e) => e.action !== "undo");
+    if (!last) throw new Error("没有可撤销的操作");
+    if (last.action === "start-rewatch") {
+      const rewatchRound = history.rounds.find((r) => r.roundNumber === history.rounds.length && r.isCurrent);
+      if (rewatchRound) rewatchRound.voided = true;
+      const prev = history.rounds.find((r) => r.isCurrent && !r.voided && r.roundNumber < rewatchRound?.roundNumber);
+      if (prev) prev.isCurrent = true;
+    }
+    history.events.push({
+      version: history.revision + 1,
+      action: "undo",
+      source: command.source || "ui",
+      occurredOn: "",
+      note: "",
+      recordedAt: new Date().toISOString(),
+      operationId: opId,
+      targetRevision: last.version,
+    });
+  } else {
+    throw new Error("不支持的操作：" + command.action);
+  }
+
+  await writeWatchHistory(env, uid, itemId, history);
+  return { history, replayed };
+}
+
+// 年度回顾统计：按实际月份归属
+function buildAnnualReview(history, item, year) {
+  const yearNum = Number(year);
+  if (!yearNum || yearNum < 1000 || yearNum > 9999) return null;
+  const months = [];
+  for (let m = 1; m <= 12; m++) {
+    months.push({ month: `${yearNum}-${String(m).padStart(2, "0")}`, facts: 0, works: new Set() });
+  }
+  let activityFacts = 0;
+  let notes = 0;
+  let completedRounds = 0;
+  let ratingSum = 0;
+  let ratingCount = 0;
+  const monthUnknown = { facts: 0, works: new Set() };
+
+  for (const ev of history.events) {
+    if (ev.action === "note" || ev.action === "memory") {
+      notes++;
+      continue;
+    }
+    if (!ev.occurredOn) continue;
+    const yearPart = ev.occurredOn.slice(0, 4);
+    if (yearPart !== String(yearNum)) continue;
+    const monthPart = ev.occurredOn.slice(0, 7);
+    if (monthPart.length === 7) {
+      const idx = monthPart.slice(5) - 1;
+      if (idx >= 0 && idx < 12) {
+        months[idx].facts++;
+        months[idx].works.add(item.id);
+      }
+    } else {
+      // 只有年份精度
+      monthUnknown.facts++;
+      monthUnknown.works.add(item.id);
+    }
+    activityFacts++;
+    if (ev.action === "transition" && ev.snapshot?.status === "已看完") {
+      completedRounds++;
+    }
+  }
+
+  // 评分均分：只算有评分的完成轮次
+  for (const r of history.rounds) {
+    if (r.voided) continue;
+    if (r.status === "已看完" && r.rating) {
+      ratingSum += Number(r.rating);
+      ratingCount++;
+    }
+  }
+
+  return {
+    year: String(yearNum),
+    months: months.map((m) => ({
+      month: m.month,
+      facts: m.facts,
+      works: m.works.size,
+    })),
+    summary: {
+      activityFacts,
+      notes,
+      works: new Set([...months.reduce((s, m) => s.add(...m.works), new Set()), ...monthUnknown.works]).size,
+      completedRounds,
+      avgRating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null,
+      ratingCount,
+    },
+    monthUnknown: {
+      facts: monthUnknown.facts,
+      works: monthUnknown.works.size,
+    },
+  };
+}
+
+/* ==================== 待看计划（服务端） ==================== */
+const WATCH_PLAN_PREFIX = "watch_plan_v1:";
+
+function watchPlanKey(uid, itemId) {
+  return WATCH_PLAN_PREFIX + uid + ":" + itemId;
+}
+
+async function readWatchPlan(env, uid, itemId) {
+  if (!env || !env.ANIME_KV || !uid || !itemId) return null;
+  try {
+    const raw = await env.ANIME_KV.get(watchPlanKey(uid, itemId), "json");
+    if (raw && typeof raw === "object") return raw;
+  } catch {}
+  return null;
+}
+
+async function writeWatchPlan(env, uid, itemId, plan) {
+  if (!env || !env.ANIME_KV || !uid || !itemId) return;
+  if (plan && (plan.priority || plan.plannedDate || plan.note)) {
+    await env.ANIME_KV.put(watchPlanKey(uid, itemId), JSON.stringify(plan));
+  } else {
+    await env.ANIME_KV.delete(watchPlanKey(uid, itemId));
+  }
+}
+
+// 各源统一成同一形状，便于前端与回退链消费
+function emptyMetaShell(mediaType) {
+  return {
+    source: "",
+    sourceLabel: "",
+    sourceId: "",
+    title: "",
+    originalTitle: "",
+    cover: "",
+    airDate: "",
+    episodesCount: 0,
+    score: null,
+    rank: null,
+    status2: "",
+    genres: [],
+    studio: "",
+    directors: "",
+    actors: "",
+    summary: "",
+    url: "",
+    mediaType,
+  };
+}
+
+function pickDoubanIdFromUrl(u) {
+  const m = String(u || "").match(/subject\/(\d+)/);
+  return m ? m[1] : "";
+}
+
+/* ---------------------------- 豆瓣 ---------------------------- */
+// 只用 subject_suggest：无需鉴权、返回稳定；详情页会 302 到登录页，不可用。
+async function searchDouban(keyword, mediaType = "anime") {
+  const kw = String(keyword || "").trim();
+  if (!kw) return [];
+  const url = `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(kw)}`;
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": DOUBAN_UA,
+      Referer: "https://movie.douban.com/",
+      Accept: "application/json",
+    },
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) throw new Error(`豆瓣搜索失败 (${res.status})`);
+  const list = await res.json();
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 12).map((it) => {
+    const meta = emptyMetaShell(mediaType);
+    const id = sanitizeText(it.id || pickDoubanIdFromUrl(it.url), 20);
+    const epsRaw = String(it.episode || "").trim();
+    meta.source = "douban";
+    meta.sourceLabel = META_SOURCE_LABELS.douban;
+    meta.sourceId = id;
+    meta.title = sanitizeText(it.title || "", 160);
+    meta.originalTitle = sanitizeText(it.sub_title || "", 200);
+    meta.cover = sanitizeCover(sanitizeText(it.img || "", 500));
+    meta.airDate = sanitizeText(it.year || "", 10);
+    meta.episodesCount = sanitizePositiveIntOrNull(epsRaw) || 0;
+    meta.url = id ? `https://movie.douban.com/subject/${id}/` : "";
+    return meta;
+  }).filter((m) => m.title);
+}
+
+/* ---------------------------- TMDB ---------------------------- */
+async function searchTmdb(env, keyword, mediaType = "anime") {
+  const cfg = await readMetaSourceConfig(env);
+  if (!cfg.tmdbKey) return [];
+  const kw = String(keyword || "").trim();
+  if (!kw) return [];
+  // 动漫在 TMDB 里属于 tv；电影走 movie
+  const kind = mediaType === "movie" ? "movie" : "tv";
+  const url =
+    `https://api.themoviedb.org/3/search/${kind}?api_key=${encodeURIComponent(cfg.tmdbKey)}` +
+    `&language=zh-CN&query=${encodeURIComponent(kw)}&include_adult=false`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error(`TMDB 搜索失败 (${res.status})`);
+  const data = await res.json();
+  const list = Array.isArray(data.results) ? data.results : [];
+  return list.slice(0, 12).map((it) => {
+    const meta = emptyMetaShell(mediaType);
+    meta.source = "tmdb";
+    meta.sourceLabel = META_SOURCE_LABELS.tmdb;
+    meta.sourceId = String(it.id || "");
+    meta.title = sanitizeText(it.name || it.title || it.original_name || it.original_title || "", 160);
+    meta.originalTitle = sanitizeText(it.original_name || it.original_title || "", 200);
+    meta.cover = it.poster_path ? `https://image.tmdb.org/t/p/w500${it.poster_path}` : "";
+    meta.airDate = sanitizeText(it.first_air_date || it.release_date || "", 10);
+    meta.score = it.vote_average ? Math.round(Number(it.vote_average) * 10) / 10 : null;
+    meta.summary = sanitizeText(it.overview || "", 2000);
+    meta.url = it.id ? `https://www.themoviedb.org/${kind === "movie" ? "movie" : "tv"}/${it.id}` : "";
+    return meta;
+  }).filter((m) => m.title);
+}
+
+// TMDB 搜索结果不含集数，命中后再补一次详情
+async function hydrateTmdb(env, id, mediaType = "anime") {
+  const cfg = await readMetaSourceConfig(env);
+  if (!cfg.tmdbKey || !id) return null;
+  const kind = mediaType === "movie" ? "movie" : "tv";
+  const res = await fetch(
+    `https://api.themoviedb.org/3/${kind}/${encodeURIComponent(id)}?api_key=${encodeURIComponent(cfg.tmdbKey)}&language=zh-CN`,
+    { signal: AbortSignal.timeout(10000) }
+  );
+  if (!res.ok) return null;
+  const d = await res.json();
+  const meta = emptyMetaShell(mediaType);
+  meta.source = "tmdb";
+  meta.sourceLabel = META_SOURCE_LABELS.tmdb;
+  meta.sourceId = String(d.id || id);
+  meta.title = sanitizeText(d.name || d.title || "", 160);
+  meta.originalTitle = sanitizeText(d.original_name || d.original_title || "", 200);
+  meta.cover = d.poster_path ? `https://image.tmdb.org/t/p/w500${d.poster_path}` : "";
+  meta.airDate = sanitizeText(d.first_air_date || d.release_date || "", 10);
+  meta.episodesCount = Number(d.number_of_episodes) || 0;
+  meta.score = d.vote_average ? Math.round(Number(d.vote_average) * 10) / 10 : null;
+  meta.summary = sanitizeText(d.overview || "", 2000);
+  meta.studio = sanitizeText(
+    Array.isArray(d.production_companies) ? d.production_companies.map((c) => c.name).slice(0, 2).join(" / ") : "",
+    120
+  );
+  meta.genres = Array.isArray(d.genres) ? d.genres.map((g) => g.name).slice(0, 6) : [];
+  meta.url = `https://www.themoviedb.org/${kind === "movie" ? "movie" : "tv"}/${meta.sourceId}`;
+  return meta;
+}
+
+/* --------------------------- TheTVDB --------------------------- */
+// TheTVDB v4 需要先用 apikey 换一个短期 bearer token
+const tvdbTokenCache = { token: "", exp: 0, key: "" };
+
+async function getTvdbToken(env) {
+  const cfg = await readMetaSourceConfig(env);
+  if (!cfg.tvdbKey) return "";
+  const now = Date.now();
+  if (tvdbTokenCache.token && tvdbTokenCache.key === cfg.tvdbKey && tvdbTokenCache.exp > now + 60000) {
+    return tvdbTokenCache.token;
+  }
+  const res = await fetch("https://api4.thetvdb.com/v4/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ apikey: cfg.tvdbKey }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) return "";
+  const data = await res.json();
+  const token = data?.data?.token || "";
+  if (token) {
+    tvdbTokenCache.token = token;
+    tvdbTokenCache.key = cfg.tvdbKey;
+    tvdbTokenCache.exp = now + 25 * 86400 * 1000; // TheTVDB token 有效期约 1 个月，取保守值
+  }
+  return token;
+}
+
+async function searchTvdb(env, keyword, mediaType = "anime") {
+  const token = await getTvdbToken(env);
+  if (!token) return [];
+  const kw = String(keyword || "").trim();
+  if (!kw) return [];
+  const res = await fetch(
+    `https://api4.thetvdb.com/v4/search?query=${encodeURIComponent(kw)}&type=${mediaType === "movie" ? "movie" : "series"}`,
+    { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }, signal: AbortSignal.timeout(10000) }
+  );
+  if (!res.ok) throw new Error(`TheTVDB 搜索失败 (${res.status})`);
+  const data = await res.json();
+  const list = Array.isArray(data?.data) ? data.data : [];
+  return list.slice(0, 12).map((it) => {
+    const meta = emptyMetaShell(mediaType);
+    meta.source = "tvdb";
+    meta.sourceLabel = META_SOURCE_LABELS.tvdb;
+    meta.sourceId = String(it.tvdb_id || it.objectID || "").replace(/^series-|^movie-/, "");
+    meta.title = sanitizeText(it.name || "", 160);
+    meta.originalTitle = sanitizeText(it.name || "", 200);
+    meta.cover = sanitizeCover(sanitizeText(it.image_url || it.thumbnail || "", 500));
+    meta.airDate = sanitizeText(it.first_air_time || it.year || "", 10);
+    meta.summary = sanitizeText(it.overview || "", 2000);
+    meta.url = meta.sourceId
+      ? `https://thetvdb.com/${mediaType === "movie" ? "movies" : "series"}/${meta.sourceId}`
+      : "";
+    return meta;
+  }).filter((m) => m.title);
+}
+
+/* ------------------------- 统一搜索 / 回退 ------------------------- */
+
+// 按指定源搜索（纠错面板用，可只查一个源）
+async function searchMetaSource(env, source, keyword, mediaType = "anime") {
+  const src = String(source || "").toLowerCase();
+  if (src === "bgm") {
+    const list = await searchBgm(keyword, 12, mediaType);
+    return list.map((m) => ({
+      ...emptyMetaShell(mediaType),
+      source: "bgm",
+      sourceLabel: META_SOURCE_LABELS.bgm,
+      sourceId: String(m.bgmId || ""),
+      title: m.title,
+      originalTitle: m.originalTitle,
+      cover: m.cover,
+      airDate: m.airDate,
+      episodesCount: Number(m.eps) || 0,
+      score: m.bgmScore ?? null,
+      rank: m.bgmRank ?? null,
+      genres: m.metaTags || [],
+      studio: m.studio,
+      directors: m.directors,
+      actors: m.actors,
+      summary: m.summary,
+      url: m.bgmId ? `https://bgm.tv/subject/${m.bgmId}` : "",
+    }));
+  }
+  if (src === "tmdb") return searchTmdb(env, keyword, mediaType);
+  if (src === "tvdb") return searchTvdb(env, keyword, mediaType);
+  if (src === "douban") return searchDouban(keyword, mediaType);
+  return [];
+}
+
+/**
+ * Bangumi 未收录时的多源补齐。
+ * 顺序：TMDB → TheTVDB → 豆瓣，命中即停；每个源内部按标题相似度取最优。
+ * 返回的 source 字段标明实际命中来源，source/bgm 命中不会走到这里。
+ */
+async function resolveFallbackMeta(env, item) {
+  const mediaType = item?.mediaType || "anime";
+  const title = String(item?.title || item?.originalTitle || "").trim();
+  const cfg = await readMetaSourceConfig(env);
+  const tried = [];
+  const attempted = { tmdb: "缺少 API Key", tvdb: "缺少 API Key", douban: "已禁用" };
+  if (cfg.tmdbKey) attempted.tmdb = "";
+  if (cfg.tvdbKey) attempted.tvdb = "";
+  attempted.douban = "";
+
+  // 标题可能是中文也可能是原名，两个都试一次，取分高的
+  const queries = [title];
+  const orig = String(item?.originalTitle || "").trim();
+  if (orig && orig !== title) queries.push(orig);
+
+  for (const source of META_SOURCE_ORDER) {
+    if (!cfg.enabled[source]) continue;
+    if (source === "tmdb" && !cfg.tmdbKey) continue;
+    if (source === "tvdb" && !cfg.tvdbKey) continue;
+    let best = null;
+    let bestScore = 0;
+    for (const q of queries) {
+      let list = [];
+      try {
+        list = await searchMetaSource(env, source, q, mediaType);
+      } catch (e) {
+        tried.push({ source, error: String(e.message || e).slice(0, 80) });
+        continue;
+      }
+      for (const cand of list) {
+        const s = Math.max(scoreTitleMatch(title, cand.title), scoreTitleMatch(orig || title, cand.title));
+        if (s > bestScore) {
+          bestScore = s;
+          best = cand;
+        }
+      }
+      if (bestScore >= 100) break; // 完全同名，不必再试其它查询词
+    }
+    // 阈值 60：避免把明显不相关的条目当成命中
+    if (best && bestScore >= 60) {
+      tried.push({ source, ok: true, score: bestScore, title: best.title });
+      if (source === "tmdb") {
+        const full = await hydrateTmdb(env, best.sourceId, mediaType);
+        if (full) best = { ...best, ...full };
+      }
+      return { meta: best, matchedBy: source, score: bestScore, tried };
+    }
+    tried.push({ source, ok: false, best: best ? best.title : "", score: bestScore });
+  }
+  return { meta: null, matchedBy: "", tried, attempted };
+}
+
+// 把任意源的元数据塞进已有条目：只填空，不覆盖（除非 force）
+function mergeExternalMetadata(existing, meta, force = false) {
+  if (!meta) return existing;
+  const use = (field) => force || !existing[field];
+  const out = { ...existing };
+  if (use("cover") && meta.cover) out.cover = meta.cover;
+  if (use("summary") && meta.summary) out.summary = meta.summary;
+  if (use("originalTitle") && meta.originalTitle) out.originalTitle = meta.originalTitle;
+  if (use("airDate") && meta.airDate) out.airDate = meta.airDate;
+  if (use("studio") && meta.studio) out.studio = meta.studio;
+  if (use("directors") && meta.directors) out.directors = meta.directors;
+  if (use("actors") && meta.actors) out.actors = meta.actors;
+  if ((force || !existing.total) && meta.episodesCount) out.total = meta.episodesCount;
+  if ((force || !(existing.tags || []).length) && meta.genres && meta.genres.length) out.tags = meta.genres;
+  // 记录元数据来源，便于界面标注「资料来自 TMDB」而不是假装是 Bangumi
+  out.metaSource = meta.source || existing.metaSource || "";
+  out.metaSourceId = meta.sourceId || existing.metaSourceId || "";
+  return out;
+}
+
+
 function mergeBgmMetadata(existing, meta, force = false) {
   if (!meta) return existing;
   return {
@@ -860,10 +1527,24 @@ async function resolveItemMeta(item, explicitBgmId = null) {
     sanitizePositiveIntOrNull(explicitBgmId) || item.bgmId || SEED_BGM_MAP.get(item.id) || null;
   if (targetBgmId) {
     const byId = await fetchBgmById(targetBgmId);
+    // 显式指定的 bgmId 失效时不要静默降级到其它源，交给调用方决定
     if (byId) return byId;
+    if (sanitizePositiveIntOrNull(explicitBgmId)) return null;
   }
   const list = await searchBgm(item.title, 1, item.mediaType || "anime");
   return list[0] || null;
+}
+
+/**
+ * 带多源回退的元数据解析：先走原有 Bangumi 逻辑（行为完全不变），
+ * 只有 Bangumi 没结果时才依次尝试 TMDB → TheTVDB → 豆瓣。
+ * 返回 { meta, matchedBy, tried }，matchedBy 为 "bgm" 时说明走的是原有路径。
+ */
+async function resolveItemMetaWithFallback(env, item, explicitBgmId = null) {
+  const bgmMeta = await resolveItemMeta(item, explicitBgmId);
+  if (bgmMeta) return { meta: bgmMeta, matchedBy: "bgm", tried: [] };
+  const fb = await resolveFallbackMeta(env, item);
+  return { meta: fb.meta, matchedBy: fb.matchedBy, tried: fb.tried };
 }
 
 const DISCOVER_GENERIC_TAGS = new Set(["电影", "电视剧", "日本", "美国", "欧美", "中国", "华语", "韩国"]);
@@ -2645,6 +3326,23 @@ const APP_CSS = `
     }
 
     /* Admin Modal */
+    .modal.admin-modal {
+    .annual-review-modal {
+      width: min(680px, 92vw);
+      max-height: 86vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .annual-review-modal .review-page {
+      overflow-y: auto;
+      padding: 4px 4px 20px;
+    }
+    .review-year-picker {
+      padding: 6px 10px; border-radius: 8px; font-size: 13px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      cursor: pointer;
+    }
+
     .modal.admin-modal {
       max-width: 720px;
     }
@@ -4508,6 +5206,257 @@ const APP_CSS = `
     .dplayer-tip:empty { display: none; }
     .dplayer-tip.error { color: var(--danger); }
 
+    /* ---------- 片源匹配纠错 ---------- */
+    .correction {
+      margin: 0 0 16px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .correction-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 11px 14px;
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--text);
+      text-align: left;
+      transition: background 0.16s ease;
+    }
+    .correction-toggle:hover { background: var(--surface-soft); }
+    .correction-toggle .ico { width: 15px; height: 15px; flex: 0 0 15px; color: var(--accent); }
+    .correction-summary {
+      font-style: normal;
+      font-weight: 500;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-left: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .correction-chev {
+      width: 15px; height: 15px; margin-left: auto; flex: 0 0 15px;
+      color: var(--muted);
+      transition: transform 0.2s ease;
+    }
+    .correction-toggle[aria-expanded="true"] .correction-chev { transform: rotate(180deg); }
+    .correction-body {
+      padding: 0 14px 13px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      padding-top: 12px;
+    }
+    /* 基准作品对照卡 */
+    .correction-base {
+      display: flex;
+      gap: 12px;
+      padding: 10px;
+      border-radius: 11px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .correction-base-cover {
+      width: 54px; flex: 0 0 54px; aspect-ratio: 2 / 3;
+      border-radius: 7px; overflow: hidden; background: var(--surface);
+      display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 10px;
+    }
+    .correction-base-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .correction-base-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; justify-content: center; }
+    .correction-base-title {
+      font-size: 13.5px; font-weight: 700; color: var(--text);
+      overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+    .correction-base-orig { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .correction-base-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 1px; }
+    .correction-base-meta span {
+      font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    .correction-base-meta span.hl { color: var(--accent); border-color: rgba(91,108,249,.34); }
+    /* 选项卡 */
+    .correction-tabs {
+      display: inline-flex; gap: 3px; padding: 3px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      border-radius: 11px; align-self: flex-start;
+    }
+    .correction-tab {
+      border: none; background: transparent; cursor: pointer;
+      padding: 6px 13px; border-radius: 8px; font-size: 12.5px;
+      font-weight: 600; color: var(--muted);
+      transition: color .16s ease, background .16s ease;
+    }
+    .correction-tab.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+    .correction-tab:hover:not(.active) { color: var(--text); }
+    .correction-pane { display: flex; flex-direction: column; gap: 9px; }
+    .correction-toolbar { display: flex; gap: 8px; }
+    .correction-toolbar input {
+      flex: 1; min-width: 0; padding: 8px 11px; font-size: 12.5px;
+      border: 1px solid var(--border); border-radius: 9px;
+      background: var(--surface-soft); color: var(--text);
+    }
+    .correction-toolbar input:focus { outline: none; border-color: var(--accent); }
+    .correction-toolbar button { flex: 0 0 auto; padding: 8px 15px; font-size: 12.5px; }
+    .correction-hint { margin: 0; font-size: 11px; line-height: 1.6; color: var(--muted); }
+    .correction-srcbar { display: flex; flex-wrap: wrap; gap: 6px; }
+    .correction-srcchip {
+      padding: 5px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface-soft);
+      color: var(--muted); cursor: pointer;
+      transition: all .16s ease;
+    }
+    .correction-srcchip:hover { color: var(--text); border-color: var(--border-strong); }
+    .correction-srcchip.active { background: var(--accent-grad); color: #fff; border-color: transparent; }
+    .correction-srcchip.disabled { opacity: .45; cursor: not-allowed; }
+    .correction-list { display: flex; flex-direction: column; gap: 7px; }
+    .correction-item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 9px 11px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--surface-soft);
+      transition: border-color .16s ease, background .16s ease;
+    }
+    .correction-item:hover { border-color: var(--border-strong); }
+    .correction-item.warn { border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.06); }
+    .correction-item.main { flex-direction: column; align-items: stretch; gap: 7px; }
+    .correction-item-head { display: flex; align-items: center; gap: 9px; }
+    .correction-item-cover {
+      width: 34px; flex: 0 0 34px; aspect-ratio: 2/3; border-radius: 5px;
+      overflow: hidden; background: var(--surface);
+    }
+    .correction-item-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .correction-item-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+    .correction-item-title {
+      font-size: 12.8px; font-weight: 650; color: var(--text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .correction-item-meta { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; }
+    .correction-item-meta b { font-weight: 650; color: var(--text); }
+    .correction-badge {
+      font-size: 10px; padding: 1.5px 6px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    .correction-badge.ok { color: #10b981; border-color: rgba(16,185,129,.4); }
+    .correction-badge.bad { color: #f59e0b; border-color: rgba(245,158,11,.45); }
+    .correction-item-actions { flex: 0 0 auto; display: flex; gap: 6px; }
+    .correction-item-actions button { padding: 5px 11px; font-size: 11.5px; white-space: nowrap; }
+    .correction-empty, .correction-loading {
+      padding: 18px 12px; text-align: center; font-size: 12px; color: var(--muted);
+      border: 1px dashed var(--border); border-radius: 10px;
+    }
+    /* 字段对比 */
+    .correction-diff { display: flex; flex-direction: column; gap: 8px; }
+    .correction-diff-table { width: 100%; border-collapse: collapse; font-size: 11.8px; }
+    .correction-diff-table th, .correction-diff-table td {
+      padding: 7px 9px; border-bottom: 1px solid var(--border);
+      text-align: left; vertical-align: top;
+    }
+    .correction-diff-table th { color: var(--muted); font-weight: 600; white-space: nowrap; width: 74px; }
+    .correction-diff-table td.old { color: var(--muted); }
+    .correction-diff-table td.new { color: var(--text); font-weight: 600; }
+    .correction-diff-table td.new.changed { color: var(--accent); }
+    .correction-diff-actions { display: flex; gap: 8px; justify-content: flex-end; }
+    .correction-footer {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding-top: 3px; border-top: 1px dashed var(--border);
+    }
+    .correction-status { font-size: 11.5px; color: var(--muted); flex: 1; min-width: 0; }
+    .correction-export { display: flex; gap: 7px; }
+    .correction-export button { padding: 5px 11px; font-size: 11.5px; }
+
+    /* ---------- 观看历程时间线 ---------- */
+    .history-timeline { display: flex; flex-direction: column; gap: 0; }
+    .history-empty {
+      padding: 14px 12px; text-align: center; font-size: 12px; color: var(--muted);
+      border: 1px dashed var(--border); border-radius: 10px;
+    }
+    .history-round {
+      display: flex; gap: 10px; padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .history-round:last-child { border-bottom: none; }
+    .history-round-voided { opacity: 0.45; }
+    .history-round-num {
+      width: 26px; flex: 0 0 26px; height: 26px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; color: #fff;
+      background: var(--accent-grad);
+    }
+    .history-round.done .history-round-num { background: linear-gradient(135deg, #10b981, #2dd4bf); }
+    .history-round-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .history-round-status { font-size: 12.5px; font-weight: 650; color: var(--text); }
+    .history-round-meta { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; }
+    .history-round-meta b { font-weight: 600; color: var(--text); }
+    .history-round-note { font-size: 11.5px; color: var(--text); line-height: 1.5; }
+    .history-round-voided-tag {
+      font-size: 10px; padding: 1px 6px; border-radius: 999px;
+      background: rgba(239,68,68,.1); color: #ef4444; border: 1px solid rgba(239,68,68,.3);
+    }
+    .history-event {
+      display: flex; gap: 8px; padding: 6px 0 6px 36px;
+      font-size: 11px; color: var(--muted);
+      border-bottom: 1px dashed var(--border);
+    }
+    .history-event:last-child { border-bottom: none; }
+    .history-event-dot {
+      width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px;
+      margin-top: 5px; background: var(--border-strong);
+    }
+    .history-event-action { font-weight: 600; color: var(--text); }
+    .history-event-date { color: var(--muted); }
+    .history-event-note { color: var(--text); }
+
+    /* ---------- 年度回顾 ---------- */
+    .review-page { padding: 20px 0 40px; }
+    .review-head { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+    .review-year-picker {
+      padding: 8px 14px; border-radius: 10px; font-size: 14px; font-weight: 650;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      cursor: pointer;
+    }
+    .review-summary-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 12px; margin-bottom: 20px;
+    }
+    .review-stat-card {
+      padding: 14px 16px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .review-stat-val { font-size: 24px; font-weight: 750; color: var(--text); }
+    .review-stat-label { font-size: 11.5px; color: var(--muted); }
+    .review-months {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+      gap: 8px; margin-bottom: 20px;
+    }
+    .review-month {
+      padding: 10px 8px; border-radius: 10px; text-align: center;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .review-month-label { font-size: 11px; color: var(--muted); }
+    .review-month-val { font-size: 18px; font-weight: 700; color: var(--text); }
+    .review-month-bar {
+      height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin-top: 4px;
+    }
+    .review-month-bar-fill { height: 100%; background: var(--accent-grad); border-radius: 2px; transition: width 0.4s ease; }
+    .review-empty { padding: 40px 20px; text-align: center; color: var(--muted); font-size: 13px; }
+
+    @media (max-width: 760px) {
+      .correction-body { padding: 11px 11px 12px; gap: 9px; }
+      .history-event { padding-left: 30px; }
+    }
+
     @media (max-width: 760px) {
       .dplayer { border-radius: 13px; margin-bottom: 13px; }
       .dplayer-panel { padding: 10px 11px 11px; gap: 9px; }
@@ -5136,6 +6085,14 @@ function renderHtml(bootstrap = null) {
               <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
               <span>补全动漫封面与简介</span>
             </button>
+            <button type="button" id="annualReviewBtn" class="dropdown-item">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-5"/></svg>
+              <span>年度回顾</span>
+            </button>
+            <button type="button" id="staffBrowserBtn" class="dropdown-item">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span>声优与制作</span>
+            </button>
             <div class="dropdown-sep"></div>
             <button type="button" id="exportMdBtn" class="dropdown-item">
               <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
@@ -5357,6 +6314,61 @@ function renderHtml(bootstrap = null) {
           </div>
         </div>
 
+        <!-- 片源匹配纠错：折叠区，避免占用首屏 -->
+        <div id="playCorrection" class="correction">
+          <button type="button" id="correctionToggle" class="correction-toggle" aria-expanded="false">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>
+            </svg>
+            <span>片源匹配纠错</span>
+            <em id="correctionSummary" class="correction-summary"></em>
+            <svg class="correction-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+
+          <div id="correctionBody" class="correction-body hidden">
+            <!-- 当前基准作品对照卡 -->
+            <div id="correctionBaseCard" class="correction-base"></div>
+
+            <div class="correction-tabs" id="correctionTabs">
+              <button type="button" class="correction-tab active" data-corrtab="play">片源匹配</button>
+              <button type="button" class="correction-tab" data-corrtab="meta">元数据来源</button>
+            </div>
+
+            <!-- 片源匹配面板 -->
+            <div id="correctionPlayPane" class="correction-pane">
+              <div class="correction-toolbar">
+                <input id="correctionKwInput" type="text" placeholder="用另一个标题再搜一次..." />
+                <button type="button" id="correctionSearchBtn" class="primary">重新搜索</button>
+              </div>
+              <p class="correction-hint">
+                按标题相似度排序，集数与基准不一致的会标黄。点「用作播放」可把该匹配锁定为本条目的播放源。
+              </p>
+              <div id="correctionPlayList" class="correction-list"></div>
+            </div>
+
+            <!-- 元数据来源面板 -->
+            <div id="correctionMetaPane" class="correction-pane hidden">
+              <div class="correction-srcbar" id="correctionMetaSources"></div>
+              <div class="correction-toolbar">
+                <input id="correctionMetaKw" type="text" placeholder="换个关键词搜索元数据..." />
+                <button type="button" id="correctionMetaSearchBtn" class="primary">搜索</button>
+              </div>
+              <div id="correctionMetaList" class="correction-list"></div>
+              <div id="correctionMetaDiff" class="correction-diff hidden"></div>
+            </div>
+
+            <div class="correction-footer">
+              <span id="correctionStatus" class="correction-status"></span>
+              <div class="correction-export">
+                <button type="button" id="correctionExportJson" class="ghost-btn">导出 JSON</button>
+                <button type="button" id="correctionExportMd" class="ghost-btn">导出 Markdown</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="detail-section">
           <div class="detail-section-head">
             <h3>剧情简介</h3>
@@ -5389,6 +6401,60 @@ function renderHtml(bootstrap = null) {
           </div>
         </div>
 
+        <!-- 观看历程时间线 -->
+        <div id="detailHistorySection" class="detail-section hidden">
+          <div class="detail-section-head">
+            <h3>观看历程</h3>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="detailHistoryRewatchBtn" class="ghost-btn">开始重看</button>
+              <button type="button" id="detailHistoryMemoryBtn" class="ghost-btn">补录往事</button>
+            </div>
+          </div>
+          <div id="detailHistoryTimeline" class="history-timeline"></div>
+        </div>
+
+        <!-- 待看计划 -->
+        <div id="detailPlanSection" class="detail-section hidden">
+          <div class="detail-section-head">
+            <h3>待看计划</h3>
+            <button type="button" id="detailPlanEditBtn" class="ghost-btn">编辑计划</button>
+          </div>
+          <div id="detailPlanBody" class="detail-plan-body"></div>
+          <div id="detailPlanEditor" class="detail-plan-editor hidden">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                <label style="font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;">
+                  优先级
+                  <select id="planPriority" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:13px;">
+                    <option value="0">无</option>
+                    <option value="1">★ 最高</option>
+                    <option value="2">★★ 高</option>
+                    <option value="3">★★★ 中</option>
+                    <option value="4">★★★★ 低</option>
+                  </select>
+                </label>
+                <label style="font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;">
+                  计划日期
+                  <input id="planDate" type="date" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:13px;" />
+                </label>
+              </div>
+              <textarea id="planNote" rows="2" placeholder="计划备注..." style="padding:8px 11px;border-radius:8px;border:1px solid var(--border);background:var(--surface-soft);color:var(--text);font-size:13px;resize:vertical;"></textarea>
+              <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <button type="button" id="planCancelBtn" class="ghost-btn">取消</button>
+                <button type="button" id="planSaveBtn" class="primary">保存计划</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 系列关系 -->
+        <div id="detailSeriesSection" class="detail-section hidden">
+          <div class="detail-section-head">
+            <h3>系列与关联</h3>
+          </div>
+          <div id="detailSeriesBody" class="series-body"></div>
+        </div>
+
         <div class="detail-footer">
           <a id="detailExtLink" class="ext-link hidden" target="_blank" rel="noopener noreferrer">查看外部条目 ↗</a>
           <div id="detailResumeHint" class="detail-resume-hint hidden">
@@ -5406,6 +6472,10 @@ function renderHtml(bootstrap = null) {
             <button type="button" id="detailCollectWatchBtn" class="hidden">+ 加入正在追</button>
             <button type="button" id="detailGoSavedBtn" class="hidden">✓ 已在我的清单 · 去查看</button>
             <button type="button" id="detailEditBtn">编辑条目</button>
+            <button type="button" id="detailReportBtn" class="ghost-btn hidden">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>结案报告</span>
+            </button>
             <button type="button" id="detailCloseBtn">关闭</button>
           </div>
         </div>
@@ -5565,6 +6635,35 @@ function renderHtml(bootstrap = null) {
         <button type="submit" id="regSubmitBtn" class="primary">注册并进入</button>
         <div id="regError" class="error-msg"></div>
       </form>
+    </div>
+  </div>
+
+  <!-- 声优与制作弹窗 -->
+  <div id="staffBackdrop" class="modal-backdrop hidden">
+    <div class="modal staff-modal">
+      <div class="modal-header">
+        <h2>声优与制作</h2>
+        <button type="button" id="closeStaffX" class="ghost-btn" aria-label="关闭">
+          <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="staffBody" class="staff-body"></div>
+    </div>
+  </div>
+
+  <!-- 年度回顾弹窗 -->
+  <div id="annualReviewBackdrop" class="modal-backdrop hidden">
+    <div class="modal annual-review-modal">
+      <div class="modal-header">
+        <h2 id="annualReviewTitle">年度回顾</h2>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select id="annualReviewYear" class="review-year-picker"></select>
+          <button type="button" id="closeAnnualReviewX" class="ghost-btn" aria-label="关闭">
+            <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="annualReviewBody" class="review-page"></div>
     </div>
   </div>
 
@@ -6967,6 +8066,56 @@ const APP_JS = `
       }
     }
 
+    /* ---------- 快捷筛选 ---------- */
+    const SAVED_FILTERS_KEY = "saved_filters_v1";
+
+    function getSavedFilters() {
+      try {
+        const raw = localStorage.getItem(SAVED_FILTERS_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch { return []; }
+    }
+
+    function saveCurrentFilter() {
+      const name = prompt("给这个筛选起个名字：");
+      if (!name || !name.trim()) return;
+      const kw = searchInput.value.trim();
+      if (activeStatus === "全部" && !activeTag && !kw) {
+        showToast("当前没有筛选条件可保存");
+        return;
+      }
+      const sf = {
+        name: name.trim().slice(0, 20),
+        status: activeStatus,
+        tag: activeTag,
+        search: kw,
+      };
+      const saved = getSavedFilters();
+      const idx = saved.findIndex((s) => s.name === sf.name);
+      if (idx >= 0) saved[idx] = sf;
+      else saved.push(sf);
+      try {
+        localStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify(saved));
+        showToast("已保存筛选「" + sf.name + "」");
+        renderTagFilterBar();
+      } catch {
+        showToast("保存失败");
+      }
+    }
+
+    function deleteSavedFilter(name) {
+      const saved = getSavedFilters().filter((s) => s.name !== name);
+      localStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify(saved));
+      showToast("已删除筛选「" + name + "」");
+    }
+
+    function applySavedFilter(sf) {
+      activeStatus = sf.status || "全部";
+      activeTag = sf.tag || "";
+      searchInput.value = sf.search || "";
+      renderLibrary();
+    }
+
     function renderTagFilterBar(filteredCount = null, totalCount = null) {
       const list = getChannelItems();
       const freq = new Map();
@@ -7010,6 +8159,36 @@ const APP_JS = `
       }
 
       if (isFiltered) {
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "filter-chip";
+        saveBtn.textContent = "保存当前筛选";
+        saveBtn.addEventListener("click", () => {
+          saveCurrentFilter();
+        });
+        tagFilterBar.appendChild(saveBtn);
+
+        // 已保存的快捷筛选
+        const saved = getSavedFilters();
+        for (const sf of saved) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "filter-chip saved-filter-chip";
+          chip.textContent = sf.name;
+          chip.title = sf.status + " · " + (sf.tag || "全部风格") + (sf.search ? " · 搜索「" + sf.search + "」" : "");
+          chip.addEventListener("click", () => {
+            applySavedFilter(sf);
+          });
+          chip.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            if (confirm("删除快捷筛选「" + sf.name + "」？")) {
+              deleteSavedFilter(sf.name);
+              renderTagFilterBar();
+            }
+          });
+          tagFilterBar.appendChild(chip);
+        }
+
         const resetBtn = document.createElement("button");
         resetBtn.type = "button";
         resetBtn.className = "filter-reset-btn";
@@ -7692,6 +8871,8 @@ const APP_JS = `
     }
 
     function renderSavedDetail(item) {
+      // 详情重建时同步重置纠错面板的上下文（折叠区默认收起）
+      initCorrection(item, item);
       const gradient = pickGradient(item.title || "");
       const banner = document.getElementById("detailBanner");
       const bannerImg = document.getElementById("detailBannerImg");
@@ -7799,6 +8980,7 @@ const APP_JS = `
       document.getElementById("detailCollectWatchBtn").classList.add("hidden");
       document.getElementById("detailGoSavedBtn").classList.add("hidden");
       document.getElementById("detailEditBtn").classList.remove("hidden");
+      document.getElementById("detailReportBtn").classList.toggle("hidden", item.status !== "已看完");
 
       const extLink = document.getElementById("detailExtLink");
       if (item.imdbId) {
@@ -7821,6 +9003,8 @@ const APP_JS = `
 
     function renderDiscoverDetail(baseItem, detail = null, loading = false) {
       const merged = detail ? { ...baseItem, ...detail } : baseItem;
+      // 详情重建时同步重置纠错面板的上下文（折叠区默认收起）
+      initCorrection(baseItem, detail);
       const gradient = pickGradient(merged.title || "");
       const banner = document.getElementById("detailBanner");
       const bannerImg = document.getElementById("detailBannerImg");
@@ -7938,6 +9122,1161 @@ const APP_JS = `
       }
     }
 
+    /* ============================================================================
+ * 系列关系
+ * ----------------------------------------------------------------------------
+ * 从 Bangumi relatedSubjects 构建设计组关系图
+ * ========================================================================== */
+    async function loadDetailSeries(bgmId) {
+      const section = document.getElementById("detailSeriesSection");
+      const body = document.getElementById("detailSeriesBody");
+      if (!section || !body) return;
+      if (!bgmId) {
+        section.classList.add("hidden");
+        return;
+      }
+      section.classList.remove("hidden");
+      body.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:8px 0;">加载系列关系...</div>';
+      try {
+        const data = await api("/api/series?bgmId=" + bgmId);
+        renderDetailSeries(data);
+      } catch {
+        body.innerHTML = '<div style="font-size:12px;color:var(--muted);">系列关系加载失败</div>';
+      }
+    }
+
+    function renderDetailSeries(data) {
+      const body = document.getElementById("detailSeriesBody");
+      if (!body) return;
+      const groups = data.groups || {};
+      const labels = ["前作", "续作", "外传", "衍生", "其他"];
+      let html = "";
+      let hasContent = false;
+      for (const label of labels) {
+        const items = groups[label];
+        if (!items || !items.length) continue;
+        hasContent = true;
+        html += '<div style="margin-bottom:10px;">';
+        html += '<div style="font-size:11.5px;color:var(--muted);margin-bottom:5px;font-weight:600;">' + label + " (" + items.length + ")</div>";
+        for (const r of items) {
+          const saved = findSavedMatch(r.bgmId, r.title, "anime");
+          html +=
+            '<div style="display:flex;align-items:center;gap:8px;padding:5px 0;' +
+            (saved ? "" : "cursor:pointer;") + '" ' +
+            (saved ? "" : 'onclick="openDiscoverByBgmId(' + r.bgmId + ')"') + ">";
+          html += '<span style="font-size:12.5px;color:var(--text);flex:1;">' + (r.title || "（未命名）") + "</span>";
+          if (r.relation) html += '<span style="font-size:10.5px;color:var(--muted);">' + r.relation + "</span>";
+          if (saved) html += '<span style="font-size:10px;color:#10b981;">✓ 已在清单</span>';
+          html += "</div>";
+        }
+        html += "</div>";
+      }
+      if (!hasContent) {
+        html = '<div style="font-size:12px;color:var(--muted);">没有找到系列关联</div>';
+      }
+      body.innerHTML = html;
+    }
+
+    function openDiscoverByBgmId(bgmId) {
+      // 从系列关联跳转到发现页搜索
+      activeChannel = "anime";
+      activeSubView = "discover";
+      render();
+      const searchInput = document.getElementById("searchInput");
+      if (searchInput) {
+        searchInput.value = "";
+        searchInput.dispatchEvent(new Event("input"));
+      }
+      // 通过 bgmId 直接打开详情
+      const key = "bgm:" + bgmId;
+      loadDiscover("anime", false, false).then(() => {
+        const item = discoverState.anime.items.find(
+          (x) => getDiscoverKey(x) === key
+        );
+        if (item) openDiscoverDetail(item);
+      });
+    }
+
+    /* ==================== 待看计划 ==================== */
+    let detailPlan = null;
+
+    async function loadDetailPlan(itemId) {
+      const section = document.getElementById("detailPlanSection");
+      if (!section) return;
+      try {
+        const data = await api("/api/anime/" + encodeURIComponent(itemId) + "/plan");
+        detailPlan = data.plan || null;
+        renderDetailPlan();
+      } catch {
+        section.classList.add("hidden");
+      }
+    }
+
+    function renderDetailPlan() {
+      const section = document.getElementById("detailPlanSection");
+      const body = document.getElementById("detailPlanBody");
+      if (!section || !body) return;
+      if (!detailPlan || (!detailPlan.priority && !detailPlan.plannedDate && !detailPlan.note)) {
+        section.classList.add("hidden");
+        body.innerHTML = "";
+        return;
+      }
+      section.classList.remove("hidden");
+      const parts = [];
+      if (detailPlan.priority > 0) {
+        parts.push("优先级：" + "★".repeat(detailPlan.priority));
+      }
+      if (detailPlan.plannedDate) {
+        parts.push("计划日期：" + detailPlan.plannedDate);
+      }
+      body.innerHTML = '<div style="font-size:12.5px;color:var(--text);">' + parts.join(" · ") + "</div>" +
+        (detailPlan.note ? '<div style="font-size:12px;color:var(--muted);margin-top:6px;line-height:1.5;">' + detailPlan.note + "</div>" : "");
+    }
+
+    function showPlanEditor() {
+      const editor = document.getElementById("detailPlanEditor");
+      if (!editor) return;
+      document.getElementById("planPriority").value = String(detailPlan?.priority || 0);
+      document.getElementById("planDate").value = detailPlan?.plannedDate || "";
+      document.getElementById("planNote").value = detailPlan?.note || "";
+      editor.classList.remove("hidden");
+    }
+
+    function hidePlanEditor() {
+      document.getElementById("detailPlanEditor").classList.add("hidden");
+    }
+
+    async function saveDetailPlan(itemId) {
+      const payload = {
+        priority: Number(document.getElementById("planPriority").value) || 0,
+        plannedDate: document.getElementById("planDate").value || "",
+        note: document.getElementById("planNote").value || "",
+      };
+      try {
+        const data = await api("/api/anime/" + encodeURIComponent(itemId) + "/plan", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        detailPlan = data.plan;
+        renderDetailPlan();
+        hidePlanEditor();
+        showToast("计划已保存");
+      } catch (err) {
+        showToast(err.message || "保存失败");
+      }
+    }
+
+    /* ==================== 观看历程 ==================== */
+    let detailHistory = null;
+    let detailHistorySeq = 0;
+
+    async function loadDetailHistory(itemId) {
+      const seq = ++detailHistorySeq;
+      const section = document.getElementById("detailHistorySection");
+      const timeline = document.getElementById("detailHistoryTimeline");
+      if (!section || !timeline) return;
+      try {
+        const data = await api("/api/anime/" + encodeURIComponent(itemId) + "/history");
+        if (seq !== detailHistorySeq) return;
+        detailHistory = data.history;
+        renderDetailHistory(data.history);
+      } catch {
+        if (seq !== detailHistorySeq) return;
+        section.classList.add("hidden");
+      }
+    }
+
+    function renderDetailHistory(history) {
+      const section = document.getElementById("detailHistorySection");
+      const timeline = document.getElementById("detailHistoryTimeline");
+      if (!section || !timeline) return;
+      const rounds = (history.rounds || []).filter((r) => !r.voided);
+      const events = history.events || [];
+      if (!rounds.length && !events.length) {
+        section.classList.add("hidden");
+        timeline.innerHTML = "";
+        return;
+      }
+      section.classList.remove("hidden");
+      timeline.innerHTML = "";
+
+      // 轮次卡片
+      for (const r of rounds) {
+        const card = document.createElement("div");
+        card.className = "history-round" + (r.status === "已看完" ? " done" : "");
+        if (r.voided) card.classList.add("history-round-voided");
+
+        const num = document.createElement("div");
+        num.className = "history-round-num";
+        num.textContent = r.roundNumber;
+        card.appendChild(num);
+
+        const body = document.createElement("div");
+        body.className = "history-round-body";
+
+        const status = document.createElement("div");
+        status.className = "history-round-status";
+        status.textContent = r.status + (r.isCurrent ? "（当前）" : "");
+        body.appendChild(status);
+
+        const meta = document.createElement("div");
+        meta.className = "history-round-meta";
+        const parts = [];
+        if (r.watchedEps || r.totalEps) parts.push("进度 " + (r.watchedEps || 0) + "/" + (r.totalEps || "?"));
+        if (r.startedOn) parts.push("开始 " + r.startedOn);
+        if (r.completedOn) parts.push("完成 " + r.completedOn);
+        if (r.rating) parts.push("评分 " + r.rating);
+        meta.textContent = parts.join(" · ");
+        body.appendChild(meta);
+
+        if (r.note) {
+          const note = document.createElement("div");
+          note.className = "history-round-note";
+          note.textContent = r.note;
+          body.appendChild(note);
+        }
+
+        if (r.voided) {
+          const tag = document.createElement("span");
+          tag.className = "history-round-voided-tag";
+          tag.textContent = "已撤销";
+          body.appendChild(tag);
+        }
+
+        card.appendChild(body);
+        timeline.appendChild(card);
+      }
+
+      // 事件流（最近的在上）
+      const recent = [...events].reverse().slice(0, 20);
+      for (const ev of recent) {
+        const row = document.createElement("div");
+        row.className = "history-event";
+
+        const dot = document.createElement("div");
+        dot.className = "history-event-dot";
+        row.appendChild(dot);
+
+        const action = document.createElement("span");
+        action.className = "history-event-action";
+        const labels = {
+          transition: "进度更新",
+          "start-rewatch": "开始重看",
+          note: "随记",
+          memory: "补录往事",
+          undo: "撤销操作",
+        };
+        action.textContent = labels[ev.action] || ev.action;
+        row.appendChild(action);
+
+        if (ev.occurredOn) {
+          const date = document.createElement("span");
+          date.className = "history-event-date";
+          date.textContent = " · " + ev.occurredOn;
+          row.appendChild(date);
+        }
+
+        if (ev.note) {
+          const note = document.createElement("span");
+          note.className = "history-event-note";
+          note.textContent = " · " + ev.note;
+          row.appendChild(note);
+        }
+
+        timeline.appendChild(row);
+      }
+    }
+
+    async function startRewatch(itemId) {
+      if (!currentUser) {
+        showToast("请先登录");
+        return;
+      }
+      try {
+        const result = await api("/api/anime/" + encodeURIComponent(itemId) + "/history", {
+          method: "POST",
+          body: JSON.stringify({ action: "start-rewatch" }),
+        });
+        showToast("已开始重看");
+        await loadDetailHistory(itemId);
+        render();
+      } catch (err) {
+        showToast(err.message || "操作失败");
+      }
+    }
+
+    async function addMemory(itemId) {
+      const note = prompt("补录往事：填写日期和内容");
+      if (!note) return;
+      const parts = note.split(/\s+/);
+      const date = parts[0] || "";
+      const text = parts.slice(1).join(" ") || note;
+      if (!/^\d{4}(-\d{2}(-\d{2})?)?$/.test(date)) {
+        showToast("日期格式应为 YYYY / YYYY-MM / YYYY-MM-DD");
+        return;
+      }
+      try {
+        await api("/api/anime/" + encodeURIComponent(itemId) + "/history", {
+          method: "POST",
+          body: JSON.stringify({ action: "memory", occurredOn: date, note: text }),
+        });
+        showToast("已补录");
+        await loadDetailHistory(itemId);
+      } catch (err) {
+        showToast(err.message || "补录失败");
+      }
+    }
+
+    /* ==================== 声优与制作 ==================== */
+    function openStaffBrowser() {
+      const overlay = document.getElementById("staffBackdrop");
+      if (!overlay) return;
+      overlay.classList.remove("hidden");
+      renderStaffBrowser();
+    }
+
+    function closeStaffBrowser() {
+      document.getElementById("staffBackdrop").classList.add("hidden");
+    }
+
+    function renderStaffBrowser() {
+      const body = document.getElementById("staffBody");
+      if (!body) return;
+      // 从已有条目构建反向索引
+      const directors = new Map();
+      const studios = new Map();
+      for (const item of allItems) {
+        if (item.directors) {
+          for (const d of item.directors.split(/[、,，\/]/)) {
+            const name = d.trim();
+            if (!name) continue;
+            if (!directors.has(name)) directors.set(name, []);
+            directors.get(name).push(item);
+          }
+        }
+        if (item.studio) {
+          const s = item.studio.split(/[、,，\/]/)[0].trim();
+          if (s) {
+            if (!studios.has(s)) studios.set(s, []);
+            studios.get(s).push(item);
+          }
+        }
+      }
+      const dirEntries = [...directors.entries()].sort((a, b) => b[1].length - a[1].length);
+      const studioEntries = [...studios.entries()].sort((a, b) => b[1].length - a[1].length);
+
+      let html = "";
+      if (dirEntries.length) {
+        html += '<div style="font-size:13px;font-weight:650;color:var(--text);margin-bottom:8px;">导演 / 监督</div>';
+        for (const [name, items] of dirEntries.slice(0, 20)) {
+          html +=
+            '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer;" onclick="filterByStaff(\'' + name.replace(/'/g, "\\'") + '\')">';
+          html += '<span style="font-size:12.5px;color:var(--text);flex:1;">' + name + "</span>";
+          html += '<span style="font-size:11px;color:var(--muted);">' + items.length + " 部</span>";
+          html += "</div>";
+        }
+      }
+      if (studioEntries.length) {
+        html += '<div style="font-size:13px;font-weight:650;color:var(--text);margin:16px 0 8px;">制作公司</div>';
+        for (const [name, items] of studioEntries.slice(0, 20)) {
+          html +=
+            '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer;" onclick="filterByStudio(\'' + name.replace(/'/g, "\\'") + '\')">';
+          html += '<span style="font-size:12.5px;color:var(--text);flex:1;">' + name + "</span>";
+          html += '<span style="font-size:11px;color:var(--muted);">' + items.length + " 部</span>";
+          html += "</div>";
+        }
+      }
+      if (!dirEntries.length && !studioEntries.length) {
+        html = '<div style="padding:30px;text-align:center;color:var(--muted);font-size:13px;">还没有条目数据，先添加几部作品吧</div>';
+      }
+      body.innerHTML = html;
+    }
+
+    function filterByStaff(name) {
+      closeStaffBrowser();
+      searchInput.value = name;
+      activeStatus = "全部";
+      activeTag = "";
+      renderLibrary();
+    }
+
+    function filterByStudio(name) {
+      closeStaffBrowser();
+      searchInput.value = name;
+      activeStatus = "全部";
+      activeTag = "";
+      renderLibrary();
+    }
+
+    /* ==================== 年度回顾 ==================== */
+    function openAnnualReview(year) {
+      const overlay = document.getElementById("annualReviewOverlay");
+      if (!overlay) return;
+      const y = year || new Date().getFullYear();
+      overlay.dataset.year = y;
+      overlay.classList.remove("hidden");
+      loadAnnualReview(y);
+    }
+
+    function closeAnnualReview() {
+      document.getElementById("annualReviewOverlay").classList.add("hidden");
+    }
+
+    async function loadAnnualReview(year) {
+      const body = document.getElementById("annualReviewBody");
+      if (!body) return;
+      body.innerHTML = '<div class="review-empty">加载中...</div>';
+      try {
+        const data = await api("/api/watch-review?year=" + year);
+        renderAnnualReview(data);
+      } catch (err) {
+        body.innerHTML = '<div class="review-empty">' + (err.message || "加载失败") + "</div>";
+      }
+    }
+
+    function renderAnnualReview(data) {
+      const body = document.getElementById("annualReviewBody");
+      if (!body) return;
+      const s = data.summary;
+      const maxFacts = Math.max(1, ...data.months.map((m) => m.facts));
+
+      const cards = [
+        { val: s.works, label: "观看作品" },
+        { val: s.completedRounds, label: "完成轮次" },
+        { val: s.activityFacts, label: "观看记录" },
+        { val: s.notes, label: "随记/补录" },
+        { val: s.avgRating ?? "—", label: "评分均分" },
+      ];
+      let html = '<div class="review-summary-grid">';
+      for (const c of cards) {
+        html += '<div class="review-stat-card"><div class="review-stat-val">' + c.val + "</div><div class=\"review-stat-label\">" + c.label + "</div></div>";
+      }
+      html += "</div>";
+
+      html += '<div class="review-months">';
+      for (const m of data.months) {
+        const pct = maxFacts > 0 ? Math.round((m.facts / maxFacts) * 100) : 0;
+        html +=
+          '<div class="review-month">' +
+          '<div class="review-month-label">' + m.month.split("-")[1] + "月</div>" +
+          '<div class="review-month-val">' + m.facts + "</div>" +
+          '<div class="review-month-bar"><div class="review-month-bar-fill" style="width:' + pct + '%"></div></div>' +
+          "</div>";
+      }
+      html += "</div>";
+
+      if (data.monthUnknown && data.monthUnknown.facts > 0) {
+        html +=
+          '<div style="font-size:12px;color:var(--muted);padding:10px 0;">' +
+          "另有 " + data.monthUnknown.facts + " 条记录只有年份精度，未分配到具体月份。" +
+          "</div>";
+      }
+
+      if (!s.works && !s.activityFacts) {
+        html = '<div class="review-empty">这一年还没有观看记录</div>' + html;
+      }
+
+      body.innerHTML = html;
+    }
+
+    /* ==================== 片源匹配纠错 ==================== */
+    // 当前纠错会话的上下文：基准作品 + 已经拿到的多源结果
+    let corrCtx = null;
+    let corrMetaSource = "bgm";
+    let corrDiffCandidate = null;
+
+    function correctionEl(id) {
+      return document.getElementById(id);
+    }
+
+    function setCorrectionStatus(text, isError = false) {
+      const el = correctionEl("correctionStatus");
+      if (!el) return;
+      el.textContent = text || "";
+      el.style.color = isError ? "var(--danger)" : "";
+    }
+
+    // 组装「基准作品」：优先用详情里已合并的元数据
+    function buildCorrectionBase(base, detail) {
+      const merged = detail ? { ...base, ...detail } : base;
+      return {
+        title: merged.title || "",
+        originalTitle: merged.originalTitle || merged.subtitle || "",
+        cover: merged.cover || "",
+        mediaType: merged.mediaType || "anime",
+        eps:
+          Number(merged.episodesCount) ||
+          Number(merged.eps) ||
+          Number(merged.total) ||
+          0,
+        airDate: merged.airDate || "",
+        score: merged.score ?? merged.bgmScore ?? merged.doubanScore ?? null,
+        source: merged.source || (merged.bgmId ? "bgm" : ""),
+        sourceId: merged.bgmId ? String(merged.bgmId) : merged.metaSourceId || "",
+        metaSource: merged.metaSource || "",
+        url: merged.url || "",
+        bgmId: merged.bgmId || null,
+        key: getDiscoverKey(merged) || merged.id || "",
+      };
+    }
+
+    function renderCorrectionBase() {
+      const box = correctionEl("correctionBaseCard");
+      if (!box || !corrCtx) return;
+      const b = corrCtx.base;
+      box.innerHTML = "";
+
+      const cov = document.createElement("div");
+      cov.className = "correction-base-cover";
+      const displayCover = toDisplayCover(b.cover);
+      if (displayCover) {
+        const img = document.createElement("img");
+        img.src = displayCover;
+        img.alt = "";
+        img.referrerPolicy = "no-referrer";
+        cov.appendChild(img);
+      } else {
+        cov.textContent = "无封面";
+      }
+
+      const info = document.createElement("div");
+      info.className = "correction-base-info";
+
+      const t = document.createElement("div");
+      t.className = "correction-base-title";
+      t.textContent = b.title || "（未命名）";
+      info.appendChild(t);
+
+      if (b.originalTitle && b.originalTitle !== b.title) {
+        const o = document.createElement("div");
+        o.className = "correction-base-orig";
+        o.textContent = b.originalTitle;
+        info.appendChild(o);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "correction-base-meta";
+      const chips = [];
+      chips.push(["基准", true]);
+      if (b.eps) chips.push(["共 " + b.eps + " 集", true]);
+      if (b.airDate) chips.push([b.airDate.slice(0, 4), false]);
+      const srcLabel =
+        b.metaSource && b.metaSource !== "bgm"
+          ? "资料：" + (META_SOURCE_LABEL_MAP[b.metaSource] || b.metaSource)
+          : b.source === "bgm" || b.bgmId
+          ? "资料：Bangumi"
+          : "资料：自定义";
+      chips.push([srcLabel, false]);
+      if (b.score) chips.push(["★ " + b.score, false]);
+      for (const [text, hl] of chips) {
+        const s = document.createElement("span");
+        s.textContent = text;
+        if (hl) s.className = "hl";
+        meta.appendChild(s);
+      }
+      info.appendChild(meta);
+      box.append(cov, info);
+    }
+
+    const META_SOURCE_LABEL_MAP = { bgm: "Bangumi", tmdb: "TMDB", tvdb: "TheTVDB", douban: "豆瓣" };
+
+    // 打开/收起纠错区
+    function toggleCorrection(force) {
+      const body = correctionEl("correctionBody");
+      const btn = correctionEl("correctionToggle");
+      if (!body || !btn) return;
+      const willOpen = typeof force === "boolean" ? force : body.classList.contains("hidden");
+      body.classList.toggle("hidden", !willOpen);
+      btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (willOpen && corrCtx && !corrCtx.loaded) {
+        loadCorrectionData();
+      }
+    }
+
+    // 初始化：详情页每次打开都要重建上下文
+    function initCorrection(base, detail) {
+      corrCtx = {
+        base: buildCorrectionBase(base, detail),
+        loaded: false,
+        playResults: [],
+        metaResults: [],
+      };
+      corrMetaSource = corrCtx.base.metaSource || "bgm";
+      corrDiffCandidate = null;
+      const kwInput = correctionEl("correctionKwInput");
+      if (kwInput) kwInput.value = corrCtx.base.title || "";
+      const metaKw = correctionEl("correctionMetaKw");
+      if (metaKw) metaKw.value = corrCtx.base.title || "";
+      const list = correctionEl("correctionPlayList");
+      if (list) list.innerHTML = "";
+      const mlist = correctionEl("correctionMetaList");
+      if (mlist) mlist.innerHTML = "";
+      const diff = correctionEl("correctionMetaDiff");
+      if (diff) {
+        diff.innerHTML = "";
+        diff.classList.add("hidden");
+      }
+      // 收起状态，等用户主动展开
+      toggleCorrection(false);
+      renderCorrectionBase();
+      const sum = correctionEl("correctionSummary");
+      if (sum) {
+        sum.textContent = corrCtx.base.eps ? corrCtx.base.eps + " 集 · " + corrCtx.base.title : corrCtx.base.title;
+      }
+      setCorrectionStatus("");
+    }
+
+    async function loadCorrectionData() {
+      if (!corrCtx || corrCtx.loaded) return;
+      corrCtx.loaded = true;
+      await Promise.all([runCorrectionSearch(), runMetaSearch()]);
+    }
+
+    async function runCorrectionSearch(forceKeyword) {
+      if (!corrCtx) return;
+      const list = correctionEl("correctionPlayList");
+      if (!list) return;
+      const kw =
+        typeof forceKeyword === "string" && forceKeyword.trim()
+          ? forceKeyword.trim()
+          : (correctionEl("correctionKwInput")?.value || corrCtx.base.title || "").trim();
+      if (!kw) return;
+      list.innerHTML = '<div class="correction-loading">正在并发搜索各片源…</div>';
+      setCorrectionStatus("");
+      try {
+        const data = await api(
+          "/api/play/correct?kw=" +
+            encodeURIComponent(kw) +
+            "&eps=" +
+            encodeURIComponent(String(corrCtx.base.eps || 0)) +
+            "&kind=" +
+            encodeURIComponent(corrCtx.base.mediaType)
+        );
+        if (!corrCtx) return;
+        corrCtx.playResults = data.results || [];
+        renderCorrectionPlayList();
+        const errs = data.errors || [];
+        setCorrectionStatus(
+          corrCtx.playResults.length
+            ? "共 " + corrCtx.playResults.length + " 个匹配" + (errs.length ? "，" + errs.join(" / ") + " 无结果" : "")
+            : "各片源都没有搜到这部作品，可换个标题再试",
+          corrCtx.playResults.length === 0
+        );
+      } catch (err) {
+        list.innerHTML = "";
+        const empty = document.createElement("div");
+        empty.className = "correction-empty";
+        empty.textContent = err.message || "搜索失败";
+        list.appendChild(empty);
+        setCorrectionStatus(err.message || "搜索失败", true);
+      }
+    }
+
+    function renderCorrectionPlayList() {
+      const list = correctionEl("correctionPlayList");
+      if (!list || !corrCtx) return;
+      list.innerHTML = "";
+      if (!corrCtx.playResults.length) {
+        const d = document.createElement("div");
+        d.className = "correction-empty";
+        d.textContent = "没有匹配结果";
+        list.appendChild(d);
+        return;
+      }
+      for (const r of corrCtx.playResults) {
+        const item = document.createElement("div");
+        item.className = "correction-item";
+        const mismatch = Number(r.epMismatch) > 0;
+        if (mismatch) item.classList.add("warn");
+
+        const body = document.createElement("div");
+        body.className = "correction-item-body";
+
+        const t = document.createElement("div");
+        t.className = "correction-item-title";
+        t.textContent = r.matchedTitle || r.vodId;
+        body.appendChild(t);
+
+        const meta = document.createElement("div");
+        meta.className = "correction-item-meta";
+
+        const srcBadge = document.createElement("span");
+        srcBadge.className = "correction-badge";
+        srcBadge.textContent = r.sourceName;
+        meta.appendChild(srcBadge);
+
+        const epBadge = document.createElement("span");
+        epBadge.className = "correction-badge " + (mismatch ? "bad" : "ok");
+        epBadge.textContent =
+          r.epCount > 0
+            ? r.epCount + " 集" + (mismatch ? "（差 " + Math.abs(r.epMismatch) + "）" : "（对得上）")
+            : "集数未知";
+        meta.appendChild(epBadge);
+
+        const simBadge = document.createElement("span");
+        simBadge.className = "correction-badge";
+        simBadge.textContent = "标题契合 " + (r.score || 0);
+        meta.appendChild(simBadge);
+
+        if (r.year) {
+          const y = document.createElement("span");
+          y.textContent = r.year + (r.area ? " · " + r.area : "");
+          meta.appendChild(y);
+        }
+        body.appendChild(meta);
+
+        item.appendChild(body);
+
+        const actions = document.createElement("div");
+        actions.className = "correction-item-actions";
+
+        const useBtn = document.createElement("button");
+        useBtn.type = "button";
+        useBtn.className = "ghost-btn";
+        useBtn.textContent = "用作播放";
+        useBtn.addEventListener("click", () => applyPlayCorrection(r));
+        actions.appendChild(useBtn);
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "ghost-btn";
+        copyBtn.textContent = "复制信息";
+        copyBtn.addEventListener("click", async () => {
+          const text =
+            r.sourceName +
+            " | " +
+            (r.matchedTitle || "") +
+            " | " +
+            (r.epCount || 0) +
+            " 集" +
+            (r.year ? " | " + r.year : "") +
+            (r.vodId ? " | vodId=" + r.vodId : "");
+          try {
+            await navigator.clipboard.writeText(text);
+            showToast("已复制匹配信息");
+          } catch {
+            showToast("复制失败，请手动选中文本");
+          }
+        });
+        actions.appendChild(copyBtn);
+
+        item.appendChild(actions);
+        list.appendChild(item);
+      }
+    }
+
+    // 把选定的片源结果作为本条目的播放源
+    async function applyPlayCorrection(r) {
+      if (!corrCtx) return;
+      const base = corrCtx.base;
+      if (!currentUser) {
+        showToast("请先登录后再保存纠错结果");
+        return;
+      }
+      showToast("正在应用片源匹配：" + r.sourceName);
+      try {
+        // 播放会话直接切到这个源（不写用户数据），并刷新播放器
+        await startPlayByTitle(base.title, {
+          key: base.key,
+          mediaType: base.mediaType,
+          pinSource: { source: r.source, sourceName: r.sourceName, vodId: r.vodId, title: r.matchedTitle },
+        });
+        setCorrectionStatus("已切换到「" + r.sourceName + " · " + (r.matchedTitle || "") + "」");
+        showToast("已切换播放源");
+      } catch (err) {
+        setCorrectionStatus(err.message || "切换失败", true);
+        showToast(err.message || "切换失败");
+      }
+    }
+
+    /* ---------- 元数据来源 ---------- */
+    function renderCorrectionMetaSources(cfg) {
+      const bar = correctionEl("correctionMetaSources");
+      if (!bar) return;
+      bar.innerHTML = "";
+      const enabled = cfg?.enabled || { bgm: true, tmdb: true, tvdb: true, douban: true };
+      const configured = {
+        bgm: true,
+        tmdb: Boolean(cfg?.tmdbConfigured),
+        tvdb: Boolean(cfg?.tvdbConfigured),
+        douban: true,
+      };
+      for (const src of ["bgm", "tmdb", "tvdb", "douban"]) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "correction-srcchip" + (src === corrMetaSource ? " active" : "");
+        const label = META_SOURCE_LABEL_MAP[src] || src;
+        if (!configured[src]) {
+          chip.classList.add("disabled");
+          chip.textContent = label + "（未配置 Key）";
+          chip.title = "请让管理员在后台填写 " + label + " 的 API Key";
+        } else if (enabled[src] === false) {
+          chip.classList.add("disabled");
+          chip.textContent = label + "（已禁用）";
+        } else {
+          chip.textContent = label;
+        }
+        chip.addEventListener("click", () => {
+          if (chip.classList.contains("disabled")) {
+            showToast(chip.title || "该源不可用");
+            return;
+          }
+          corrMetaSource = src;
+          renderCorrectionMetaSources(cfg);
+          runMetaSearch();
+        });
+        bar.appendChild(chip);
+      }
+    }
+
+    async function runMetaSearch(forceKeyword) {
+      if (!corrCtx) return;
+      const list = correctionEl("correctionMetaList");
+      if (!list) return;
+      const kw =
+        typeof forceKeyword === "string" && forceKeyword.trim()
+          ? forceKeyword.trim()
+          : (correctionEl("correctionMetaKw")?.value || corrCtx.base.title || "").trim();
+      if (!kw) return;
+      list.innerHTML = '<div class="correction-loading">正在搜索 ' + (META_SOURCE_LABEL_MAP[corrMetaSource] || corrMetaSource) + "…</div>";
+      const diff = correctionEl("correctionMetaDiff");
+      if (diff) {
+        diff.classList.add("hidden");
+        diff.innerHTML = "";
+      }
+      try {
+        // 先把各源可用性拉一次，用于给 chip 打「未配置」状态
+        let cfg = null;
+        try {
+          cfg = await api("/api/meta/sources");
+        } catch {
+          cfg = null;
+        }
+        if (cfg) renderCorrectionMetaSources(cfg);
+
+        const data = await api(
+          "/api/meta/search?kw=" +
+            encodeURIComponent(kw) +
+            "&source=" +
+            encodeURIComponent(corrMetaSource) +
+            "&kind=" +
+            encodeURIComponent(corrCtx.base.mediaType)
+        );
+        if (!corrCtx) return;
+        corrCtx.metaResults = data.results || [];
+        renderCorrectionMetaList();
+      } catch (err) {
+        list.innerHTML = "";
+        const d = document.createElement("div");
+        d.className = "correction-empty";
+        d.textContent = err.message || "搜索失败";
+        list.appendChild(d);
+      }
+    }
+
+    function renderCorrectionMetaList() {
+      const list = correctionEl("correctionMetaList");
+      if (!list || !corrCtx) return;
+      list.innerHTML = "";
+      if (!corrCtx.metaResults.length) {
+        const d = document.createElement("div");
+        d.className = "correction-empty";
+        d.textContent = "该来源没有搜到结果";
+        list.appendChild(d);
+        return;
+      }
+      for (const m of corrCtx.metaResults) {
+        const item = document.createElement("div");
+        item.className = "correction-item";
+
+        if (m.cover) {
+          const cov = document.createElement("div");
+          cov.className = "correction-item-cover";
+          const img = document.createElement("img");
+          img.src = toDisplayCover(m.cover);
+          img.alt = "";
+          img.referrerPolicy = "no-referrer";
+          cov.appendChild(img);
+          item.appendChild(cov);
+        }
+
+        const body = document.createElement("div");
+        body.className = "correction-item-body";
+
+        const t = document.createElement("div");
+        t.className = "correction-item-title";
+        t.textContent = m.title || "（无标题）";
+        body.appendChild(t);
+
+        const meta = document.createElement("div");
+        meta.className = "correction-item-meta";
+        const b1 = document.createElement("span");
+        b1.className = "correction-badge";
+        b1.textContent = META_SOURCE_LABEL_MAP[m.source] || m.source;
+        meta.appendChild(b1);
+        if (m.airDate) {
+          const s = document.createElement("span");
+          s.textContent = m.airDate;
+          meta.appendChild(s);
+        }
+        if (m.episodesCount) {
+          const s = document.createElement("span");
+          s.textContent = m.episodesCount + " 集";
+          meta.appendChild(s);
+        }
+        if (m.score) {
+          const s = document.createElement("span");
+          s.textContent = "★ " + m.score;
+          meta.appendChild(s);
+        }
+        body.appendChild(meta);
+        item.appendChild(body);
+
+        const actions = document.createElement("div");
+        actions.className = "correction-item-actions";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ghost-btn";
+        btn.textContent = "对比并应用";
+        btn.addEventListener("click", () => showMetaDiff(m));
+        actions.appendChild(btn);
+        item.appendChild(actions);
+
+        list.appendChild(item);
+      }
+    }
+
+    // 逐字段对比，用户确认后才写回
+    function showMetaDiff(candidate) {
+      const box = correctionEl("correctionMetaDiff");
+      if (!box || !corrCtx) return;
+      corrDiffCandidate = candidate;
+      const base = corrCtx.base;
+      const rows = [
+        ["标题", base.title, candidate.title],
+        ["原名", base.originalTitle, candidate.originalTitle],
+        ["首播/上映", base.airDate, candidate.airDate],
+        ["集数", base.eps ? String(base.eps) : "", candidate.episodesCount ? String(candidate.episodesCount) : ""],
+        ["评分", base.score ? String(base.score) : "", candidate.score ? String(candidate.score) : ""],
+        ["封面", base.cover ? "已有" : "空", candidate.cover ? "有" : "空"],
+        ["简介", "", candidate.summary ? candidate.summary.slice(0, 70) + (candidate.summary.length > 70 ? "…" : "") : ""],
+      ];
+      box.innerHTML = "";
+      const table = document.createElement("table");
+      table.className = "correction-diff-table";
+      const thead = document.createElement("thead");
+      thead.innerHTML =
+        "<tr><th>字段</th><th>当前</th><th>" + (META_SOURCE_LABEL_MAP[candidate.source] || candidate.source) + "</th></tr>";
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const [label, oldV, newV] of rows) {
+        const tr = document.createElement("tr");
+        const th = document.createElement("th");
+        th.textContent = label;
+        const tdOld = document.createElement("td");
+        tdOld.className = "old";
+        tdOld.textContent = oldV || "—";
+        const tdNew = document.createElement("td");
+        tdNew.className = "new";
+        if (newV && newV !== oldV) tdNew.classList.add("changed");
+        tdNew.textContent = newV || "—";
+        tr.append(th, tdOld, tdNew);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      box.appendChild(table);
+
+      const actions = document.createElement("div");
+      actions.className = "correction-diff-actions";
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "ghost-btn";
+      cancel.textContent = "取消";
+      cancel.addEventListener("click", () => {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+        corrDiffCandidate = null;
+      });
+      const apply = document.createElement("button");
+      apply.type = "button";
+      apply.className = "primary";
+      apply.textContent = "应用这些资料";
+      apply.addEventListener("click", () => applyMetaCorrection(candidate, apply));
+      actions.append(cancel, apply);
+      box.appendChild(actions);
+      box.classList.remove("hidden");
+    }
+
+    async function applyMetaCorrection(candidate, btn) {
+      if (!corrCtx || !candidate) return;
+      // 仅对已存在的条目生效（写回个人片单）；发现页未收藏的条目先加入清单
+      const saved = findSavedMatch(
+        candidate.source === "bgm" ? candidate.sourceId : null,
+        corrCtx.base.title,
+        corrCtx.base.mediaType
+      );
+      const targetId = saved ? saved.id : null;
+      if (!targetId) {
+        setCorrectionStatus("该作品还未加入清单，请先加入后再应用元数据", true);
+        showToast("请先把作品加入清单");
+        return;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "应用中…";
+      }
+      try {
+        const payload = {
+          title: candidate.title || undefined,
+          originalTitle: candidate.originalTitle || undefined,
+          cover: candidate.cover || undefined,
+          airDate: candidate.airDate || undefined,
+          summary: candidate.summary || undefined,
+          total: candidate.episodesCount || undefined,
+          tags: candidate.genres && candidate.genres.length ? candidate.genres : undefined,
+          studio: candidate.studio || undefined,
+          metaSource: candidate.source,
+          metaSourceId: candidate.sourceId,
+        };
+        if (candidate.source === "bgm") payload.bgmId = Number(candidate.sourceId);
+        // 过滤掉 undefined，避免 PATCH 把字段清空
+        for (const k of Object.keys(payload)) {
+          if (payload[k] === undefined) delete payload[k];
+        }
+        const res = await api("/api/anime/" + encodeURIComponent(targetId), {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        const idx = allItems.findIndex((x) => x.id === targetId);
+        if (idx !== -1) allItems[idx] = res.item;
+        markRankingsDirty();
+        render();
+        setCorrectionStatus("已把「" + (META_SOURCE_LABEL_MAP[candidate.source] || candidate.source) + "」的资料写入该条目");
+        showToast("元数据已更新");
+        const box = correctionEl("correctionMetaDiff");
+        if (box) {
+          box.classList.add("hidden");
+          box.innerHTML = "";
+        }
+      } catch (err) {
+        setCorrectionStatus(err.message || "应用失败", true);
+        showToast(err.message || "应用失败");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "应用这些资料";
+        }
+      }
+    }
+
+    /* ---------- 导出 ---------- */
+    function buildCorrectionExport() {
+      if (!corrCtx) return null;
+      return {
+        generatedAt: new Date().toISOString(),
+        base: corrCtx.base,
+        playMatches: corrCtx.playResults.map((r) => ({
+          source: r.source,
+          sourceName: r.sourceName,
+          vodId: r.vodId,
+          matchedTitle: r.matchedTitle,
+          titleScore: r.score,
+          epCount: r.epCount,
+          epMismatch: r.epMismatch,
+          year: r.year,
+          area: r.area,
+          canPlay: r.canPlay,
+        })),
+        metaMatches: corrCtx.metaResults.map((m) => ({
+          source: m.source,
+          sourceId: m.sourceId,
+          title: m.title,
+          originalTitle: m.originalTitle,
+          airDate: m.airDate,
+          episodesCount: m.episodesCount,
+          score: m.score,
+          url: m.url,
+          summary: m.summary,
+        })),
+      };
+    }
+
+    function exportCorrectionJson() {
+      const data = buildCorrectionExport();
+      if (!data) return;
+      const safeName = (data.base.title || "entry").replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
+      downloadFile("元数据纠错_" + safeName + ".json", JSON.stringify(data, null, 2), "application/json");
+      showToast("已导出 JSON");
+    }
+
+    function exportCorrectionMarkdown() {
+      const data = buildCorrectionExport();
+      if (!data) return;
+      const lines = [];
+      lines.push("# 元数据纠错报告：" + (data.base.title || "未命名"));
+      lines.push("");
+      lines.push("> 导出时间：" + new Date(data.generatedAt).toLocaleString("zh-CN"));
+      lines.push("");
+      lines.push("## 基准作品");
+      lines.push("");
+      lines.push("| 字段 | 值 |");
+      lines.push("| --- | --- |");
+      lines.push("| 标题 | " + (data.base.title || "—") + " |");
+      lines.push("| 原名 | " + (data.base.originalTitle || "—") + " |");
+      lines.push("| 集数 | " + (data.base.eps || "—") + " |");
+      lines.push("| 首播 | " + (data.base.airDate || "—") + " |");
+      lines.push("| 资料源 | " + (META_SOURCE_LABEL_MAP[data.base.metaSource || data.base.source] || data.base.source || "自定义") + " |");
+      lines.push("");
+      lines.push("## 片源匹配");
+      lines.push("");
+      if (!data.playMatches.length) {
+        lines.push("_没有搜到任何片源_");
+      } else {
+        lines.push("| 片源 | 匹配标题 | 集数 | 标题契合 | 年份 |");
+        lines.push("| --- | --- | --- | --- | --- |");
+        for (const r of data.playMatches) {
+          lines.push(
+            "| " +
+              r.sourceName +
+              " | " +
+              (r.matchedTitle || "—") +
+              " | " +
+              (r.epCount || "—") +
+              (r.epMismatch ? " ⚠️" : "") +
+              " | " +
+              (r.titleScore || 0) +
+              " | " +
+              (r.year || "—") +
+              " |"
+          );
+        }
+      }
+      lines.push("");
+      lines.push("## 元数据候选");
+      lines.push("");
+      if (!data.metaMatches.length) {
+        lines.push("_该来源没有候选_");
+      } else {
+        for (const m of data.metaMatches) {
+          lines.push("### " + (META_SOURCE_LABEL_MAP[m.source] || m.source) + " · " + (m.title || "未命名"));
+          lines.push("");
+          lines.push("- ID：" + (m.sourceId || "—"));
+          lines.push("- 首播：" + (m.airDate || "—"));
+          lines.push("- 集数：" + (m.episodesCount || "—"));
+          lines.push("- 评分：" + (m.score ?? "—"));
+          if (m.url) lines.push("- 链接：" + m.url);
+          if (m.summary) {
+            lines.push("");
+            lines.push("> " + m.summary.replace(/\n+/g, " ").slice(0, 300));
+          }
+          lines.push("");
+        }
+      }
+      const safeName = (data.base.title || "entry").replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
+      downloadFile("元数据纠错_" + safeName + ".md", lines.join("\n"), "text/markdown");
+      showToast("已导出 Markdown");
+    }
+
     async function enrichOne(id, force = false) {
       const data = await api("/api/anime/" + encodeURIComponent(id) + "/enrich", {
         method: "POST",
@@ -8018,7 +10357,7 @@ const APP_JS = `
     /* ================= 播放核心（详情内嵌播放器） ================= */
 
     // 源开关一变就换命名空间，旧缓存自然失效（与后端 PLAY_SOURCES_VERSION 保持同值）
-    const PLAY_CACHE_VERSION = "v2";
+    const PLAY_CACHE_VERSION = "v3";
     const PLAY_CACHE_PREFIX = "anime_play_cache_" + PLAY_CACHE_VERSION + ":";
     const PLAY_PROGRESS_LS = "anime_play_progress_v1";
     const PLAY_SEEN_PREFIX = "anime_ep_seen_v1:";
@@ -8787,14 +11126,30 @@ const APP_JS = `
         if (seq !== playSearchSeq) return;
       }
       const rec = opts.skipResume ? null : resolveProgress(key, title);
-      let startSrc = 0;
-      if (opts.preferSource) {
-        const found = results.findIndex((r) => r.source + "|" + r.title === opts.preferSource);
-        if (found >= 0) startSrc = found;
-      } else if (rec && rec.source) {
-        const found = results.findIndex((r) => r.source === rec.source);
-        if (found >= 0) startSrc = found;
-      }
+      const startSrc = (() => {
+        // 纠错面板「用作播放」：显式指定源（+ vodId 精确定位），优先级最高
+        if (opts.pinSource && opts.pinSource.source) {
+          const pin = opts.pinSource;
+          const found = results.findIndex(
+            (r) =>
+              r.source === pin.source &&
+              ((pin.vodId && String(r.vodId || "") === String(pin.vodId)) ||
+                (pin.title && r.title === pin.title))
+          );
+          if (found >= 0) return found;
+          const bySource = results.findIndex((r) => r.source === pin.source);
+          if (bySource >= 0) return bySource;
+        }
+        if (opts.preferSource) {
+          const found = results.findIndex((r) => r.source + "|" + r.title === opts.preferSource);
+          if (found >= 0) return found;
+        }
+        if (rec && rec.source) {
+          const found = results.findIndex((r) => r.source === rec.source);
+          if (found >= 0) return found;
+        }
+        return 0;
+      })();
       playSession.srcIndex = startSrc;
       renderSourceTabs();
 
@@ -8820,6 +11175,12 @@ const APP_JS = `
       renderSavedDetail(item);
       detailBackdrop.classList.remove("hidden");
       syncBodyScrollLock();
+      // 加载观看历程
+      loadDetailHistory(id);
+      // 加载待看计划
+      loadDetailPlan(id);
+      // 加载系列关系
+      if (item.bgmId) loadDetailSeries(item.bgmId);
       // 远程记录返回后刷新按钮文案（跨设备打开详情时第一次读不到服务端数据）
       loadRemoteProgress().then(() => {
         if (activeDetailMode === "saved" && activeDetailId === id) {
@@ -8948,6 +11309,170 @@ const APP_JS = `
       a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+    }
+
+    /* ---------- 结案报告图片 ---------- */
+    function generateReportImage(item) {
+      const W = 600, H = 800;
+      const canvas = document.createElement("canvas");
+      canvas.width = W; canvas.height = H;
+      const ctx = canvas.getContext("2d");
+
+      // 背景渐变
+      const grad = ctx.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, "#1a1a2e");
+      grad.addColorStop(1, "#16213e");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      // 装饰圆
+      ctx.fillStyle = "rgba(91,108,249,0.08)";
+      ctx.beginPath(); ctx.arc(W - 60, 80, 120, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(60, H - 100, 80, 0, Math.PI * 2); ctx.fill();
+
+      // 标题
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("追番结案报告", 40, 50);
+
+      ctx.fillStyle = "rgba(255,255,255,0.4)";
+      ctx.font = "12px sans-serif";
+      ctx.fillText(new Date().toLocaleDateString("zh-CN"), 40, 72);
+
+      // 封面
+      const coverUrl = toDisplayCover(item.cover);
+      let coverLoaded = false;
+      if (coverUrl) {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          coverLoaded = true;
+          ctx.save();
+          roundRect(ctx, 40, 100, 200, 300, 12);
+          ctx.clip();
+          ctx.drawImage(img, 40, 100, 200, 300);
+          ctx.restore();
+          drawReportText(ctx, item, W, H, coverLoaded);
+        };
+        img.onerror = () => { drawReportText(ctx, item, W, H, false); };
+        img.src = coverUrl;
+      } else {
+        drawReportText(ctx, item, W, H, false);
+      }
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function drawReportText(ctx, item, W, H, coverLoaded) {
+      // 封面占位
+      if (!coverLoaded) {
+        ctx.fillStyle = "rgba(255,255,255,0.06)";
+        roundRect(ctx, 40, 100, 200, 300, 12);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.3)";
+        ctx.font = "14px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("无封面", 140, 255);
+        ctx.textAlign = "left";
+      }
+
+      // 标题
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 18px sans-serif";
+      const title = item.title || "未命名";
+      wrapText(ctx, title, 260, 120, W - 300, 24, 2);
+
+      // 状态与进度
+      ctx.fillStyle = "rgba(255,255,255,0.5)";
+      ctx.font = "13px sans-serif";
+      ctx.fillText("状态：" + (item.status || "—"), 260, 170);
+      ctx.fillText("进度：" + (item.watched || 0) + " / " + (item.total || "?"), 260, 192);
+
+      // 评分
+      if (item.rating || item.bgmScore || item.doubanScore) {
+        const score = item.rating ?? item.bgmScore ?? item.doubanScore;
+        ctx.fillStyle = "#fbbf24";
+        ctx.font = "bold 36px sans-serif";
+        ctx.fillText("★ " + score, 260, 240);
+      }
+
+      // 标签
+      const tags = item.tags || [];
+      if (tags.length) {
+        ctx.fillStyle = "rgba(255,255,255,0.5)";
+        ctx.font = "12px sans-serif";
+        ctx.fillText("标签", 40, 430);
+        let x = 40, y = 450;
+        ctx.fillStyle = "rgba(91,108,249,0.2)";
+        for (const tag of tags.slice(0, 6)) {
+          const tw = ctx.measureText(tag).width + 16;
+          if (x + tw > W - 40) { x = 40; y += 30; }
+          roundRect(ctx, x, y - 18, tw, 24, 12);
+          ctx.fill();
+          ctx.fillStyle = "rgba(255,255,255,0.8)";
+          ctx.font = "12px sans-serif";
+          ctx.fillText(tag, x + 8, y);
+          ctx.fillStyle = "rgba(91,108,249,0.2)";
+          x += tw + 8;
+        }
+      }
+
+      // 短评
+      if (item.note) {
+        ctx.fillStyle = "rgba(255,255,255,0.5)";
+        ctx.font = "12px sans-serif";
+        ctx.fillText("我的短评", 40, 520);
+        ctx.fillStyle = "rgba(255,255,255,0.85)";
+        ctx.font = "14px sans-serif";
+        wrapText(ctx, item.note, 40, 545, W - 80, 22, 4);
+      }
+
+      // 底部
+      ctx.fillStyle = "rgba(255,255,255,0.2)";
+      ctx.font = "11px sans-serif";
+      ctx.fillText("影视追番看板 · " + new Date().toLocaleDateString("zh-CN"), 40, H - 30);
+
+      // 下载
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "结案报告_" + (item.title || "entry").replace(/[\\/:*?"<>|]/g, "_").slice(0, 30) + ".png";
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast("已生成结案报告图片");
+      }, "image/png");
+    }
+
+    function wrapText(ctx, text, x, y, maxW, lineH, maxLines) {
+      const chars = String(text || "").split("");
+      let line = "";
+      let lines = [];
+      for (const ch of chars) {
+        if (ch === "\n") { lines.push(line); line = ""; continue; }
+        const test = line + ch;
+        if (ctx.measureText(test).width > maxW && line) {
+          lines.push(line);
+          line = ch;
+          if (lines.length >= maxLines) break;
+        } else {
+          line = test;
+        }
+      }
+      if (line && lines.length < maxLines) lines.push(line);
+      if (lines.length === maxLines && chars.length > lines.join("").length) {
+        lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + "…";
+      }
+      lines.forEach((l, i) => ctx.fillText(l, x, y + i * lineH));
     }
 
     function exportMarkdown() {
@@ -9404,6 +11929,48 @@ const APP_JS = `
       }
     });
 
+    // 观看历程按钮
+    document.getElementById("detailHistoryRewatchBtn").addEventListener("click", () => {
+      if (activeDetailMode === "saved" && activeDetailId) {
+        startRewatch(activeDetailId);
+      }
+    });
+    document.getElementById("detailHistoryMemoryBtn").addEventListener("click", () => {
+      if (activeDetailMode === "saved" && activeDetailId) {
+        addMemory(activeDetailId);
+      }
+    });
+
+    // 待看计划按钮
+    document.getElementById("detailPlanEditBtn").addEventListener("click", () => {
+      if (activeDetailMode === "saved" && activeDetailId) showPlanEditor();
+    });
+    document.getElementById("planCancelBtn").addEventListener("click", hidePlanEditor);
+    document.getElementById("planSaveBtn").addEventListener("click", () => {
+      if (activeDetailMode === "saved" && activeDetailId) saveDetailPlan(activeDetailId);
+    });
+
+    // 年度回顾入口
+    document.getElementById("annualReviewBtn")?.addEventListener("click", () => {
+      openAnnualReview();
+    });
+    document.getElementById("closeAnnualReviewX").addEventListener("click", closeAnnualReview);
+    document.getElementById("annualReviewBackdrop").addEventListener("click", (e) => {
+      if (e.target === document.getElementById("annualReviewBackdrop")) closeAnnualReview();
+    });
+    document.getElementById("annualReviewYear").addEventListener("change", (e) => {
+      loadAnnualReview(e.target.value);
+    });
+
+    // 声优与制作
+    document.getElementById("staffBrowserBtn").addEventListener("click", () => {
+      openStaffBrowser();
+    });
+    document.getElementById("closeStaffX").addEventListener("click", closeStaffBrowser);
+    document.getElementById("staffBackdrop").addEventListener("click", (e) => {
+      if (e.target === document.getElementById("staffBackdrop")) closeStaffBrowser();
+    });
+
     document.getElementById("detailCloseTop").addEventListener("click", closeDetail);
     document.getElementById("detailCloseBtn").addEventListener("click", closeDetail);
 
@@ -9459,18 +12026,59 @@ const APP_JS = `
       closeDetail();
       openModal(item);
     });
+    document.getElementById("detailReportBtn").addEventListener("click", () => {
+      const item = allItems.find((x) => x.id === activeDetailId);
+      if (item) generateReportImage(item);
+    });
     document.getElementById("detailEnrichBtn").addEventListener("click", async () => {
       if (!activeDetailId) return;
       const btn = document.getElementById("detailEnrichBtn");
       btn.disabled = true;
       try {
         await enrichOne(activeDetailId, true);
-        showToast("已从 Bangumi 刷新简介与封面");
+        showToast("已刷新简介与封面（Bangumi 未收录时自动改用其它来源）");
       } catch (err) {
         showToast(err.message);
       } finally {
         btn.disabled = false;
       }
+    });
+
+    /* ---------- 片源匹配纠错：事件绑定 ---------- */
+    document.getElementById("correctionToggle").addEventListener("click", () => {
+      toggleCorrection();
+    });
+    document.getElementById("correctionTabs")?.addEventListener("click", (e) => {
+      const tab = e.target.closest(".correction-tab");
+      if (!tab) return;
+      const name = tab.dataset.corrtab;
+      document.querySelectorAll("#correctionTabs .correction-tab").forEach((t) => {
+        t.classList.toggle("active", t === tab);
+      });
+      document
+        .getElementById("correctionPlayPane")
+        .classList.toggle("hidden", name !== "play");
+      document
+        .getElementById("correctionMetaPane")
+        .classList.toggle("hidden", name !== "meta");
+    });
+    document.getElementById("correctionSearchBtn").addEventListener("click", () => {
+      runCorrectionSearch();
+    });
+    document.getElementById("correctionKwInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runCorrectionSearch();
+    });
+    document.getElementById("correctionMetaSearchBtn").addEventListener("click", () => {
+      runMetaSearch();
+    });
+    document.getElementById("correctionMetaKw").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runMetaSearch();
+    });
+    document.getElementById("correctionExportJson").addEventListener("click", () => {
+      exportCorrectionJson();
+    });
+    document.getElementById("correctionExportMd").addEventListener("click", () => {
+      exportCorrectionMarkdown();
     });
 
     async function handleDetailCollect(status) {
@@ -10099,7 +12707,22 @@ const APP_JS = `
       }
     }
 
-    initApp();`;
+    // 年度回顾年份选择器：填充最近 5 年
+    (function initReviewYearPicker() {
+      const sel = document.getElementById("annualReviewYear");
+      if (!sel) return;
+      const curYear = new Date().getFullYear();
+      let html = "";
+      for (let y = curYear; y >= curYear - 4; y--) {
+        html += '<option value="' + y + '"' + (y === curYear ? " selected" : "") + ">" + y + " 年</option>";
+      }
+      sel.innerHTML = html;
+    })();
+
+    initApp();
+  </script>
+</body>
+</html>`;
 
 const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS);
 
@@ -10365,6 +12988,230 @@ export default {
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
+      }
+
+      /* ---------------- 片源匹配纠错 ---------------- */
+      // 多来源搜索：返回「基准作品」在片源侧的实际匹配情况，供人工核对
+      if (pathname === "/api/play/correct" && method === "GET") {
+        if (!user) {
+          return jsonResponse({ error: "请先登录或注册后再使用片源纠错" }, 401);
+        }
+        const kw = (url.searchParams.get("kw") || "").trim();
+        const expectEps = sanitizeInt(url.searchParams.get("eps"), 0, 0, 5000);
+        const mediaType = VALID_MEDIA_TYPES.includes(url.searchParams.get("kind"))
+          ? url.searchParams.get("kind")
+          : "anime";
+        if (!kw) return jsonResponse({ error: "缺少基准作品标题" }, 400);
+        if (kw.length > 80) return jsonResponse({ error: "标题过长" }, 400);
+        const refresh = url.searchParams.get("refresh") === "1";
+        try {
+          const data = await searchPlaySources(env, kw, refresh);
+          const detail = await Promise.all(
+            (data.results || []).map(async (r) => {
+              const eps = flattenPlayGroups(r.groups);
+              const epCount = eps.length;
+              return {
+                source: r.source,
+                sourceName: r.sourceName,
+                vodId: r.vodId || "",
+                matchedTitle: r.title || "",
+                score: r.score || 0,
+                epCount,
+                // 集数与基准不一致的，很可能匹配错了作品（OVA/剧场版/季度混淆）
+                epMismatch: expectEps > 0 && epCount > 0 ? Math.abs(epCount - expectEps) : 0,
+                year: r.year || "",
+                area: r.area || "",
+                kind: r.typeName || "",
+                firstEpLabel: eps[0]?.label || "",
+                lastEpLabel: eps[epCount - 1]?.label || "",
+                canPlay: eps.some((e) => /\.m3u8?(\?|$)/i.test(e.url)),
+              };
+            })
+          );
+          detail.sort((a, b) => b.score - a.score || a.epMismatch - b.epMismatch);
+          return jsonResponse(
+            {
+              keyword: kw,
+              base: { title: kw, mediaType, expectEps },
+              results: detail,
+              errors: data.errors || [],
+              fetchedAt: data.fetchedAt || Date.now(),
+            },
+            200,
+            { "Cache-Control": "private, max-age=60" }
+          );
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      // 多来源元数据搜索：纠错面板里切换源时调用
+      // 系列关系：从 Bangumi 获取关联作品
+      if (pathname === "/api/series" && method === "GET") {
+        if (!user) return jsonResponse({ error: "请先登录" }, 401);
+        const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
+        if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
+        try {
+          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}`, {
+            headers: { Accept: "application/json", "User-Agent": BGM_UA },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!res.ok) return jsonResponse({ error: "Bangumi 请求失败" }, 502);
+          const subj = await res.json();
+          const relations = Array.isArray(subj.relatedSubjects)
+            ? subj.relatedSubjects.map((r) => ({
+                bgmId: Number(r.id) || 0,
+                title: sanitizeText(r.name_cn || r.name || "", 120),
+                originalTitle: sanitizeText(r.name || "", 150),
+                type: String(r.type || "").trim(),
+                relation: String(r.relation || "").trim(),
+              })).filter((r) => r.bgmId)
+            : [];
+          // 按类型分组
+          const groups = { 续作: [], 前作: [], 外传: [], 衍生: [], 其他: [] };
+          const typeMap = { 0: "续作", 1: "前作", 2: "外传", 3: "衍生", 4: "其他" };
+          for (const r of relations) {
+            const label = typeMap[r.type] || "其他";
+            if (!groups[label]) groups[label] = [];
+            groups[label].push(r);
+          }
+          return jsonResponse({ bgmId, relations, groups });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/meta/search" && method === "GET") {
+        if (!user) {
+          return jsonResponse({ error: "请先登录后再使用元数据纠错" }, 401);
+        }
+        const kw = (url.searchParams.get("kw") || "").trim();
+        const source = (url.searchParams.get("source") || "bgm").trim().toLowerCase();
+        const mediaType = VALID_MEDIA_TYPES.includes(url.searchParams.get("kind"))
+          ? url.searchParams.get("kind")
+          : "anime";
+        if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
+        if (kw.length > 80) return jsonResponse({ error: "关键词过长" }, 400);
+        if (!["bgm", "tmdb", "tvdb", "douban"].includes(source)) {
+          return jsonResponse({ error: "不支持的元数据源" }, 400);
+        }
+        try {
+          const cfg = await readMetaSourceConfig(env);
+          if (source === "tmdb" && !cfg.tmdbKey) {
+            return jsonResponse({ error: "未配置 TMDB API Key，请先在设置里填写", needKey: "tmdb" }, 400);
+          }
+          if (source === "tvdb" && !cfg.tvdbKey) {
+            return jsonResponse({ error: "未配置 TheTVDB API Key，请先在设置里填写", needKey: "tvdb" }, 400);
+          }
+          if (!cfg.enabled[source]) {
+            return jsonResponse({ error: META_SOURCE_LABELS[source] + " 已被禁用" }, 400);
+          }
+          const results = await searchMetaSource(env, source, kw, mediaType);
+          return jsonResponse({ keyword: kw, source, results }, 200, {
+            "Cache-Control": "private, max-age=120",
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      // 元数据源配置：读取（返回是否已配置，不回传明文 Key）/ 写入（仅管理员）
+      if (pathname === "/api/meta/sources" && method === "GET") {
+        if (!user) return jsonResponse({ error: "请先登录" }, 401);
+        const cfg = await readMetaSourceConfig(env);
+        return jsonResponse({
+          enabled: cfg.enabled,
+          tmdbConfigured: Boolean(cfg.tmdbKey),
+          tvdbConfigured: Boolean(cfg.tvdbKey),
+          order: META_SOURCE_ORDER,
+          labels: META_SOURCE_LABELS,
+        });
+      }
+
+      if (pathname === "/api/meta/sources" && method === "PUT") {
+        if (!user || user.role !== "admin") {
+          return jsonResponse({ error: "仅管理员可修改元数据源配置" }, 403);
+        }
+        const body = await parseJsonBody(request);
+        if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+        const cur = await readMetaSourceConfig(env);
+        const next = {
+          // 传空字符串表示清除，不传则保留原值
+          tmdbKey: body.tmdbKey === undefined ? cur.tmdbKey : sanitizeText(body.tmdbKey, 200),
+          tvdbKey: body.tvdbKey === undefined ? cur.tvdbKey : sanitizeText(body.tvdbKey, 200),
+          enabled: {
+            tmdb: body.enabled?.tmdb !== false && (body.enabled?.tmdb !== undefined ? Boolean(body.enabled.tmdb) : cur.enabled.tmdb),
+            tvdb: body.enabled?.tvdb !== false && (body.enabled?.tvdb !== undefined ? Boolean(body.enabled.tvdb) : cur.enabled.tvdb),
+            douban: body.enabled?.douban !== false && (body.enabled?.douban !== undefined ? Boolean(body.enabled.douban) : cur.enabled.douban),
+          },
+        };
+        await writeMetaSourceConfig(env, next);
+        return jsonResponse({
+          ok: true,
+          enabled: next.enabled,
+          tmdbConfigured: Boolean(next.tmdbKey),
+          tvdbConfigured: Boolean(next.tvdbKey),
+        });
+      }
+
+      if (pathname === "/api/watch-review" && method === "GET") {
+        if (!user) return jsonResponse({ error: "请先登录" }, 401);
+        const year = (url.searchParams.get("year") || "").trim();
+        if (!/^\d{4}$/.test(year)) {
+          return jsonResponse({ error: "年份须为四位数字" }, 400);
+        }
+        const items = await readAnimeList(env, user);
+        const yearNum = Number(year);
+        const allMonths = Array.from({ length: 12 }, (_, i) => ({
+          month: `${year}-${String(i + 1).padStart(2, "0")}`,
+          facts: 0,
+          works: 0,
+        }));
+        let totalFacts = 0;
+        let totalNotes = 0;
+        let totalCompleted = 0;
+        let totalWorks = 0;
+        let ratingSum = 0;
+        let ratingCount = 0;
+        const monthUnknown = { facts: 0, works: 0 };
+
+        for (const item of items) {
+          const history = await readWatchHistory(env, user.uid, item.id);
+          if (!history.events.length && !history.rounds.length) continue;
+          const review = buildAnnualReview(history, item, yearNum);
+          if (!review) continue;
+          for (let i = 0; i < 12; i++) {
+            allMonths[i].facts += review.months[i].facts;
+            allMonths[i].works += review.months[i].works;
+          }
+          monthUnknown.facts += review.monthUnknown.facts;
+          monthUnknown.works += review.monthUnknown.works;
+          totalFacts += review.summary.activityFacts;
+          totalNotes += review.summary.notes;
+          totalCompleted += review.summary.completedRounds;
+          totalWorks += review.summary.works;
+          if (review.summary.avgRating) {
+            ratingSum += review.summary.avgRating * (review.summary.ratingCount || 0);
+            ratingCount += review.summary.ratingCount || 0;
+          }
+        }
+
+        return jsonResponse({
+          year,
+          months: allMonths,
+          summary: {
+            activityFacts: totalFacts,
+            notes: totalNotes,
+            works: totalWorks,
+            completedRounds: totalCompleted,
+            avgRating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null,
+            ratingCount,
+          },
+          monthUnknown: {
+            facts: monthUnknown.facts,
+            works: monthUnknown.works,
+          },
+        });
       }
 
       if (pathname === "/api/discover/list" && method === "GET") {
@@ -10753,9 +13600,13 @@ export default {
               return item;
             }
             try {
-              const meta = await resolveItemMeta(item);
+              const resolved = await resolveItemMetaWithFallback(env, item);
+              const meta = resolved.meta;
               if (!meta) return item;
-              const merged = mergeBgmMetadata(item, meta, force);
+              const merged =
+                resolved.matchedBy === "bgm"
+                  ? mergeBgmMetadata(item, meta, force)
+                  : mergeExternalMetadata(item, meta, force);
               if (merged.summary) {
                 merged.summary = await ensureChineseSummary(env, merged.summary);
               }
@@ -10766,7 +13617,8 @@ export default {
                 merged.airDate !== item.airDate ||
                 merged.directors !== item.directors ||
                 merged.actors !== item.actors ||
-                merged.bgmId !== item.bgmId
+                merged.bgmId !== item.bgmId ||
+                merged.total !== item.total
               ) {
                 updatedCount++;
               }
@@ -10786,7 +13638,10 @@ export default {
       if (pathname.startsWith("/api/anime/")) {
         const rest = pathname.slice("/api/anime/".length);
         const isEnrich = rest.endsWith("/enrich");
-        const idRaw = isEnrich ? rest.slice(0, -"/enrich".length) : rest;
+        const isHistory = rest.endsWith("/history");
+        const isPlan = rest.endsWith("/plan");
+        const isAnimeSub = isEnrich || isHistory || isPlan;
+        const idRaw = isEnrich ? rest.slice(0, -"/enrich".length) : (isHistory ? rest.slice(0, -"/history".length) : (isPlan ? rest.slice(0, -"/plan".length) : rest));
         const id = decodeURIComponent(idRaw);
         if (!id || id.includes("/")) {
           return jsonResponse({ error: "Not Found" }, 404);
@@ -10801,39 +13656,112 @@ export default {
         if (isEnrich && method === "POST") {
           const body = (await parseJsonBody(request)) || {};
           try {
-            const meta = await resolveItemMeta(items[idx], body.bgmId);
+            // allowFallback=false 时保持旧的「只认 Bangumi」行为（例如用户手填了 bgmId）
+            const useFallback = body.allowFallback !== false;
+            const resolved = useFallback
+              ? await resolveItemMetaWithFallback(env, items[idx], body.bgmId)
+              : { meta: await resolveItemMeta(items[idx], body.bgmId), matchedBy: "bgm", tried: [] };
+            const meta = resolved.meta;
             if (!meta) {
-              return jsonResponse({ error: "未在 Bangumi 匹配到条目" }, 404);
+              const fbTried = resolved.tried || [];
+              const tip = fbTried.length
+                ? "（已尝试 Bangumi / " + fbTried.map((t) => META_SOURCE_LABELS[t.source] || t.source).join(" / ") + "）"
+                : "";
+              return jsonResponse({ error: "未在任何元数据源匹配到条目" + tip, tried: fbTried }, 404);
             }
-            const merged = mergeBgmMetadata(items[idx], meta, Boolean(body.force));
+            const isBgm = resolved.matchedBy === "bgm";
+            const merged = isBgm
+              ? mergeBgmMetadata(items[idx], meta, Boolean(body.force))
+              : mergeExternalMetadata(items[idx], meta, Boolean(body.force));
+            // 非 Bangumi 来源也把中文简介过一遍，避免出现纯英文
             if (merged.summary) {
               merged.summary = await ensureChineseSummary(env, merged.summary);
             }
             items[idx] = merged;
             await writeAnimeList(env, user, items);
-            return jsonResponse({ item: merged });
+            return jsonResponse({
+              item: merged,
+              matchedBy: resolved.matchedBy,
+              tried: resolved.tried || [],
+            });
           } catch (err) {
             return jsonResponse({ error: err.message }, 502);
           }
         }
 
-        if (!isEnrich && method === "PATCH") {
+        if (!isAnimeSub && method === "PATCH") {
           const body = await parseJsonBody(request);
           if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
           try {
-            const updated = sanitizeItem(body, items[idx]);
+            const prev = items[idx];
+            const updated = sanitizeItem(body, prev);
             if (body.summary !== undefined && updated.summary) {
               updated.summary = await ensureChineseSummary(env, updated.summary);
             }
             items[idx] = updated;
             await writeAnimeList(env, user, items);
+            // 自动记录观看历程：状态/进度/集数变化时追加 transition 事件
+            if (
+              prev.status !== updated.status ||
+              prev.watched !== updated.watched ||
+              prev.total !== updated.total
+            ) {
+              try {
+                await recordTransitionEvent(env, user.uid, id, updated, prev);
+              } catch {
+                // 历程记录失败不影响主流程
+              }
+            }
             return jsonResponse({ item: updated });
           } catch (err) {
             return jsonResponse({ error: err.message }, 400);
           }
         }
 
-        if (!isEnrich && method === "DELETE") {
+        // 观看历程：读取
+        if (isHistory && method === "GET") {
+          const historyId = rest.slice(0, -"/history".length);
+          const history = await readWatchHistory(env, user.uid, historyId);
+          return jsonResponse({ history });
+        }
+
+        // 观看历程：手动操作（start-rewatch / note / memory / undo）
+        if (isHistory && method === "POST") {
+          const historyId = rest.slice(0, -"/history".length);
+          const body = await parseJsonBody(request);
+          if (!body || !body.action) {
+            return jsonResponse({ error: "缺少操作类型" }, 400);
+          }
+          try {
+            const result = await applyHistoryCommand(env, user.uid, historyId, items[idx], body);
+            return jsonResponse(result);
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 400);
+          }
+        }
+
+        // 待看计划：读取
+        if (isPlan && method === "GET") {
+          const planId = rest.slice(0, -"/plan".length);
+          const plan = await readWatchPlan(env, user.uid, planId);
+          return jsonResponse({ plan: plan || {} });
+        }
+
+        // 待看计划：写入
+        if (isPlan && method === "POST") {
+          const planId = rest.slice(0, -"/plan".length);
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const plan = {
+            priority: sanitizeInt(body.priority, 0, 0, 99) || 0,
+            plannedDate: sanitizeText(body.plannedDate || "", 10),
+            note: sanitizeText(body.note || "", 500),
+          };
+          await writeWatchPlan(env, user.uid, planId, plan);
+          return jsonResponse({ plan });
+        }
+
+        if (!isAnimeSub && method === "DELETE") {
           items.splice(idx, 1);
           await writeAnimeList(env, user, items);
           return jsonResponse({ ok: true });
