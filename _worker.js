@@ -6771,6 +6771,29 @@ function renderHtml(bootstrap = null) {
   <div id="toast" class="toast hidden"></div>
 
   <script>window.__BOOTSTRAP__ = ${bootstrapScript};</script>
+  <script>
+    // 内联错误捕获：即使外部 JS 加载失败也能看到错误
+    window.addEventListener("error", function(e) {
+      var bv = document.getElementById("bootView");
+      if (bv && bv.offsetParent !== null) {
+        bv.innerHTML = '<div style="padding:30px;text-align:center;color:#ef4444;font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;">页面加载出错：\n\n' + (e.message || e.error && e.error.stack || "未知错误") + "\n\n请截图发开发者。";
+      }
+    });
+    window.addEventListener("unhandledrejection", function(e) {
+      var bv = document.getElementById("bootView");
+      if (bv && bv.offsetParent !== null) {
+        bv.innerHTML = '<div style="padding:30px;text-align:center;color:#ef4444;font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;">异步错误：\n\n' + (e.reason && e.reason.stack || String(e.reason)) + "\n\n请截图发开发者。";
+      }
+    });
+    // 超时检测：5 秒后还在加载就报错
+    setTimeout(function() {
+      var bv = document.getElementById("bootView");
+      var av = document.getElementById("appView");
+      if (bv && bv.offsetParent !== null && av && av.classList.contains("hidden")) {
+        bv.innerHTML = '<div style="padding:30px;text-align:center;color:#f59e0b;font-family:monospace;font-size:13px;">JS 文件加载超时（5秒），可能是网络问题。<br>请检查网络后刷新，或试试：<br><br><a href="/?v=' + Date.now() + '" style="color:#3b82f6;">点击这里强制重新加载</a></div>';
+      }
+    }, 5000);
+  </script>
   <script defer src="/assets/app.${ASSET_VER}.js"></script>
 </body>
 </html>`;
