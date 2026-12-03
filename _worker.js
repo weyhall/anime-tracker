@@ -342,12 +342,28 @@ const SEED_BGM_MAP = new Map(SEED_ITEMS.map((x) => [x.id, x.bgmId]));
 
 const encoder = new TextEncoder();
 
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Frame-Options": "DENY",
+};
+
+function fnv1aHex(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...SECURITY_HEADERS,
       ...extraHeaders,
     },
   });
@@ -389,15 +405,24 @@ async function sha256Bytes(text) {
   return new Uint8Array(buf);
 }
 
+let cachedHmacSecret = "";
+let cachedHmacKey = null;
+
 async function deriveHmacKey(secret) {
+  if (cachedHmacKey && cachedHmacSecret === secret) {
+    return cachedHmacKey;
+  }
   const material = await sha256Bytes(`${secret}::anime-tracker-session-salt-v1`);
-  return crypto.subtle.importKey(
+  const key = await crypto.subtle.importKey(
     "raw",
     material,
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"]
   );
+  cachedHmacSecret = secret;
+  cachedHmacKey = key;
+  return key;
 }
 
 async function hashUserPassword(password, saltB64 = null) {
@@ -2044,18 +2069,7 @@ async function buildInitialBootstrap(request, env) {
   };
 }
 
-function renderHtml(bootstrap = null) {
-  const bootstrapScript = bootstrap ? safeJsonForScript(bootstrap) : "null";
-  return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>影视追番看板</title>
-  <link rel="preconnect" href="https://lain.bgm.tv" crossorigin />
-  <link rel="dns-prefetch" href="https://lain.bgm.tv" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%235b6cf9'/%3E%3Cstop offset='100%25' stop-color='%237c5cff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Crect x='6' y='11' width='20' height='14' rx='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Cpolyline points='21 6 16 11 11 6' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-  <style>
+const APP_CSS = `
     :root {
       color-scheme: light;
       --bg: #f6f7fb;
@@ -2140,6 +2154,13 @@ function renderHtml(bootstrap = null) {
     }
 
     * { box-sizing: border-box; }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: none;
+    }
 
     body {
       margin: 0;
@@ -2319,25 +2340,7 @@ function renderHtml(bootstrap = null) {
       margin: 0;
     }
 
-    /* Login screen */
-    .login-wrap {
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-    .login-card {
-      width: 100%;
-      max-width: 400px;
-      background: var(--surface);
-      backdrop-filter: blur(18px);
-      border: 1px solid var(--border);
-      border-radius: 22px;
-      padding: 32px 28px;
-      box-shadow: var(--shadow);
-      text-align: center;
-    }
+    /* Auth badge & shared login form layout */
     .login-badge {
       width: 54px;
       height: 54px;
@@ -2351,8 +2354,6 @@ function renderHtml(bootstrap = null) {
       box-shadow: 0 10px 24px rgba(91, 108, 249, 0.28);
     }
     .login-badge svg.ico { width: 26px; height: 26px; }
-    .login-title { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
-    .login-sub { margin: 0 0 22px; color: var(--muted); font-size: 13.5px; }
     .login-form { display: flex; flex-direction: column; gap: 12px; text-align: left; }
     .pw-field { position: relative; display: flex; align-items: center; }
     .pw-field input { width: 100%; padding-right: 42px; }
@@ -2814,6 +2815,18 @@ function renderHtml(bootstrap = null) {
       gap: 6px;
       align-items: center;
     }
+    .ranking-tools {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ranking-search {
+      width: 215px;
+      padding: 7px 11px;
+      font-size: 13px;
+      backdrop-filter: blur(10px);
+    }
     .ranking-list {
       display: flex;
       flex-direction: column;
@@ -2821,9 +2834,9 @@ function renderHtml(bootstrap = null) {
     }
     .ranking-row {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 14px;
-      padding: 12px 15px;
+      padding: 13px 16px;
       background: var(--surface);
       backdrop-filter: blur(12px);
       border: 1px solid var(--border);
@@ -2839,19 +2852,29 @@ function renderHtml(bootstrap = null) {
     }
     .ranking-row.top-1 {
       border-left: 3.5px solid #f59e0b;
-      background: linear-gradient(135deg, rgba(251, 191, 36, 0.08) 0%, var(--surface) 42%);
+      background: linear-gradient(135deg, rgba(251, 191, 36, 0.11) 0%, var(--surface) 44%);
     }
     .ranking-row.top-2 {
       border-left: 3.5px solid #94a3b8;
-      background: linear-gradient(135deg, rgba(148, 163, 184, 0.08) 0%, var(--surface) 42%);
+      background: linear-gradient(135deg, rgba(148, 163, 184, 0.1) 0%, var(--surface) 44%);
     }
     .ranking-row.top-3 {
       border-left: 3.5px solid #d97706;
-      background: linear-gradient(135deg, rgba(217, 119, 6, 0.07) 0%, var(--surface) 42%);
+      background: linear-gradient(135deg, rgba(217, 119, 6, 0.09) 0%, var(--surface) 44%);
+    }
+    html[data-theme="dark"] .ranking-row.top-1 {
+      background: linear-gradient(135deg, rgba(251, 191, 36, 0.14) 0%, var(--surface) 48%);
+    }
+    html[data-theme="dark"] .ranking-row.top-2 {
+      background: linear-gradient(135deg, rgba(148, 163, 184, 0.13) 0%, var(--surface) 48%);
+    }
+    html[data-theme="dark"] .ranking-row.top-3 {
+      background: linear-gradient(135deg, rgba(217, 119, 6, 0.13) 0%, var(--surface) 48%);
     }
     .rank-medal {
       width: 34px;
       height: 34px;
+      margin-top: 4px;
       border-radius: 11px;
       background: var(--surface-soft);
       border: 1px solid var(--border);
@@ -3308,6 +3331,10 @@ function renderHtml(bootstrap = null) {
       font-weight: 650;
       box-shadow: 0 2px 10px rgba(5, 150, 105, 0.32);
     }
+    .saved-pill.st-在追 { background: rgba(37, 99, 235, 0.92); box-shadow: 0 2px 10px rgba(37, 99, 235, 0.32); }
+    .saved-pill.st-想看 { background: rgba(217, 119, 6, 0.92); box-shadow: 0 2px 10px rgba(217, 119, 6, 0.32); }
+    .saved-pill.st-已看完 { background: rgba(5, 150, 105, 0.92); }
+    .saved-pill.st-搁置 { background: rgba(71, 85, 105, 0.9); box-shadow: 0 2px 10px rgba(71, 85, 105, 0.28); }
     .poster-card-body {
       padding: 12px 13px 13px;
       display: flex;
@@ -3887,11 +3914,41 @@ function renderHtml(bootstrap = null) {
     .empty-state {
       grid-column: 1 / -1;
       text-align: center;
-      padding: 54px 16px;
+      padding: 46px 20px;
       background: var(--surface);
+      backdrop-filter: blur(12px);
       border: 1px dashed var(--border-strong);
       border-radius: var(--radius);
       color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+    .empty-state-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 13px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .empty-state-icon svg.ico { width: 22px; height: 22px; }
+    .empty-state-text {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.6;
+      max-width: 420px;
+    }
+    .empty-state-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      flex-wrap: wrap;
     }
 
     /* Modals */
@@ -4751,7 +4808,35 @@ function renderHtml(bootstrap = null) {
     }
 
     @media (max-width: 760px) {
-      .container { padding: 14px 12px calc(94px + env(safe-area-inset-bottom, 0px)); }
+      .container { padding: 12px 12px calc(94px + env(safe-area-inset-bottom, 0px)); }
+      .topbar {
+        flex-wrap: nowrap;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .brand { min-width: 0; flex: 1; gap: 9px; }
+      .brand-logo { width: 36px; height: 36px; border-radius: 11px; }
+      .brand-logo svg.ico { width: 18px; height: 18px; }
+      .brand-text { min-width: 0; }
+      .brand-text h1 {
+        font-size: 16.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .brand-text span {
+        font-size: 11.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .actions { flex-shrink: 0; flex-wrap: nowrap; gap: 5px; }
+      .actions button { padding: 7px 11px; font-size: 12.5px; }
+      .actions button.icon-btn { width: 35px; height: 35px; }
+      .user-chip { max-width: 94px; padding: 4px 8px 4px 5px; font-size: 12px; }
+      .user-chip .role-badge { display: none; }
+      #addBtnLabel { display: none; }
+      #addBtn { width: 35px; height: 35px; padding: 0; }
       .channel-bar {
         top: 6px;
         padding: 6px;
@@ -4773,15 +4858,20 @@ function renderHtml(bootstrap = null) {
         z-index: 38;
         padding: 6px;
         border-radius: 20px;
-        background: var(--surface-solid);
-        backdrop-filter: blur(18px);
+        background: rgba(255, 255, 255, 0.84);
+        backdrop-filter: blur(22px) saturate(1.4);
+        -webkit-backdrop-filter: blur(22px) saturate(1.4);
         border: 1px solid var(--border);
-        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
         transition: opacity 0.16s ease;
+      }
+      html[data-theme="dark"] .mobile-dock {
+        background: rgba(23, 33, 54, 0.86);
       }
       .mobile-dock.hidden { display: none; }
       body.modal-open .mobile-dock { opacity: 0; pointer-events: none; }
       .dock-btn {
+        position: relative;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -4802,10 +4892,21 @@ function renderHtml(bootstrap = null) {
         color: var(--accent);
         font-weight: 700;
       }
+      .dock-btn.active::before {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 18px;
+        height: 2.5px;
+        border-radius: 999px;
+        background: var(--accent-grad);
+      }
       .dock-btn:hover:not(:disabled) { transform: none; }
       .dock-btn:active:not(:disabled) { transform: scale(0.94); }
 
-      .discover-cats, .tag-filter-bar {
+      .discover-cats, .tag-filter-bar, .ranking-filters {
         flex-wrap: nowrap;
         overflow-x: auto;
         scrollbar-width: none;
@@ -4814,7 +4915,12 @@ function renderHtml(bootstrap = null) {
         width: 100%;
       }
       .discover-cats::-webkit-scrollbar,
-      .tag-filter-bar::-webkit-scrollbar { display: none; }
+      .tag-filter-bar::-webkit-scrollbar,
+      .ranking-filters::-webkit-scrollbar { display: none; }
+      .ranking-toolbar { gap: 8px; }
+      .ranking-pill-group { flex-wrap: nowrap; flex-shrink: 0; }
+      .ranking-tools { width: 100%; flex-wrap: nowrap; }
+      .ranking-search { flex: 1; width: auto; min-width: 0; }
       .discover-tools { width: 100%; margin-left: 0; }
       .discover-search { flex: 1; width: auto; min-width: 120px; }
 
@@ -4942,8 +5048,21 @@ function renderHtml(bootstrap = null) {
         border-top: 1px solid var(--border);
       }
       .rank-counts { justify-content: flex-start; }
-    }
-  </style>
+    }`;
+
+function renderHtml(bootstrap = null) {
+  const bootstrapScript = bootstrap ? safeJsonForScript(bootstrap) : "null";
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>影视追番看板</title>
+  <link rel="preconnect" href="https://lain.bgm.tv" crossorigin />
+  <link rel="dns-prefetch" href="https://lain.bgm.tv" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%235b6cf9'/%3E%3Cstop offset='100%25' stop-color='%237c5cff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Crect x='6' y='11' width='20' height='14' rx='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Cpolyline points='21 6 16 11 11 6' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <script>(function(){try{var s=localStorage.getItem("anime_theme"),d=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:(d?"dark":"light"));}catch(e){}})();</script>
+  <link rel="stylesheet" href="/assets/app.${ASSET_VER}.css" />
 </head>
 <body>
   <div id="bootView" class="boot-wrap">
@@ -5082,6 +5201,7 @@ function renderHtml(bootstrap = null) {
             <button type="button" class="filter-chip active" data-rank-mode="all">热追总榜</button>
             <button type="button" class="filter-chip" data-rank-mode="watching">在追排行</button>
             <button type="button" class="filter-chip" data-rank-mode="want">想看排行</button>
+            <button type="button" class="filter-chip" data-rank-mode="rating">高分排行</button>
           </div>
           <div id="rankTypeTabs" class="ranking-pill-group">
             <button type="button" class="filter-chip active" data-rank-type="all">全部</button>
@@ -5090,10 +5210,13 @@ function renderHtml(bootstrap = null) {
             <button type="button" class="filter-chip" data-rank-type="tv">电视剧</button>
           </div>
         </div>
-        <button type="button" id="rankingRefreshBtn">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/></svg>
-          <span>刷新排行</span>
-        </button>
+        <div class="ranking-tools">
+          <input id="rankingFilterInput" class="ranking-search" type="search" placeholder="筛选片名、用户或短评 (/)" />
+          <button type="button" id="rankingRefreshBtn">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/></svg>
+            <span>刷新排行</span>
+          </button>
+        </div>
       </div>
       <div id="rankingList" class="ranking-list"></div>
     </div>
@@ -5542,8 +5665,13 @@ function renderHtml(bootstrap = null) {
 
   <div id="toast" class="toast hidden"></div>
 
-  <script>
-    window.__BOOTSTRAP__ = ${bootstrapScript};
+  <script>window.__BOOTSTRAP__ = ${bootstrapScript};</script>
+  <script defer src="/assets/app.${ASSET_VER}.js"></script>
+</body>
+</html>`;
+}
+
+const APP_JS = `
     const STATUS_ORDER = ["全部", "在追", "想看", "已看完", "搁置"];
     const VALID_VIEW_MODES = ["grid", "poster", "compact"];
     const CARD_PALETTES = [
@@ -5587,14 +5715,15 @@ function renderHtml(bootstrap = null) {
     let activeSubView = "discover";
     let activeDiscoverCol = { anime: "anime_season", movie: "movie_latest", tv: "tv_hot" };
     let discoverState = {
-      anime: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "" },
-      movie: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "" },
-      tv: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "" }
+      anime: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
+      movie: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
+      tv: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "", reqSeq: 0, abortCtrl: null }
     };
     let rankingState = { items: [], activeUserCount: 0, totalTitles: 0, loading: false, loaded: false, error: "" };
     const discoverCache = new Map();
     const detailCache = new Map();
     let rankingDirtyBypass = false;
+    let detailReqSeq = 0;
     let activeRankMode = "all";
     let activeRankType = "all";
     let activeStatus = "全部";
@@ -5639,6 +5768,7 @@ function renderHtml(bootstrap = null) {
     const mineSubTabLabel = document.getElementById("mineSubTabLabel");
     const discoverView = document.getElementById("discoverView");
     const rankingView = document.getElementById("rankingView");
+    const rankingFilterInput = document.getElementById("rankingFilterInput");
     const rankingList = document.getElementById("rankingList");
     const rankingRefreshBtn = document.getElementById("rankingRefreshBtn");
     const libraryView = document.getElementById("libraryView");
@@ -5669,6 +5799,40 @@ function renderHtml(bootstrap = null) {
         hash = (hash * 31 + title.charCodeAt(i)) >>> 0;
       }
       return CARD_PALETTES[hash % CARD_PALETTES.length];
+    }
+
+    function debounce(fn, wait = 120) {
+      let timer = null;
+      return function (...args) {
+        clearTimeout(timer);
+        timer = setTimeout(() => fn.apply(this, args), wait);
+      };
+    }
+
+    function buildEmptyState(iconPaths, text, actions = []) {
+      const box = document.createElement("div");
+      box.className = "empty-state";
+      const icWrap = document.createElement("div");
+      icWrap.className = "empty-state-icon";
+      icWrap.appendChild(createSvgIcon(iconPaths));
+      const p = document.createElement("p");
+      p.className = "empty-state-text";
+      p.textContent = text;
+      box.append(icWrap, p);
+      if (actions.length > 0) {
+        const actRow = document.createElement("div");
+        actRow.className = "empty-state-actions";
+        for (const a of actions) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          if (a.primary) btn.className = "primary";
+          btn.textContent = a.label;
+          btn.addEventListener("click", a.onClick);
+          actRow.appendChild(btn);
+        }
+        box.appendChild(actRow);
+      }
+      return box;
     }
 
     function createSvgIcon(paths) {
@@ -5981,11 +6145,28 @@ function renderHtml(bootstrap = null) {
     }
 
     function getFilteredRankedItems() {
+      const q = rankingFilterInput ? rankingFilterInput.value.trim().toLowerCase() : "";
       const list = (rankingState.items || []).filter((item) => {
         if (activeRankType !== "all" && item.mediaType !== activeRankType) return false;
         if (activeRankMode === "watching" && Number(item.watchingCount || 0) <= 0) return false;
         if (activeRankMode === "want" && Number(item.wantCount || 0) <= 0) return false;
-        return Number(item.totalCount || 0) > 0;
+        if (activeRankMode === "rating" && !(Number(item.avgUserRating || 0) > 0)) return false;
+        if (Number(item.totalCount || 0) <= 0) return false;
+        if (!q) return true;
+        const userText = (item.entries || [])
+          .map((u) => (u.username || "") + " " + (u.note || ""))
+          .join(" ");
+        const hay = [
+          item.title,
+          item.originalTitle || "",
+          item.studio || "",
+          item.directors || "",
+          ...(item.tags || []),
+          userText,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(q);
       });
       list.sort((a, b) => {
         if (activeRankMode === "watching") {
@@ -5994,6 +6175,13 @@ function renderHtml(bootstrap = null) {
         } else if (activeRankMode === "want") {
           const d = Number(b.wantCount || 0) - Number(a.wantCount || 0);
           if (d !== 0) return d;
+        } else if (activeRankMode === "rating") {
+          const rd = Number(b.avgUserRating || 0) - Number(a.avgUserRating || 0);
+          if (rd !== 0) return rd;
+          const rc = Number(b.ratingCount || 0) - Number(a.ratingCount || 0);
+          if (rc !== 0) return rc;
+          const td = Number(b.totalCount || 0) - Number(a.totalCount || 0);
+          if (td !== 0) return td;
         } else {
           const td = Number(b.totalCount || 0) - Number(a.totalCount || 0);
           if (td !== 0) return td;
@@ -6013,12 +6201,12 @@ function renderHtml(bootstrap = null) {
       }
     }
 
-    async function loadRankings(refresh = false) {
+    async function loadRankings(refresh = false, silent = false) {
       if (!currentUser) {
         // 游客不请求排行接口，直接渲染登录引导
         rankingState.loaded = false;
         rankingState.items = [];
-        if (activeChannel === "ranking") {
+        if (!silent && activeChannel === "ranking") {
           renderSummary();
           renderRankingPanel();
         }
@@ -6026,8 +6214,12 @@ function renderHtml(bootstrap = null) {
       }
       if (rankingState.loading) return;
       rankingState.loading = true;
-      rankingState.error = "";
-      renderRankingPanel();
+      if (!silent) {
+        rankingState.error = "";
+        if (activeChannel === "ranking") {
+          renderRankingPanel();
+        }
+      }
       const bypass = Boolean(refresh || rankingDirtyBypass);
       rankingDirtyBypass = false;
       try {
@@ -6040,7 +6232,9 @@ function renderHtml(bootstrap = null) {
         rankingState.totalTitles = Number(data.totalTitles || rankingState.items.length);
         rankingState.loaded = true;
       } catch (err) {
-        rankingState.error = err.message || "加载排行失败";
+        if (!silent) {
+          rankingState.error = err.message || "加载排行失败";
+        }
       } finally {
         rankingState.loading = false;
         if (activeChannel === "ranking") {
@@ -6124,10 +6318,33 @@ function renderHtml(bootstrap = null) {
 
       const list = getFilteredRankedItems();
       if (list.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "empty-state";
-        empty.textContent = "暂无符合条件的排行作品，快去添加「在追」或「想看」吧。";
-        rankingList.appendChild(empty);
+        const hasFilter = Boolean(
+          (rankingFilterInput && rankingFilterInput.value.trim()) ||
+          activeRankMode !== "all" ||
+          activeRankType !== "all"
+        );
+        const actions = hasFilter
+          ? [
+              {
+                label: "重置筛选条件",
+                primary: true,
+                onClick: () => {
+                  activeRankMode = "all";
+                  activeRankType = "all";
+                  if (rankingFilterInput) rankingFilterInput.value = "";
+                  renderSummary();
+                  renderRankingPanel();
+                },
+              },
+            ]
+          : [];
+        rankingList.appendChild(
+          buildEmptyState(
+            '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2z"/>',
+            hasFilter ? "当前筛选条件下暂无上榜作品，换个关键词或维度试试。" : "暂无排行作品，快去添加「在追」或「想看」吧。",
+            actions
+          )
+        );
         return;
       }
 
@@ -6215,6 +6432,7 @@ function renderHtml(bootstrap = null) {
 
             const av = document.createElement("span");
             av.className = "rank-user-avatar";
+            av.style.background = pickGradient(u.username || "");
             av.textContent = (u.username || "?").slice(0, 1).toUpperCase();
 
             const uname = document.createElement("span");
@@ -6366,10 +6584,11 @@ function renderHtml(bootstrap = null) {
       summaryLine.textContent = "共 " + list.length + " " + unitLabel + " · 累计已看 " + totalWatched + " 集 · 云端实时保存";
     }
 
-    async function loadDiscover(channel, append = false, refresh = false) {
+    async function loadDiscover(channel, append = false, refresh = false, silent = false) {
       const col = activeDiscoverCol[channel];
       const st = discoverState[channel];
-      if (st.loading) return;
+      if (!st || !col) return;
+      if (append && st.loading) return;
       if (!append && !refresh) {
         const cached = discoverCache.get(col);
         if (cached && Date.now() - cached.fetchedAt < 300000 && cached.items.length > 0) {
@@ -6378,23 +6597,34 @@ function renderHtml(bootstrap = null) {
           st.total = cached.total;
           st.sourceNote = cached.sourceNote || "";
           st.error = "";
-          if (activeChannel === channel && activeSubView === "discover") {
+          if (!silent && activeChannel === channel && activeSubView === "discover") {
             renderSummary();
             renderDiscoverPanel();
           }
           return;
         }
       }
+      if (!append && st.abortCtrl) {
+        st.abortCtrl.abort();
+        st.abortCtrl = null;
+      }
+      const ctrl = new AbortController();
+      st.abortCtrl = ctrl;
+      const mySeq = ++st.reqSeq;
       const nextStart = append ? st.items.length : 0;
       st.loading = true;
-      st.error = "";
-      if (!append && st.col !== col) {
-        st.items = [];
-        st.total = 0;
-        st.sourceNote = "";
+      if (!silent) {
+        st.error = "";
+        if (!append && st.col !== col) {
+          st.items = [];
+          st.total = 0;
+          st.sourceNote = "";
+        }
+        st.col = col;
+        if (activeChannel === channel && activeSubView === "discover") {
+          renderDiscoverPanel();
+        }
       }
-      st.col = col;
-      renderDiscoverPanel();
 
       try {
         const data = await api(
@@ -6403,8 +6633,10 @@ function renderHtml(bootstrap = null) {
             "&start=" +
             nextStart +
             "&count=18&refresh=" +
-            (refresh ? "1" : "0")
+            (refresh ? "1" : "0"),
+          { signal: ctrl.signal }
         );
+        if (mySeq !== st.reqSeq) return;
         const incoming = Array.isArray(data.items) ? data.items : [];
         if (append) {
           const seen = new Set(st.items.map((x) => getDiscoverKey(x)));
@@ -6415,8 +6647,10 @@ function renderHtml(bootstrap = null) {
         } else {
           st.items = incoming;
         }
+        st.col = col;
         st.total = Number(data.total || st.items.length);
         st.sourceNote = data.sourceNote || "";
+        st.error = "";
         if (st.items.length > 0) {
           discoverCache.set(col, {
             items: st.items.slice(),
@@ -6426,12 +6660,18 @@ function renderHtml(bootstrap = null) {
           });
         }
       } catch (err) {
-        st.error = err.message || "加载榜单失败";
+        if (err && err.name === "AbortError") return;
+        if (mySeq === st.reqSeq && !silent) {
+          st.error = err.message || "加载榜单失败";
+        }
       } finally {
-        st.loading = false;
-        if (activeChannel === channel && activeSubView === "discover") {
-          renderSummary();
-          renderDiscoverPanel();
+        if (mySeq === st.reqSeq) {
+          st.abortCtrl = null;
+          st.loading = false;
+          if (activeChannel === channel && activeSubView === "discover") {
+            renderSummary();
+            renderDiscoverPanel();
+          }
         }
       }
     }
@@ -6586,7 +6826,7 @@ function renderHtml(bootstrap = null) {
 
         if (saved) {
           const sv = document.createElement("span");
-          sv.className = "saved-pill";
+          sv.className = "saved-pill st-" + saved.status;
           sv.textContent = saved.status;
           coverBox.appendChild(sv);
         }
@@ -6610,7 +6850,7 @@ function renderHtml(bootstrap = null) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "poster-card-btn" + (saved ? " saved" : "");
-        btn.textContent = saved ? "✓ 已在清单" : "+ 加入想看";
+        btn.textContent = saved ? "✓ 已在清单 · 查看" : "+ 加入想看";
         btn.addEventListener("click", async (e) => {
           e.stopPropagation();
           if (!currentUser) {
@@ -7174,13 +7414,48 @@ function renderHtml(bootstrap = null) {
       updateViewButtons();
       cardsGrid.innerHTML = "";
       if (items.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "empty-state";
-        empty.textContent =
-          activeChannel === "anime"
-            ? "当前筛选条件下没有番剧，换个标签试试或点击右上角「新增番剧」。"
+        const hasChannelItems = getChannelItems().length > 0;
+        const hasFilter = hasChannelItems && (activeStatus !== "全部" || activeTag || searchInput.value.trim());
+        const msg = hasFilter
+          ? "当前筛选条件下没有匹配的作品，试试清空筛选条件。"
+          : activeChannel === "anime"
+            ? "你的追番清单还是空的，去「最新动漫」挑几部或点右上角新增吧。"
             : "当前清单还没有收藏，可以切到「最新热门」一键加入或点右上角新增。";
-        cardsGrid.appendChild(empty);
+        const acts = hasFilter
+          ? [
+              {
+                label: "清空筛选条件",
+                primary: true,
+                onClick: () => {
+                  activeStatus = "全部";
+                  activeTag = "";
+                  searchInput.value = "";
+                  renderLibrary();
+                },
+              },
+            ]
+          : [
+              {
+                label: activeChannel === "anime" ? "逛逛最新动漫" : "去最新热门发现",
+                primary: true,
+                onClick: () => {
+                  activeSubView = "discover";
+                  syncUrlHash();
+                  render();
+                  const st = discoverState[activeChannel];
+                  if (st && st.items.length === 0 && !st.loading) {
+                    loadDiscover(activeChannel, false, false);
+                  }
+                },
+              },
+            ];
+        cardsGrid.appendChild(
+          buildEmptyState(
+            '<rect x="2" y="7" width="20" height="15" rx="3"/><polyline points="17 2 12 7 7 2"/>',
+            msg,
+            acts
+          )
+        );
         return;
       }
 
@@ -8558,6 +8833,7 @@ function renderHtml(bootstrap = null) {
 
     async function openDiscoverDetail(item) {
       const key = getDiscoverKey(item);
+      const mySeq = ++detailReqSeq;
       activeDetailMode = "discover";
       activeDetailId = null;
       activeDiscoverDetail = { base: item, detail: null };
@@ -8566,7 +8842,7 @@ function renderHtml(bootstrap = null) {
 
       // 发现详情同样要显示续播状态：远程记录回来后刷新按钮文案
       const syncBtn = () => {
-        if (activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
+        if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           refreshDetailPlayBtn(key || item.title, item.title);
         }
       };
@@ -8603,12 +8879,12 @@ function renderHtml(bootstrap = null) {
         if (detail && detail.title) {
           detailCache.set(cacheId, detail);
         }
-        if (activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
+        if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           activeDiscoverDetail.detail = detail;
           renderDiscoverDetail(item, detail, false);
         }
       } catch {
-        if (activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
+        if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           renderDiscoverDetail(item, null, false);
         }
       }
@@ -8711,9 +8987,10 @@ function renderHtml(bootstrap = null) {
       const u = new URL(window.location.href);
       if (u.searchParams.has("invite")) {
         u.searchParams.delete("invite");
-        window.history.replaceState({}, "", u.pathname + (u.search || ""));
+        window.history.replaceState({}, "", u.pathname + (u.search || "") + (u.hash || ""));
       }
       await loadList();
+      syncUrlHash();
       if (activeDetailMode === "discover" && activeDiscoverDetail?.base) {
         renderDiscoverDetail(activeDiscoverDetail.base, activeDiscoverDetail.detail, false);
       }
@@ -8801,13 +9078,42 @@ function renderHtml(bootstrap = null) {
       }
     });
 
-    function switchChannel(next) {
+    function parseHashRoute() {
+      const raw = String(window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
+      if (!raw) return null;
+      if (raw === "ranking") return { channel: "ranking", subView: "discover" };
+      const [ch, sv] = raw.split("/");
+      if (ch === "anime" || ch === "movie" || ch === "tv") {
+        const subView = sv === "mine" ? "mine" : sv === "discover" ? "discover" : null;
+        return { channel: ch, subView };
+      }
+      return null;
+    }
+
+    function syncUrlHash() {
+      const nextHash =
+        activeChannel === "ranking"
+          ? "#ranking"
+          : "#" + activeChannel + (activeSubView === "mine" && currentUser ? "/mine" : "");
+      if (window.location.hash !== nextHash) {
+        try {
+          window.history.replaceState(
+            null,
+            "",
+            window.location.pathname + window.location.search + nextHash
+          );
+        } catch {}
+      }
+    }
+
+    function switchChannel(next, skipHashSync = false) {
       if (!next || next === activeChannel) return;
       // 站内排行：游客也可进入，但只看到登录引导页（数据由服务端拦截，不会下发）
       activeChannel = next;
       activeStatus = "全部";
       activeTag = "";
       if (next === "ranking") {
+        if (!skipHashSync) syncUrlHash();
         render();
         if (!rankingState.loaded && !rankingState.loading) {
           loadRankings(false);
@@ -8815,6 +9121,7 @@ function renderHtml(bootstrap = null) {
         return;
       }
       activeSubView = !currentUser ? "discover" : (next === "anime" ? "mine" : "discover");
+      if (!skipHashSync) syncUrlHash();
       render();
       if (activeSubView === "discover") {
         const st = discoverState[next];
@@ -8826,6 +9133,26 @@ function renderHtml(bootstrap = null) {
 
     document.querySelectorAll("#channelTabs .channel-tab, #mobileDock .dock-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchChannel(btn.dataset.channel));
+    });
+    document.querySelectorAll("#channelTabs .channel-tab").forEach((btn) => {
+      btn.addEventListener("mouseenter", () => {
+        const ch = btn.dataset.channel;
+        if (!ch || ch === activeChannel) return;
+        if (ch === "ranking") {
+          if (currentUser && !rankingState.loaded && !rankingState.loading) {
+            loadRankings(false, true);
+          }
+          return;
+        }
+        if (CHANNEL_CATS[ch]) {
+          const st = discoverState[ch];
+          const col = activeDiscoverCol[ch];
+          const cached = discoverCache.get(col);
+          if ((!cached || Date.now() - cached.fetchedAt >= 300000) && st && st.items.length === 0 && !st.loading) {
+            loadDiscover(ch, false, false, true);
+          }
+        }
+      });
     });
 
     document.querySelectorAll("#rankStatusTabs .filter-chip").forEach((btn) => {
@@ -8846,6 +9173,12 @@ function renderHtml(bootstrap = null) {
         renderRankingPanel();
       });
     });
+    if (rankingFilterInput) {
+      rankingFilterInput.addEventListener("input", debounce(() => {
+        renderSummary();
+        renderRankingPanel();
+      }, 120));
+    }
     rankingRefreshBtn.addEventListener("click", () => loadRankings(true));
 
     document.querySelectorAll("#subViewTabs .subview-tab").forEach((btn) => {
@@ -8856,6 +9189,7 @@ function renderHtml(bootstrap = null) {
         activeSubView = next;
         activeStatus = "全部";
         activeTag = "";
+        syncUrlHash();
         render();
         if (next === "discover" && CHANNEL_CATS[activeChannel]) {
           const st = discoverState[activeChannel];
@@ -8866,7 +9200,7 @@ function renderHtml(bootstrap = null) {
       });
     });
 
-    discoverFilterInput.addEventListener("input", renderDiscoverPanel);
+    discoverFilterInput.addEventListener("input", debounce(renderDiscoverPanel, 120));
     hideSavedBtn.addEventListener("click", () => {
       hideSavedInDiscover = !hideSavedInDiscover;
       renderDiscoverPanel();
@@ -9214,7 +9548,8 @@ function renderHtml(bootstrap = null) {
           !changePwBackdrop.classList.contains("hidden");
         if (!inField && !modalOpen && !appView.classList.contains("hidden")) {
           e.preventDefault();
-          if (activeSubView === "discover") discoverFilterInput.focus();
+          if (activeChannel === "ranking" && currentUser && rankingFilterInput) rankingFilterInput.focus();
+          else if (activeSubView === "discover") discoverFilterInput.focus();
           else searchInput.focus();
         }
       }
@@ -9616,6 +9951,7 @@ function renderHtml(bootstrap = null) {
       rankingState.loaded = false;
       if (activeChannel === "ranking") activeChannel = "anime";
       activeSubView = "discover";
+      syncUrlHash();
       render();
       const st = discoverState[activeChannel];
       if (st && st.items.length === 0 && !st.loading) {
@@ -9623,7 +9959,7 @@ function renderHtml(bootstrap = null) {
       }
       showToast("已退出登录，当前为访客浏览模式");
     });
-    searchInput.addEventListener("input", renderLibrary);
+    searchInput.addEventListener("input", debounce(renderLibrary, 120));
     sortSelect.addEventListener("change", renderLibrary);
 
     window.addEventListener("scroll", () => {
@@ -9633,9 +9969,27 @@ function renderHtml(bootstrap = null) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
 
+    window.addEventListener("hashchange", () => {
+      const route = parseHashRoute();
+      if (!route) return;
+      if (route.channel === "ranking") {
+        switchChannel("ranking", true);
+        return;
+      }
+      activeChannel = route.channel;
+      activeStatus = "全部";
+      activeTag = "";
+      activeSubView = route.subView === "mine" && currentUser ? "mine" : (route.subView === "discover" ? "discover" : (!currentUser ? "discover" : (route.channel === "anime" ? "mine" : "discover")));
+      render();
+      if (activeSubView === "discover" && discoverState[activeChannel] && discoverState[activeChannel].items.length === 0 && !discoverState[activeChannel].loading) {
+        loadDiscover(activeChannel, false, false);
+      }
+    });
+
     async function initApp() {
       initTheme();
       const inviteParam = new URLSearchParams(window.location.search).get("invite") || "";
+      const hashRoute = parseHashRoute();
       const boot = window.__BOOTSTRAP__ || null;
       if (boot) {
         window.__BOOTSTRAP__ = null;
@@ -9648,46 +10002,68 @@ function renderHtml(bootstrap = null) {
           rankingState.loaded = true;
         }
         syncAuthUI();
+
         if (currentUser) {
           allItems = Array.isArray(boot.items) ? boot.items : [];
-          activeChannel = "anime";
-          activeSubView = "mine";
-          showApp();
-          render();
-          if (allItems.some((x) => getItemMediaType(x) === "anime" && (!x.cover || !x.summary))) {
-            enrichMissingInBackground();
-          }
         } else {
           allItems = [];
-          activeChannel = "anime";
-          activeSubView = "discover";
-          const initAnime = boot.initialDiscover && boot.initialDiscover.anime_season;
-          if (initAnime && Array.isArray(initAnime.items) && initAnime.items.length > 0) {
-            const st = discoverState.anime;
-            st.col = "anime_season";
-            st.items = initAnime.items;
-            st.total = Number(initAnime.total || initAnime.items.length);
-            st.sourceNote = initAnime.sourceNote || "";
-            discoverCache.set("anime_season", {
-              items: st.items.slice(),
-              total: st.total,
-              sourceNote: st.sourceNote,
-              fetchedAt: Date.now(),
-            });
-            showApp();
-            render();
+        }
+
+        if (hashRoute) {
+          activeChannel = hashRoute.channel;
+          if (hashRoute.channel === "ranking") {
+            activeSubView = "discover";
+          } else if (hashRoute.subView === "mine" && currentUser) {
+            activeSubView = "mine";
+          } else if (hashRoute.subView === "discover") {
+            activeSubView = "discover";
           } else {
-            showApp();
-            render();
-            loadDiscover("anime", false, false);
+            activeSubView = !currentUser ? "discover" : (hashRoute.channel === "anime" ? "mine" : "discover");
           }
-          if (inviteParam) {
-            openAuthModal("register", inviteParam);
+        } else {
+          activeChannel = "anime";
+          activeSubView = currentUser ? "mine" : "discover";
+        }
+
+        const initAnime = boot.initialDiscover && boot.initialDiscover.anime_season;
+        if (initAnime && Array.isArray(initAnime.items) && initAnime.items.length > 0) {
+          const st = discoverState.anime;
+          st.col = "anime_season";
+          st.items = initAnime.items;
+          st.total = Number(initAnime.total || initAnime.items.length);
+          st.sourceNote = initAnime.sourceNote || "";
+          discoverCache.set("anime_season", {
+            items: st.items.slice(),
+            total: st.total,
+            sourceNote: st.sourceNote,
+            fetchedAt: Date.now(),
+          });
+        }
+
+        showApp();
+        render();
+        syncUrlHash();
+
+        if (activeChannel === "ranking") {
+          if (currentUser && !rankingState.loaded && !rankingState.loading) {
+            loadRankings(false);
+          }
+        } else if (activeSubView === "discover") {
+          const st = discoverState[activeChannel];
+          if (st && st.items.length === 0 && !st.loading) {
+            loadDiscover(activeChannel, false, false);
           }
         }
+
+        if (currentUser && allItems.some((x) => getItemMediaType(x) === "anime" && (!x.cover || !x.summary))) {
+          enrichMissingInBackground();
+        }
+        if (!currentUser && inviteParam) {
+          openAuthModal("register", inviteParam);
+        }
         setTimeout(() => {
-          if (!rankingState.loaded && !rankingState.loading) {
-            loadRankings(false);
+          if (currentUser && !rankingState.loaded && !rankingState.loading) {
+            loadRankings(false, true);
           }
         }, 900);
         return;
@@ -9703,33 +10079,57 @@ function renderHtml(bootstrap = null) {
       }
       syncAuthUI();
       if (currentUser) {
-        activeChannel = "anime";
-        activeSubView = "mine";
+        activeChannel = hashRoute ? hashRoute.channel : "anime";
+        activeSubView = hashRoute && hashRoute.subView === "discover" ? "discover" : (activeChannel === "anime" ? "mine" : "discover");
         await loadList();
+        syncUrlHash();
       } else {
         allItems = [];
-        activeChannel = "anime";
+        activeChannel = hashRoute ? hashRoute.channel : "anime";
         activeSubView = "discover";
         showApp();
         render();
-        loadDiscover("anime", false, false);
+        syncUrlHash();
+        if (activeChannel !== "ranking") {
+          loadDiscover(activeChannel, false, false);
+        }
         if (inviteParam) {
           openAuthModal("register", inviteParam);
         }
       }
     }
 
-    initApp();
-  </script>
-</body>
-</html>`;
-}
+    initApp();`;
+
+const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS);
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname } = url;
     const method = request.method.toUpperCase();
+
+    if (method === "GET" && (pathname === `/assets/app.${ASSET_VER}.css` || pathname === "/assets/app.css")) {
+      return new Response(APP_CSS, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": pathname === `/assets/app.${ASSET_VER}.css` ? "public, max-age=31536000, immutable" : "public, max-age=300",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if (method === "GET" && (pathname === `/assets/app.${ASSET_VER}.js` || pathname === "/assets/app.js")) {
+      return new Response(APP_JS, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": pathname === `/assets/app.${ASSET_VER}.js` ? "public, max-age=31536000, immutable" : "public, max-age=300",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
 
     if (pathname === "/" && method === "GET") {
       const bootstrap = await buildInitialBootstrap(request, env).catch(() => null);
@@ -9738,6 +10138,7 @@ export default {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
         },
       });
     }
@@ -9979,7 +10380,7 @@ export default {
           `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}`
         );
         if (!refresh && edgeCache) {
-          const edgeHit = await edgeCache.match(edgeKey);
+          const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
           if (edgeHit) return edgeHit;
         }
         try {
@@ -10028,7 +10429,7 @@ export default {
           `${url.origin}/__edge_cache__/discover/detail?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`
         );
         if (edgeCache) {
-          const edgeHit = await edgeCache.match(edgeKey);
+          const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
           if (edgeHit) return edgeHit;
         }
         try {
