@@ -12719,10 +12719,7 @@ const APP_JS = `
       sel.innerHTML = html;
     })();
 
-    initApp();
-  </script>
-</body>
-</html>`;
+    initApp();`;
 
 const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS);
 
