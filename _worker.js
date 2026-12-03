@@ -5933,6 +5933,19 @@ const APP_CSS = `
         aspect-ratio: 2 / 3;
         align-self: stretch;
       }
+      /* 移动端性能优化：禁用 backdrop-filter 和入场动画，加 contain 限制绘制范围 */
+      .discover-grid .poster-card,
+      .cards-grid.poster-wall .poster-wall-card {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        contain: layout paint;
+        animation: none;
+        touch-action: manipulation;
+      }
+      .discover-grid .poster-card:hover,
+      .cards-grid.poster-wall .poster-wall-card:hover {
+        transform: none;
+      }
       .cards-grid.poster-wall .poster-wall-info {
         min-width: 0;
         padding: 8px 9px;
