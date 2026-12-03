@@ -5877,75 +5877,68 @@ const APP_CSS = `
       .stats-grid .stat-card:first-child { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
       .form-grid { grid-template-columns: 1fr; }
       .cards-grid { grid-template-columns: 1fr; }
-      /* 移动端单列大卡：2:3 海报若竖排会占掉大半屏，改用「左海报 + 右信息」横向布局 */
+      /* 移动端两列竖排海报卡 */
       .cards-grid.poster-wall,
       .discover-grid {
-        grid-template-columns: 1fr;
-        gap: 12px;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
       }
       .discover-grid .poster-card {
-        flex-direction: row;
-        align-items: stretch;
+        flex-direction: column;
         border-radius: 14px;
-        min-height: 180px;
+        min-height: 0;
       }
-      /* 120 宽配 2:3 → 180 高，与 min-height 匹配，海报不裁切也不拉伸 */
       .discover-grid .poster-card-cover {
-        width: 120px;
-        flex: 0 0 120px;
+        width: 100%;
+        flex: none;
         aspect-ratio: 2 / 3;
-        align-self: center;
+        align-self: stretch;
       }
       .discover-grid .poster-card-body {
-        padding: 11px 13px;
-        gap: 5px;
+        padding: 8px 9px;
+        gap: 3px;
         min-width: 0;
-        justify-content: center;
       }
       .discover-grid .poster-card-title {
-        font-size: 15.5px;
+        font-size: 13px;
         -webkit-line-clamp: 2;
         display: -webkit-box;
       }
       .discover-grid .poster-card-sub {
-        -webkit-line-clamp: 2;
+        -webkit-line-clamp: 1;
         min-height: 0;
-        font-size: 12px;
+        font-size: 10.5px;
       }
-      /* 横向布局下按钮不再占满整行，靠右贴合信息区 */
       .discover-grid .poster-card-btn {
-        margin-top: 6px;
-        width: auto;
-        align-self: flex-start;
-        padding: 6px 14px;
+        margin-top: 4px;
+        width: 100%;
+        align-self: stretch;
+        padding: 5px 8px;
       }
-      /* 封面变小后徽章要同步收窄，避免盖住画面 */
       .discover-grid .score-pill,
       .discover-grid .saved-pill {
-        font-size: 10.5px;
-        padding: 2px 6px;
-        top: 6px;
+        font-size: 10px;
+        padding: 1px 5px;
+        top: 4px;
       }
-      .discover-grid .score-pill { left: 6px; }
-      .discover-grid .saved-pill { right: 6px; }
-      /* 个人片单海报墙同样单列横向 */
+      .discover-grid .score-pill { left: 4px; }
+      .discover-grid .saved-pill { right: 4px; }
+      /* 个人片单海报墙同样两列竖排 */
       .cards-grid.poster-wall .poster-wall-card {
-        flex-direction: row;
-        align-items: stretch;
+        flex-direction: column;
       }
       .cards-grid.poster-wall .poster-wall-cover {
-        width: 120px;
-        flex: 0 0 120px;
+        width: 100%;
+        flex: none;
         aspect-ratio: 2 / 3;
-        align-self: center;
+        align-self: stretch;
       }
       .cards-grid.poster-wall .poster-wall-info {
-        justify-content: center;
         min-width: 0;
-        flex: 1;
-        padding: 10px 13px;
+        padding: 8px 9px;
+        gap: 3px;
       }
-      .cards-grid.poster-wall .poster-wall-title { font-size: 15px; }
+      .cards-grid.poster-wall .poster-wall-title { font-size: 13px; }
 
       /* Bottom-sheet modal presentation */
       .modal-backdrop { align-items: flex-end; padding: 0; }
