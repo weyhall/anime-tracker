@@ -4759,7 +4759,6 @@ const APP_CSS = `
       width: calc(100% + 40px);
       height: calc(100% + 40px);
       object-fit: cover;
-      filter: blur(22px) saturate(1.2);
       opacity: 0.55;
       transform: scale(1.08);
     }
@@ -5757,6 +5756,8 @@ const APP_CSS = `
     }
 
     @media (max-width: 760px) {
+      /* 移动端全局禁用 backdrop-filter，避免 GPU 卡顿 */
+      * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
       .container { padding: 12px 12px calc(94px + env(safe-area-inset-bottom, 0px)); }
       .topbar {
         flex-wrap: nowrap;
@@ -7921,7 +7922,14 @@ const APP_JS = `
         const saved = findSavedMatch(item.bgmId, item.title, item.mediaType);
         const card = document.createElement("article");
         card.className = "poster-card";
-        card.addEventListener("click", () => openDiscoverDetail(item));
+        card.addEventListener("click", () => {
+          try {
+            openDiscoverDetail(item);
+          } catch (err) {
+            console.error("openDiscoverDetail error:", err);
+            showToast("打开详情失败：" + (err.message || err));
+          }
+        });
 
         const coverBox = document.createElement("div");
         coverBox.className = "poster-card-cover";
