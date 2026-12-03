@@ -12719,6 +12719,19 @@ const APP_JS = `
       sel.innerHTML = html;
     })();
 
+    window.addEventListener("error", (e) => {
+      const bv = document.getElementById("bootView");
+      if (bv && bv.offsetParent !== null) {
+        bv.innerHTML = '<div style="padding:40px;text-align:center;color:#ef4444;font-family:monospace;font-size:13px;white-space:pre-wrap;">JS 错误：\\n\\n' + (e.error && e.error.stack ? e.error.stack : e.message) + "</div>";
+      }
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      const bv = document.getElementById("bootView");
+      if (bv && bv.offsetParent !== null) {
+        bv.innerHTML = '<div style="padding:40px;text-align:center;color:#ef4444;font-family:monospace;font-size:13px;white-space:pre-wrap;">异步错误：\\n\\n' + (e.reason && e.reason.stack ? e.reason.stack : String(e.reason)) + "</div>";
+      }
+    });
+
     initApp();`;
 
 const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS);
