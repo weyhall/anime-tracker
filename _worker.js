@@ -9470,7 +9470,7 @@ const APP_JS = `
         html += '<div style="font-size:13px;font-weight:650;color:var(--text);margin-bottom:8px;">导演 / 监督</div>';
         for (const [name, items] of dirEntries.slice(0, 20)) {
           html +=
-            '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer;" onclick="filterByStaff(\'' + name.replace(/'/g, "\\'") + '\')">';
+            '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer;" onclick="filterByStaff(\\'' + name.replace(/'/g, "\\\\'") + '\\')">';
           html += '<span style="font-size:12.5px;color:var(--text);flex:1;">' + name + "</span>";
           html += '<span style="font-size:11px;color:var(--muted);">' + items.length + " 部</span>";
           html += "</div>";
@@ -9480,7 +9480,7 @@ const APP_JS = `
         html += '<div style="font-size:13px;font-weight:650;color:var(--text);margin:16px 0 8px;">制作公司</div>';
         for (const [name, items] of studioEntries.slice(0, 20)) {
           html +=
-            '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer;" onclick="filterByStudio(\'' + name.replace(/'/g, "\\'") + '\')">';
+            '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);cursor:pointer;" onclick="filterByStudio(\\'' + name.replace(/'/g, "\\\\'") + '\\')">';
           html += '<span style="font-size:12.5px;color:var(--text);flex:1;">' + name + "</span>";
           html += '<span style="font-size:11px;color:var(--muted);">' + items.length + " 部</span>";
           html += "</div>";
@@ -9549,7 +9549,7 @@ const APP_JS = `
       ];
       let html = '<div class="review-summary-grid">';
       for (const c of cards) {
-        html += '<div class="review-stat-card"><div class="review-stat-val">' + c.val + "</div><div class=\"review-stat-label\">" + c.label + "</div></div>";
+        html += '<div class="review-stat-card"><div class="review-stat-val">' + c.val + '</div><div class="review-stat-label">' + c.label + '</div></div>';
       }
       html += "</div>";
 
@@ -10267,13 +10267,13 @@ const APP_JS = `
           if (m.url) lines.push("- 链接：" + m.url);
           if (m.summary) {
             lines.push("");
-            lines.push("> " + m.summary.replace(/\n+/g, " ").slice(0, 300));
+            lines.push("> " + m.summary.replace(/\\n+/g, " ").slice(0, 300));
           }
           lines.push("");
         }
       }
       const safeName = (data.base.title || "entry").replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
-      downloadFile("元数据纠错_" + safeName + ".md", lines.join("\n"), "text/markdown");
+      downloadFile("元数据纠错_" + safeName + ".md", lines.join("\\n"), "text/markdown");
       showToast("已导出 Markdown");
     }
 
@@ -11458,7 +11458,7 @@ const APP_JS = `
       let line = "";
       let lines = [];
       for (const ch of chars) {
-        if (ch === "\n") { lines.push(line); line = ""; continue; }
+        if (ch === "\\n") { lines.push(line); line = ""; continue; }
         const test = line + ch;
         if (ctx.measureText(test).width > maxW && line) {
           lines.push(line);
