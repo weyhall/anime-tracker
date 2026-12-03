@@ -63,30 +63,7 @@ const PLAY_SOURCES = [
 ];
 ```
 
-### 7. 元数据多级回退链（需登录）
-- **Bangumi 未收录时自动补齐**：当 Bangumi 搜索/详情返回空结果时，自动按 **TMDB → TheTVDB → 豆瓣** 顺序尝试匹配，仅填补空白字段，不影响原有 Bangumi 匹配结果。
-- **用户自行配置 API Key**：管理员可在设置中填写 TMDB / TheTVDB API Key（存储于 KV，不回传明文），豆瓣搜索无需认证。未配置 Key 的源自动跳过。
-- **片源匹配纠错**：详情页播放器下方新增折叠面板，展示当前基准作品对照卡（标题/类型/期望集数），支持切换 TMDB / TheTVDB / 豆瓣 / Bangumi 多来源搜索，选中候选后可对比字段差异并手动确认后写回。
-- **元数据导出**：纠错面板支持导出 JSON 与 Markdown 两种格式。
-
-### 8. 观看历程与年度回顾（需登录）
-- **自动记录**：PATCH 更新状态/进度/集数时自动追加 transition 事件到观看历程（`watch_history_v1:<uid>:<itemId>`）。
-- **手动操作**：支持「开始重看」（完结后开新轮次）、「随记」（即时笔记）、「补录往事」（指定历史日期补录）。
-- **年度回顾**：按实际月份归属统计 12 个月观看分布，展示观看作品数、完成轮次、观看记录、随记/补录、评分均分等汇总卡片。
-
-### 9. 结案报告图片导出（需登录）
-- 标记为「已看完」后，详情页底部出现「结案报告」按钮。
-- 点击后用 Canvas 2D 绘制 600×800 结案报告图片（渐变背景 + 封面 + 标题 + 状态 + 评分 + 标签 + 短评），支持下载。
-
-### 10. 快捷筛选与待看计划（需登录）
-- **快捷筛选**：筛选条件可保存到 `localStorage`（`saved_filters_v1`），支持一键应用与删除。
-- **待看计划**：为「想看」条目附加优先级（0-99）、计划日期与备注，独立存储于 KV（`watch_plan_v1:<uid>:<itemId>`）。
-
-### 11. 系列关系与声优浏览（需登录）
-- **系列关系**：从 Bangumi `relatedSubjects` 构建前作/续作/外传/衍生/其他分组，点击可跳转到对应条目详情。
-- **声优与制作浏览**：从全站片单反向索引导演/声优/制作公司，点击可筛选并展示关联作品。
-
-### 12. 极速加载与多端适配
+### 7. 极速加载与多端适配
 - **首屏 SSR 数据水合**：`GET /` 直接注入 `window.__BOOTSTRAP__` 初始数据，消除首屏接口请求瀑布。
 - **多级缓存架构**：Cloudflare Edge Cache (`caches.default`) + KV 缓存 + 客户端内存缓存，配合图片 `preconnect` 与首屏海报高优先级渐进加载。
 - **响应式与主题切换**：内置浅色 / 深色双主题；移动端（`<= 760px`）自动切换为底部悬浮 Dock 导航栏，适配安全区域并自动避让弹窗。
@@ -183,17 +160,6 @@ wrangler deploy
 | `POST /api/anime/enrich-all` | 批量补全片单内缺失的动漫元数据 |
 | `POST /api/anime/import` | 导入片单 JSON 数据 |
 | `GET /api/bgm/search` | 搜索 Bangumi 条目并返回中文简介 |
-| `POST /api/anime/:id/enrich` | 从 Bangumi（及回退链）拉取并补全单条元数据 |
-| `GET /api/anime/:id/history` | 获取观看历程（轮次 + 事件时间线） |
-| `POST /api/anime/:id/history` | 手动操作观看历程（start-rewatch / note / memory / undo） |
-| `GET /api/anime/:id/plan` | 获取待看计划（优先级 / 计划日期 / 备注） |
-| `POST /api/anime/:id/plan` | 保存待看计划 |
-| `GET /api/watch-review` | 获取年度回顾统计（`?year=YYYY`） |
-| `GET /api/play/correct` | 片源匹配纠错（多来源搜索 + 基准对照） |
-| `GET /api/meta/search` | 元数据搜索（`?kw=&source=&kind=`，source: bgm/tmdb/tvdb/douban） |
-| `GET /api/meta/sources` | 获取元数据源配置状态 |
-| `PUT /api/meta/sources` | 管理员设置元数据源 API Key 与启用开关 |
-| `GET /api/series` | 获取系列关系（`?bgmId=N`） |
 | `POST /api/account/password` | 普通用户修改个人登录密码 |
 
 ### 管理员后台（需 `admin` 角色）
