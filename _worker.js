@@ -5954,7 +5954,7 @@ const APP_CSS = `
       .cards-grid.poster-wall .poster-wall-title { font-size: 13px; }
 
       /* Bottom-sheet modal presentation */
-      .modal-backdrop { align-items: flex-end; padding: 0; }
+      .modal-backdrop { align-items: flex-end; padding: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
       .modal, .detail-modal {
         border-radius: 22px 22px 0 0;
         max-height: 92vh;
@@ -6775,13 +6775,13 @@ function renderHtml(bootstrap = null) {
     // 内联错误捕获：即使外部 JS 加载失败也能看到错误
     window.addEventListener("error", function(e) {
       var bv = document.getElementById("bootView");
-      if (bv && bv.offsetParent !== null) {
-        bv.innerHTML = '<div style="padding:30px;text-align:center;color:#ef4444;font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;">页面加载出错：\n\n' + (e.message || e.error && e.error.stack || "未知错误") + "\n\n请截图发开发者。";
+      if (bv && !bv.classList.contains("hidden")) {
+        bv.innerHTML = '<div style="padding:30px;text-align:center;color:#ef4444;font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;">页面加载出错：\n\n' + (e.message || (e.error && e.error.stack) || "未知错误") + "\n\n请截图发开发者。";
       }
     });
     window.addEventListener("unhandledrejection", function(e) {
       var bv = document.getElementById("bootView");
-      if (bv && bv.offsetParent !== null) {
+      if (bv && !bv.classList.contains("hidden")) {
         bv.innerHTML = '<div style="padding:30px;text-align:center;color:#ef4444;font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;">异步错误：\n\n' + (e.reason && e.reason.stack || String(e.reason)) + "\n\n请截图发开发者。";
       }
     });
@@ -6789,10 +6789,21 @@ function renderHtml(bootstrap = null) {
     setTimeout(function() {
       var bv = document.getElementById("bootView");
       var av = document.getElementById("appView");
-      if (bv && bv.offsetParent !== null && av && av.classList.contains("hidden")) {
-        bv.innerHTML = '<div style="padding:30px;text-align:center;color:#f59e0b;font-family:monospace;font-size:13px;">JS 文件加载超时（5秒），可能是网络问题。<br>请检查网络后刷新，或试试：<br><br><a href="/?v=' + Date.now() + '" style="color:#3b82f6;">点击这里强制重新加载</a></div>';
+      if (bv && !bv.classList.contains("hidden") && av && av.classList.contains("hidden")) {
+        bv.innerHTML = '<div style="padding:30px;text-align:center;color:#f59e0b;font-family:monospace;font-size:13px;">JS 加载超时（5秒），可能是网络问题。<br>请检查网络后刷新，或试试：<br><br><a href="/?v=' + Date.now() + '" style="color:#3b82f6;">点击这里强制重新加载</a></div>';
       }
     }, 5000);
+    // 兜底：8 秒后强制隐藏 loading，显示 app（即使 JS 还没跑完）
+    setTimeout(function() {
+      var bv = document.getElementById("bootView");
+      var av = document.getElementById("appView");
+      if (bv && !bv.classList.contains("hidden")) {
+        bv.classList.add("hidden");
+        if (av) av.classList.remove("hidden");
+        var dock = document.getElementById("mobileDock");
+        if (dock) dock.classList.remove("hidden");
+      }
+    }, 8000);
   </script>
   <script defer src="/assets/app.${ASSET_VER}.js"></script>
 </body>
@@ -12750,7 +12761,7 @@ const APP_JS = `
 
     window.addEventListener("error", (e) => {
       const bv = document.getElementById("bootView");
-      if (bv && bv.offsetParent !== null) {
+      if (bv && !bv.classList.contains("hidden")) {
         bv.innerHTML = '<div style="padding:40px;text-align:center;color:#ef4444;font-family:monospace;font-size:13px;white-space:pre-wrap;">JS 错误：\\n\\n' + (e.error && e.error.stack ? e.error.stack : e.message) + "</div>";
       }
     });
