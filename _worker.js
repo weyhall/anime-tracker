@@ -4822,8 +4822,75 @@ function renderHtml(bootstrap = null) {
       .stats-grid .stat-card:first-child { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
       .form-grid { grid-template-columns: 1fr; }
       .cards-grid { grid-template-columns: 1fr; }
+      /* 移动端单列大卡：2:3 海报若竖排会占掉大半屏，改用「左海报 + 右信息」横向布局 */
       .cards-grid.poster-wall,
-      .discover-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+      .discover-grid {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .discover-grid .poster-card {
+        flex-direction: row;
+        align-items: stretch;
+        border-radius: 14px;
+        min-height: 152px;
+      }
+      /* 106 宽配 2:3 → 159 高，与 min-height 匹配，海报不裁切也不拉伸 */
+      .discover-grid .poster-card-cover {
+        width: 106px;
+        flex: 0 0 106px;
+        aspect-ratio: 2 / 3;
+        align-self: center;
+      }
+      .discover-grid .poster-card-body {
+        padding: 11px 13px;
+        gap: 5px;
+        min-width: 0;
+        justify-content: center;
+      }
+      .discover-grid .poster-card-title {
+        font-size: 15.5px;
+        -webkit-line-clamp: 2;
+        display: -webkit-box;
+      }
+      .discover-grid .poster-card-sub {
+        -webkit-line-clamp: 2;
+        min-height: 0;
+        font-size: 12px;
+      }
+      /* 横向布局下按钮不再占满整行，靠右贴合信息区 */
+      .discover-grid .poster-card-btn {
+        margin-top: 6px;
+        width: auto;
+        align-self: flex-start;
+        padding: 6px 14px;
+      }
+      /* 封面变小后徽章要同步收窄，避免盖住画面 */
+      .discover-grid .score-pill,
+      .discover-grid .saved-pill {
+        font-size: 10.5px;
+        padding: 2px 6px;
+        top: 6px;
+      }
+      .discover-grid .score-pill { left: 6px; }
+      .discover-grid .saved-pill { right: 6px; }
+      /* 个人片单海报墙同样单列横向 */
+      .cards-grid.poster-wall .poster-wall-card {
+        flex-direction: row;
+        align-items: stretch;
+      }
+      .cards-grid.poster-wall .poster-wall-cover {
+        width: 106px;
+        flex: 0 0 106px;
+        aspect-ratio: 2 / 3;
+        align-self: center;
+      }
+      .cards-grid.poster-wall .poster-wall-info {
+        justify-content: center;
+        min-width: 0;
+        flex: 1;
+        padding: 10px 13px;
+      }
+      .cards-grid.poster-wall .poster-wall-title { font-size: 15px; }
 
       /* Bottom-sheet modal presentation */
       .modal-backdrop { align-items: flex-end; padding: 0; }
