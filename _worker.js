@@ -2186,6 +2186,26 @@ function renderHtml(bootstrap = null) {
     .view-enter {
       animation: viewFadeIn 0.22s ease-out;
     }
+    /* 海报墙错峰入场：最多延后 12 张，避免长列表出现"排队"感 */
+    @keyframes posterIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .poster-card {
+      animation: posterIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    }
+    .poster-card:nth-child(1) { animation-delay: 0s; }
+    .poster-card:nth-child(2) { animation-delay: 0.022s; }
+    .poster-card:nth-child(3) { animation-delay: 0.044s; }
+    .poster-card:nth-child(4) { animation-delay: 0.066s; }
+    .poster-card:nth-child(5) { animation-delay: 0.088s; }
+    .poster-card:nth-child(6) { animation-delay: 0.11s; }
+    .poster-card:nth-child(7) { animation-delay: 0.132s; }
+    .poster-card:nth-child(8) { animation-delay: 0.154s; }
+    .poster-card:nth-child(9) { animation-delay: 0.176s; }
+    .poster-card:nth-child(10) { animation-delay: 0.198s; }
+    .poster-card:nth-child(11) { animation-delay: 0.22s; }
+    .poster-card:nth-child(n+12) { animation-delay: 0.242s; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation-duration: 0.01ms !important;
@@ -2379,8 +2399,18 @@ function renderHtml(bootstrap = null) {
       justify-content: center;
       box-shadow: 0 8px 20px rgba(91, 108, 249, 0.26);
       flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
     }
-    .brand-logo svg.ico { width: 22px; height: 22px; }
+    /* 顶部一层柔光，让纯色渐变块不那么"平" */
+    .brand-logo::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(160deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0) 58%);
+      pointer-events: none;
+    }
+    .brand-logo svg.ico { width: 22px; height: 22px; position: relative; z-index: 1; }
     .brand-text h1 {
       margin: 0;
       font-size: 21px;
@@ -3077,55 +3107,62 @@ function renderHtml(bootstrap = null) {
     }
     .channel-tabs {
       display: inline-flex;
-      padding: 2px;
-      border-radius: 13px;
+      padding: 3px;
+      border-radius: 14px;
       background: var(--surface-soft);
-      gap: 4px;
+      border: 1px solid var(--border);
+      gap: 3px;
     }
     .channel-tab {
       border: none;
       background: transparent;
       backdrop-filter: none;
-      border-radius: 10px;
-      padding: 7px 15px;
+      border-radius: 11px;
+      padding: 8px 16px;
       font-size: 13.5px;
       font-weight: 600;
+      letter-spacing: 0.1px;
       color: var(--muted);
       white-space: nowrap;
       flex-shrink: 0;
+      position: relative;
+      transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
     }
     .channel-tab:hover:not(:disabled) {
       color: var(--text);
       transform: none;
+      background: var(--surface);
     }
     .channel-tab.active {
       background: var(--accent-grad);
       color: #fff;
-      box-shadow: 0 6px 18px rgba(91, 108, 249, 0.3);
+      box-shadow: 0 6px 18px rgba(91, 108, 249, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.18);
     }
     .subview-tabs {
       display: inline-flex;
-      padding: 2px;
-      border-radius: 12px;
+      padding: 3px;
+      border-radius: 13px;
       background: var(--surface-soft);
-      gap: 4px;
+      border: 1px solid var(--border);
+      gap: 3px;
     }
     .subview-tab {
       border: none;
       background: transparent;
       backdrop-filter: none;
-      border-radius: 9px;
-      padding: 6px 13px;
+      border-radius: 10px;
+      padding: 7px 14px;
       font-size: 13px;
       font-weight: 600;
       color: var(--muted);
       white-space: nowrap;
+      transition: color 0.18s ease, background 0.18s ease;
     }
-    .subview-tab:hover:not(:disabled) { color: var(--text); transform: none; }
+    .subview-tab:hover:not(:disabled) { color: var(--text); transform: none; background: var(--surface); }
     .subview-tab.active {
       background: var(--surface-solid);
       color: var(--accent);
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07), inset 0 1px 0 var(--glass-highlight);
     }
 
     /* Discover panel */
@@ -3182,13 +3219,26 @@ function renderHtml(bootstrap = null) {
       display: flex;
       flex-direction: column;
       cursor: pointer;
-      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+      position: relative;
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+    }
+    /* 悬停时加一圈柔光轮廓，让卡片从网格里「浮起来」 */
+    .poster-card::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      opacity: 0;
+      box-shadow: 0 0 0 1px rgba(91, 108, 249, 0.28), 0 0 26px rgba(91, 108, 249, 0.18);
+      transition: opacity 0.22s ease;
     }
     .poster-card:hover {
-      transform: translateY(-5px);
+      transform: translateY(-6px);
       box-shadow: var(--shadow-hover);
       border-color: var(--border-strong);
     }
+    .poster-card:hover::after { opacity: 1; }
     .poster-card-cover {
       position: relative;
       aspect-ratio: 2 / 3;
@@ -3205,8 +3255,8 @@ function renderHtml(bootstrap = null) {
       content: "";
       position: absolute;
       inset: auto 0 0 0;
-      height: 36%;
-      background: linear-gradient(180deg, transparent 0%, rgba(15, 23, 42, 0.42) 100%);
+      height: 46%;
+      background: linear-gradient(180deg, transparent 0%, rgba(15, 23, 42, 0.30) 62%, rgba(15, 23, 42, 0.58) 100%);
       pointer-events: none;
       z-index: 1;
     }
@@ -3230,16 +3280,19 @@ function renderHtml(bootstrap = null) {
       top: 8px;
       left: 8px;
       z-index: 2;
-      padding: 3px 8px;
+      padding: 3px 8px 3px 7px;
       border-radius: 999px;
-      background: rgba(15, 23, 42, 0.74);
-      backdrop-filter: blur(6px);
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.82), rgba(15, 23, 42, 0.62));
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(251, 191, 36, 0.28);
       color: #fbbf24;
       font-size: 12px;
       font-weight: 700;
+      letter-spacing: 0.2px;
       display: inline-flex;
       align-items: center;
       gap: 3px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
     }
     .saved-pill {
       position: absolute;
@@ -3249,46 +3302,54 @@ function renderHtml(bootstrap = null) {
       padding: 3px 8px;
       border-radius: 999px;
       background: rgba(16, 185, 129, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.22);
       color: #fff;
       font-size: 11px;
       font-weight: 650;
+      box-shadow: 0 2px 10px rgba(5, 150, 105, 0.32);
     }
     .poster-card-body {
-      padding: 11px 12px 12px;
+      padding: 12px 13px 13px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 7px;
       flex: 1;
     }
     .poster-card-title {
       margin: 0;
-      font-size: 14.5px;
+      font-size: 15px;
       font-weight: 700;
-      line-height: 1.32;
+      line-height: 1.34;
+      letter-spacing: -0.1px;
+      color: var(--text);
       display: -webkit-box;
       -webkit-line-clamp: 1;
       -webkit-box-orient: vertical;
       overflow: hidden;
+      transition: color 0.18s ease;
     }
+    .poster-card:hover .poster-card-title { color: var(--accent); }
     .poster-card-sub {
       margin: 0;
       font-size: 11.5px;
       color: var(--muted);
-      line-height: 1.4;
+      line-height: 1.45;
+      letter-spacing: 0.1px;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
-      min-height: 32px;
+      min-height: 33px;
     }
     .poster-card-btn {
       margin-top: auto;
       width: 100%;
-      padding: 6px 10px;
+      padding: 7px 10px;
       font-size: 12px;
       font-weight: 600;
-      border-radius: 9px;
+      border-radius: 10px;
       background: var(--surface-soft);
+      transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
     }
     .poster-card:hover .poster-card-btn:not(.saved) {
       background: var(--accent-soft);
@@ -3427,7 +3488,7 @@ function renderHtml(bootstrap = null) {
     }
     .filter-chip {
       font-size: 12px;
-      padding: 4px 11px;
+      padding: 5px 12px;
       border-radius: 999px;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -3435,12 +3496,19 @@ function renderHtml(bootstrap = null) {
       font-weight: 500;
       white-space: nowrap;
       flex-shrink: 0;
+      transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+    }
+    .filter-chip:hover:not(:disabled):not(.active) {
+      color: var(--text);
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
     }
     .filter-chip.active {
       background: var(--accent-soft);
       border-color: var(--accent);
       color: var(--accent);
       font-weight: 600;
+      box-shadow: 0 2px 10px rgba(91, 108, 249, 0.14);
     }
     .filter-count-pill {
       font-size: 11.5px;

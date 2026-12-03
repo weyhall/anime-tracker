@@ -67,6 +67,7 @@ const PLAY_SOURCES = [
 - **首屏 SSR 数据水合**：`GET /` 直接注入 `window.__BOOTSTRAP__` 初始数据，消除首屏接口请求瀑布。
 - **多级缓存架构**：Cloudflare Edge Cache (`caches.default`) + KV 缓存 + 客户端内存缓存，配合图片 `preconnect` 与首屏海报高优先级渐进加载。
 - **响应式与主题切换**：内置浅色 / 深色双主题；移动端（`<= 760px`）自动切换为底部悬浮 Dock 导航栏，适配安全区域并自动避让弹窗。
+- **视觉细节**：海报卡片错峰入场（`posterIn`，最多延后 12 张）、悬停上浮 6px 并加一圈柔光描边、标题转主色、分值徽章带描边与投影；频道 / 子视图标签改成带边框的分段控件，hover 有底色反馈；筛选 chip 上浮 1px 并带选中投影；品牌 logo 叠一层柔光避免纯色渐变「发平」。全部动效受 `prefers-reduced-motion` 约束。
 
 ---
 
