@@ -2,6 +2,7 @@ const STORAGE_KEY = "anime_list_v1";
 const SESSION_COOKIE = "anime_session";
 const SESSION_TTL_SECONDS = 2592000;
 const AUTH_CONFIG_KEY = "auth_config_v1";
+const META_CONFIG_KEY = "meta_config_v1";
 const AUTH_INVITES_KEY = "auth_invites_v1";
 const AUTH_USERS_INDEX_KEY = "auth_users_index_v1";
 const AUTH_USER_PREFIX = "auth_user_v1:";
@@ -11,6 +12,9 @@ const MAX_PLAY_PROGRESS = 300;
 const RANKING_CACHE_KEY = "cache_community_ranking_v2";
 const MAX_USER_ITEMS = 500;
 const VALID_REG_MODES = ["invite", "open", "closed"];
+const VALID_TMDB_MODES = ["tmdb", "hybrid", "bgm"];
+const TMDB_API_BASE = "https://api.themoviedb.org/3";
+const TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500";
 const RESERVED_USERNAMES = new Set([
   "admin",
   "administrator",
@@ -664,6 +668,17 @@ function sanitizeItem(raw, existing = null) {
       : existing?.doubanScore ?? null;
   const imdbRaw = raw.imdbId !== undefined ? sanitizeText(raw.imdbId, 20) : existing?.imdbId || "";
   const imdbId = /^tt\d+$/i.test(imdbRaw) ? imdbRaw : "";
+  const tmdbId =
+    raw.tmdbId !== undefined
+      ? sanitizePositiveIntOrNull(raw.tmdbId)
+      : existing?.tmdbId ?? null;
+  const tmdbTypeRaw =
+    raw.tmdbType !== undefined ? String(raw.tmdbType || "").trim() : existing?.tmdbType || "";
+  const tmdbType = tmdbTypeRaw === "movie" || tmdbTypeRaw === "tv" ? tmdbTypeRaw : "";
+  const tmdbScore =
+    raw.tmdbScore !== undefined
+      ? sanitizeRating(raw.tmdbScore, 0.1)
+      : existing?.tmdbScore ?? null;
   const directors =
     raw.directors !== undefined ? sanitizeText(raw.directors, 120) : existing?.directors || "";
   const actors =
@@ -690,6 +705,9 @@ function sanitizeItem(raw, existing = null) {
     doubanId,
     doubanScore,
     imdbId,
+    tmdbId,
+    tmdbType,
+    tmdbScore,
     directors,
     actors,
     createdAt:
@@ -841,6 +859,9 @@ function mergeBgmMetadata(existing, meta, force = false) {
   return {
     ...existing,
     bgmId: meta.bgmId || existing.bgmId || null,
+    tmdbId: meta.tmdbId || existing.tmdbId || null,
+    tmdbType: meta.tmdbType || existing.tmdbType || "",
+    imdbId: meta.imdbId || existing.imdbId || "",
     cover: force || !existing.cover ? meta.cover || existing.cover || "" : existing.cover,
     summary: force || !existing.summary ? meta.summary || existing.summary || "" : existing.summary,
     originalTitle:
@@ -853,17 +874,589 @@ function mergeBgmMetadata(existing, meta, force = false) {
     actors: force || !existing.actors ? meta.actors || existing.actors || "" : existing.actors,
     bgmScore: meta.bgmScore ?? existing.bgmScore ?? null,
     bgmRank: meta.bgmRank ?? existing.bgmRank ?? null,
+    tmdbScore: meta.tmdbScore ?? existing.tmdbScore ?? null,
   };
 }
 
-async function resolveItemMeta(item, explicitBgmId = null) {
+const TMDB_GENRE_ZH = {
+  28: "动作",
+  12: "冒险",
+  16: "动画",
+  35: "喜剧",
+  80: "犯罪",
+  99: "纪录片",
+  18: "剧情",
+  10751: "家庭",
+  14: "奇幻",
+  36: "历史",
+  27: "恐怖",
+  10402: "音乐",
+  9648: "悬疑",
+  10749: "爱情",
+  878: "科幻",
+  10770: "电视电影",
+  53: "惊悚",
+  10752: "战争",
+  37: "西部",
+  10759: "动作冒险",
+  10762: "儿童",
+  10763: "新闻",
+  10764: "真人秀",
+  10765: "科幻奇幻",
+  10766: "肥皂剧",
+  10767: "脱口秀",
+  10768: "战争政治",
+};
+
+function mapTmdbGenres(genreIds, genreObjs) {
+  const out = [];
+  if (Array.isArray(genreObjs)) {
+    for (const g of genreObjs) {
+      const name = TMDB_GENRE_ZH[Number(g?.id)] || sanitizeText(g?.name || "", 24);
+      if (name && !out.includes(name)) out.push(name);
+    }
+  }
+  if (out.length === 0 && Array.isArray(genreIds)) {
+    for (const id of genreIds) {
+      const name = TMDB_GENRE_ZH[Number(id)];
+      if (name && !out.includes(name)) out.push(name);
+    }
+  }
+  return out;
+}
+
+async function tmdbFetch(env, path, params = {}, overrideKey = null) {
+  let key = typeof overrideKey === "string" ? overrideKey.trim() : "";
+  if (!key) {
+    const rt = await resolveTmdbRuntime(env);
+    key = rt.apiKey;
+  }
+  if (!key) {
+    throw new Error("未配置 TMDB 密钥");
+  }
+  const u = new URL(`${TMDB_API_BASE}${path.startsWith("/") ? path : `/${path}`}`);
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v !== undefined && v !== null && v !== "") {
+      u.searchParams.set(k, String(v));
+    }
+  }
+  const isBearer = key.includes(".") || key.length > 50;
+  const headers = {
+    Accept: "application/json",
+    "User-Agent": BGM_UA,
+  };
+  if (isBearer) {
+    headers["Authorization"] = `Bearer ${key}`;
+  } else {
+    u.searchParams.set("api_key", key);
+  }
+  const res = await fetch(u.toString(), {
+    headers,
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    throw new Error(`TMDB 请求失败 (${res.status})`);
+  }
+  return res.json();
+}
+
+function normalizeTmdbListItem(raw, mediaType, tmdbKind) {
+  const id = sanitizePositiveIntOrNull(raw?.id);
+  if (!id) return null;
+  const kind = tmdbKind === "movie" ? "movie" : "tv";
+  const effectiveMediaType = VALID_MEDIA_TYPES.includes(mediaType)
+    ? mediaType
+    : kind === "movie"
+      ? "movie"
+      : "tv";
+  const title = sanitizeText(raw.title || raw.name || raw.original_title || raw.original_name || "", 120);
+  if (!title) return null;
+  const originalTitle = sanitizeText(raw.original_title || raw.original_name || "", 150);
+  const cover = raw.poster_path ? sanitizeCover(`${TMDB_IMG_BASE}${raw.poster_path}`) : "";
+  const voteAvg = Number(raw.vote_average);
+  const score = Number.isFinite(voteAvg) && voteAvg > 0 ? Math.round(voteAvg * 10) / 10 : null;
+  const airDate = sanitizeText(String(raw.release_date || raw.first_air_date || "").slice(0, 10), 30);
+  const tags = mapTmdbGenres(raw.genre_ids, raw.genres).slice(0, 4);
+  const subtitle = [airDate, tags.slice(0, 2).join(" / ")].filter(Boolean).join(" · ");
+  return {
+    source: "tmdb",
+    sourceId: `tmdb:${kind}:${id}`,
+    tmdbId: id,
+    tmdbType: kind,
+    tmdbScore: score,
+    bgmId: null,
+    mediaType: effectiveMediaType,
+    title,
+    originalTitle,
+    cover,
+    score,
+    rank: null,
+    airDate,
+    eps: kind === "movie" ? 1 : 0,
+    tags,
+    metaTags: tags,
+    studio: "",
+    directors: "",
+    actors: "",
+    summary: sanitizeText(raw.overview || "", 2000),
+    subtitle,
+    url: `https://www.themoviedb.org/${kind}/${id}`,
+  };
+}
+
+function buildTmdbDiscoverSpec(collection) {
+  const { today, seasonStart, curYear, prevYear, twoYearsAgo, maxDate } = getDiscoverDateBounds();
+  const base = { language: "zh-CN", include_adult: "false" };
+  const map = {
+    anime_season: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_genres: "16", with_origin_country: "JP", "first_air_date.gte": seasonStart, "first_air_date.lte": maxDate, sort_by: "popularity.desc" },
+    },
+    anime_hot: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_genres: "16", with_origin_country: "JP", "first_air_date.gte": `${curYear}-01-01`, "first_air_date.lte": maxDate, sort_by: "popularity.desc" },
+    },
+    anime_rank: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_genres: "16", with_origin_country: "JP", "vote_count.gte": "30", sort_by: "vote_average.desc" },
+    },
+    anime_comedy: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_genres: "16,35", with_origin_country: "JP", sort_by: "popularity.desc" },
+    },
+    anime_movie: {
+      path: "/discover/movie",
+      tmdbKind: "movie",
+      params: { ...base, with_genres: "16", with_origin_country: "JP", "vote_count.gte": "5", sort_by: "popularity.desc" },
+    },
+    movie_latest: {
+      path: "/discover/movie",
+      tmdbKind: "movie",
+      params: { ...base, "primary_release_date.gte": seasonStart, "primary_release_date.lte": today, sort_by: "popularity.desc" },
+    },
+    movie_recent: {
+      path: "/discover/movie",
+      tmdbKind: "movie",
+      params: { ...base, "primary_release_date.gte": `${prevYear}-01-01`, "primary_release_date.lte": today, sort_by: "popularity.desc" },
+    },
+    movie_score: {
+      path: "/discover/movie",
+      tmdbKind: "movie",
+      params: { ...base, "vote_count.gte": "300", sort_by: "vote_average.desc" },
+    },
+    movie_us: {
+      path: "/discover/movie",
+      tmdbKind: "movie",
+      params: { ...base, with_origin_country: "US|GB", "primary_release_date.gte": `${twoYearsAgo}-01-01`, sort_by: "popularity.desc" },
+    },
+    movie_jp: {
+      path: "/discover/movie",
+      tmdbKind: "movie",
+      params: { ...base, with_origin_country: "JP", without_genres: "16", "primary_release_date.gte": `${twoYearsAgo}-01-01`, sort_by: "popularity.desc" },
+    },
+    tv_hot: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, without_genres: "16,10767,10763", sort_by: "popularity.desc" },
+    },
+    tv_us: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_origin_country: "US|GB", without_genres: "16,10767,10763", sort_by: "popularity.desc" },
+    },
+    tv_domestic: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_origin_country: "CN|TW|HK", without_genres: "16,10767,10763", sort_by: "popularity.desc" },
+    },
+    tv_jp: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_origin_country: "JP", without_genres: "16,10767,10763", sort_by: "popularity.desc" },
+    },
+    tv_kr: {
+      path: "/discover/tv",
+      tmdbKind: "tv",
+      params: { ...base, with_origin_country: "KR", without_genres: "16,10767,10763", sort_by: "popularity.desc" },
+    },
+  };
+  return map[collection] || null;
+}
+
+async function fetchTmdbDiscoverList(env, collection, meta, start = 0, count = 18, refresh = false) {
+  const spec = buildTmdbDiscoverSpec(collection);
+  if (!meta || !spec) {
+    throw new Error("不支持的 TMDB 榜单类型");
+  }
+  const cacheKey = `cache_tmdb_discover_v1_${collection}_${start}_${count}`;
+  let staleEntry = null;
+  if (env.ANIME_KV) {
+    const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
+    if (cached && cached.data && Array.isArray(cached.data.items) && cached.data.items.length > 0) {
+      const fresh = Date.now() - Number(cached.fetchedAt || 0) < 1800 * 1000;
+      if (!refresh && fresh) {
+        return cached.data;
+      }
+      staleEntry = cached.data;
+    }
+  }
+
+  try {
+    const pageSize = 20;
+    const firstPage = Math.floor(start / pageSize) + 1;
+    const lastPage = Math.floor(Math.max(start, start + count - 1) / pageSize) + 1;
+    const pageNums = firstPage === lastPage ? [firstPage] : [firstPage, lastPage];
+    const responses = await Promise.all(
+      pageNums.map((page) => tmdbFetch(env, spec.path, { ...spec.params, page }))
+    );
+
+    const combined = [];
+    const seenIds = new Set();
+    let totalResults = 0;
+    for (const r of responses) {
+      if (Number(r?.total_results || 0) > totalResults) {
+        totalResults = Number(r.total_results);
+      }
+      for (const raw of Array.isArray(r?.results) ? r.results : []) {
+        if (!raw?.id || seenIds.has(raw.id)) continue;
+        seenIds.add(raw.id);
+        combined.push(raw);
+      }
+    }
+
+    const offsetInFirst = start - (firstPage - 1) * pageSize;
+    const slicedRaw = combined.slice(offsetInFirst, offsetInFirst + count);
+    const items = slicedRaw
+      .map((x) => normalizeTmdbListItem(x, meta.mediaType, spec.tmdbKind))
+      .filter(Boolean);
+
+    if (items.length > 0) {
+      const payload = {
+        collection,
+        label: meta.label,
+        mediaType: meta.mediaType,
+        source: "tmdb",
+        total: Math.min(Number(totalResults || items.length), 500),
+        start,
+        count,
+        items,
+      };
+      if (env.ANIME_KV) {
+        await env.ANIME_KV.put(
+          cacheKey,
+          JSON.stringify({ fetchedAt: Date.now(), data: payload }),
+          { expirationTtl: 1209600 }
+        ).catch(() => {});
+      }
+      return payload;
+    }
+    throw new Error("TMDB 返回列表为空");
+  } catch (err) {
+    if (staleEntry && Array.isArray(staleEntry.items) && staleEntry.items.length > 0) {
+      return {
+        ...staleEntry,
+        stale: true,
+        sourceNote: "TMDB 接口临时波动，当前展示历史缓存",
+      };
+    }
+    throw err;
+  }
+}
+
+async function fetchTmdbDetail(env, kind, tmdbKind, tmdbId) {
+  if (!VALID_MEDIA_TYPES.includes(kind)) {
+    throw new Error("无效的影视类型");
+  }
+  const id = sanitizePositiveIntOrNull(tmdbId);
+  const normKind = tmdbKind === "movie" ? "movie" : "tv";
+  if (!id) {
+    throw new Error("无效的 TMDB 条目 ID");
+  }
+  const cacheKey = `cache_tmdb_detail_v1_${normKind}_${id}`;
+  if (env.ANIME_KV) {
+    const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
+    if (cached && cached.tmdbId) {
+      return { ...cached, mediaType: kind };
+    }
+  }
+
+  const d = await tmdbFetch(env, `/${normKind}/${id}`, {
+    language: "zh-CN",
+    append_to_response: "credits,external_ids",
+  });
+  if (!d || !d.id) {
+    throw new Error("未找到 TMDB 条目详情");
+  }
+
+  let rawOverview = sanitizeText(d.overview || "", 2000);
+  if (!rawOverview) {
+    try {
+      const enData = await tmdbFetch(env, `/${normKind}/${id}`, { language: "en-US" });
+      rawOverview = sanitizeText(enData?.overview || "", 2000);
+    } catch {
+    }
+  }
+  const summary = await ensureChineseSummary(env, rawOverview);
+
+  const voteAvg = Number(d.vote_average);
+  const score = Number.isFinite(voteAvg) && voteAvg > 0 ? Math.round(voteAvg * 10) / 10 : null;
+  const crew = Array.isArray(d.credits?.crew) ? d.credits.crew : [];
+  let directorsList = [];
+  if (normKind === "tv" && Array.isArray(d.created_by) && d.created_by.length > 0) {
+    directorsList = d.created_by.map((x) => String(x?.name || "").trim()).filter(Boolean);
+  }
+  if (directorsList.length === 0) {
+    directorsList = crew
+      .filter((x) => x && (x.job === "Director" || x.job === "Series Director"))
+      .map((x) => String(x.name || "").trim())
+      .filter(Boolean);
+  }
+  const directors = [...new Set(directorsList)].slice(0, 3).join(" / ").slice(0, 120);
+
+  const actors = (Array.isArray(d.credits?.cast) ? d.credits.cast : [])
+    .map((x) => String(x?.name || "").trim())
+    .filter(Boolean)
+    .slice(0, 5)
+    .join(" / ")
+    .slice(0, 200);
+
+  const studiosRaw = Array.isArray(d.production_companies) && d.production_companies.length > 0
+    ? d.production_companies
+    : Array.isArray(d.networks)
+      ? d.networks
+      : [];
+  const studio = studiosRaw
+    .map((x) => String(x?.name || "").trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(" / ")
+    .slice(0, 100);
+
+  const imdbRaw = sanitizeText(d.external_ids?.imdb_id || d.imdb_id || "", 20);
+  const imdbId = /^tt\d+$/i.test(imdbRaw) ? imdbRaw : "";
+  const title = sanitizeText(d.title || d.name || d.original_title || d.original_name || "", 120);
+  const originalTitle = sanitizeText(d.original_title || d.original_name || "", 150);
+  const cover = d.poster_path ? sanitizeCover(`${TMDB_IMG_BASE}${d.poster_path}`) : "";
+  const airDate = sanitizeText(String(d.release_date || d.first_air_date || "").slice(0, 10), 30);
+  const genres = mapTmdbGenres(null, d.genres).slice(0, 6);
+  const episodesCount = normKind === "movie" ? 1 : sanitizeInt(d.number_of_episodes || 0, 0, 0, 9999);
+
+  const detail = {
+    source: "tmdb",
+    sourceId: `tmdb:${normKind}:${id}`,
+    tmdbId: id,
+    tmdbType: normKind,
+    tmdbScore: score,
+    bgmId: null,
+    imdbId,
+    mediaType: kind,
+    title,
+    originalTitle,
+    cover,
+    airDate,
+    score,
+    rank: null,
+    genres,
+    episodesCount,
+    studio,
+    directors,
+    actors,
+    summary,
+    url: `https://www.themoviedb.org/${normKind}/${id}`,
+  };
+  if (env.ANIME_KV && detail.title) {
+    await env.ANIME_KV.put(cacheKey, JSON.stringify(detail), { expirationTtl: 86400 }).catch(() => {});
+  }
+  return detail;
+}
+
+async function searchTmdb(env, keyword, limit = 6, mediaType = "anime") {
+  const kw = String(keyword || "").trim();
+  if (!kw) return [];
+  if (mediaType === "movie") {
+    const json = await tmdbFetch(env, "/search/movie", { query: kw, language: "zh-CN", include_adult: "false" });
+    return (Array.isArray(json?.results) ? json.results : [])
+      .slice(0, limit)
+      .map((r) => normalizeTmdbListItem(r, "movie", "movie"))
+      .filter(Boolean);
+  }
+  if (mediaType === "tv") {
+    const json = await tmdbFetch(env, "/search/tv", { query: kw, language: "zh-CN", include_adult: "false" });
+    return (Array.isArray(json?.results) ? json.results : [])
+      .slice(0, limit)
+      .map((r) => normalizeTmdbListItem(r, "tv", "tv"))
+      .filter(Boolean);
+  }
+  const [tvJson, mvJson] = await Promise.all([
+    tmdbFetch(env, "/search/tv", { query: kw, language: "zh-CN", include_adult: "false" }).catch(() => ({ results: [] })),
+    tmdbFetch(env, "/search/movie", { query: kw, language: "zh-CN", include_adult: "false" }).catch(() => ({ results: [] })),
+  ]);
+  const combined = [];
+  for (const r of Array.isArray(tvJson?.results) ? tvJson.results : []) {
+    combined.push({ raw: r, kind: "tv" });
+  }
+  for (const r of Array.isArray(mvJson?.results) ? mvJson.results : []) {
+    combined.push({ raw: r, kind: "movie" });
+  }
+  combined.sort((a, b) => {
+    const aIsAnim = Array.isArray(a.raw?.genre_ids) && a.raw.genre_ids.includes(16) ? 1 : 0;
+    const bIsAnim = Array.isArray(b.raw?.genre_ids) && b.raw.genre_ids.includes(16) ? 1 : 0;
+    if (bIsAnim !== aIsAnim) return bIsAnim - aIsAnim;
+    const aIsJp = Array.isArray(a.raw?.origin_country) && a.raw.origin_country.includes("JP") ? 1 : 0;
+    const bIsJp = Array.isArray(b.raw?.origin_country) && b.raw.origin_country.includes("JP") ? 1 : 0;
+    if (bIsJp !== aIsJp) return bIsJp - aIsJp;
+    return Number(b.raw?.popularity || 0) - Number(a.raw?.popularity || 0);
+  });
+  return combined
+    .slice(0, limit)
+    .map(({ raw, kind }) => normalizeTmdbListItem(raw, "anime", kind))
+    .filter(Boolean);
+}
+
+async function fetchTmdbSeries(env, tmdbKind, tmdbId) {
+  const id = sanitizePositiveIntOrNull(tmdbId);
+  const kind = tmdbKind === "movie" ? "movie" : "tv";
+  if (!id) {
+    throw new Error("缺少 TMDB ID");
+  }
+  const d = await tmdbFetch(env, `/${kind}/${id}`, { language: "zh-CN" });
+  const subjectTitle = sanitizeText(d?.title || d?.name || "", 120);
+  const relations = [];
+  const groups = {};
+  const groupOrder = [];
+
+  if (kind === "movie" && d?.belongs_to_collection?.id) {
+    const col = await tmdbFetch(env, `/collection/${d.belongs_to_collection.id}`, { language: "zh-CN" });
+    const parts = Array.isArray(col?.parts) ? col.parts : [];
+    const list = parts
+      .filter((p) => p && Number(p.id) !== id)
+      .map((p) => ({
+        id: Number(p.id),
+        tmdbId: Number(p.id),
+        tmdbType: "movie",
+        source: "tmdb",
+        title: sanitizeText(p.title || p.original_title || "", 120),
+        originalTitle: sanitizeText(p.original_title || "", 150),
+        cover: p.poster_path ? sanitizeCover(`${TMDB_IMG_BASE}${p.poster_path}`) : "",
+        subjectType: 6,
+        relation: "系列合集",
+        score: typeof p.vote_average === "number" && p.vote_average > 0 ? Math.round(p.vote_average * 10) / 10 : null,
+        airDate: sanitizeText(String(p.release_date || "").slice(0, 10), 30),
+        eps: 1,
+      }))
+      .sort((a, b) => String(a.airDate || "9999").localeCompare(String(b.airDate || "9999")));
+    if (list.length > 0) {
+      relations.push(...list);
+      groups["系列合集"] = list;
+      groupOrder.push("系列合集");
+    }
+  } else if (kind === "tv" && Array.isArray(d?.seasons)) {
+    const list = d.seasons
+      .filter((s) => s && s.season_number !== undefined)
+      .sort((a, b) => {
+        const sa = Number(a.season_number || 0);
+        const sb = Number(b.season_number || 0);
+        if (sa === 0 && sb !== 0) return 1;
+        if (sb === 0 && sa !== 0) return -1;
+        return sa - sb;
+      })
+      .map((s) => ({
+        id: Number(s.id || id),
+        tmdbId: id,
+        tmdbType: "tv",
+        seasonNumber: Number(s.season_number || 0),
+        isSeason: true,
+        source: "tmdb",
+        title: sanitizeText(s.name || (Number(s.season_number) === 0 ? "特别篇" : `第 ${s.season_number} 季`), 120),
+        originalTitle: "",
+        cover: s.poster_path ? sanitizeCover(`${TMDB_IMG_BASE}${s.poster_path}`) : "",
+        subjectType: 2,
+        relation: "分季列表",
+        score: typeof s.vote_average === "number" && s.vote_average > 0 ? Math.round(s.vote_average * 10) / 10 : null,
+        airDate: sanitizeText(String(s.air_date || "").slice(0, 10), 30),
+        eps: Number(s.episode_count || 0),
+      }));
+    if (list.length > 1 || (list.length === 1 && list[0].eps > 0)) {
+      relations.push(...list);
+      groups["分季列表"] = list;
+      groupOrder.push("分季列表");
+    }
+  }
+
+  return {
+    source: "tmdb",
+    tmdbId: id,
+    tmdbType: kind,
+    subjectTitle,
+    relations,
+    groups,
+    groupOrder,
+    hasRelations: relations.length > 0,
+    animeCount: 0,
+    indirectCount: 0,
+  };
+}
+
+async function resolveItemMeta(env, rt, item, explicitBgmId = null, explicitTmdb = null) {
+  const mediaType = item.mediaType || "anime";
+  const reqTmdbId = sanitizePositiveIntOrNull(explicitTmdb?.tmdbId ?? item.tmdbId);
+  const reqTmdbType =
+    explicitTmdb?.tmdbType ||
+    item.tmdbType ||
+    (mediaType === "movie" ? "movie" : "tv");
+
+  const shouldTryTmdb =
+    rt &&
+    rt.configured &&
+    (reqTmdbId || (!explicitBgmId && rt.useTmdbFor(mediaType)));
+
+  if (shouldTryTmdb) {
+    try {
+      let detail = null;
+      if (reqTmdbId) {
+        detail = await fetchTmdbDetail(env, mediaType, reqTmdbType, reqTmdbId);
+      } else {
+        const list = await searchTmdb(env, item.title, 1, mediaType);
+        if (list[0]) {
+          detail = await fetchTmdbDetail(env, mediaType, list[0].tmdbType, list[0].tmdbId);
+        }
+      }
+      if (detail) {
+        return {
+          tmdbId: detail.tmdbId,
+          tmdbType: detail.tmdbType,
+          tmdbScore: detail.score,
+          imdbId: detail.imdbId || "",
+          bgmId: null,
+          bgmScore: null,
+          bgmRank: null,
+          title: detail.title,
+          originalTitle: detail.originalTitle,
+          cover: detail.cover,
+          airDate: detail.airDate,
+          eps: detail.episodesCount,
+          studio: detail.studio,
+          directors: detail.directors,
+          actors: detail.actors,
+          summary: detail.summary,
+          metaTags: detail.genres || [],
+        };
+      }
+    } catch {
+    }
+  }
+
   const targetBgmId =
     sanitizePositiveIntOrNull(explicitBgmId) || item.bgmId || SEED_BGM_MAP.get(item.id) || null;
   if (targetBgmId) {
     const byId = await fetchBgmById(targetBgmId);
     if (byId) return byId;
   }
-  const list = await searchBgm(item.title, 1, item.mediaType || "anime");
+  const list = await searchBgm(item.title, 1, mediaType);
   return list[0] || null;
 }
 
@@ -1699,6 +2292,53 @@ async function writeAuthConfig(env, cfg) {
   await env.ANIME_KV.put(AUTH_CONFIG_KEY, JSON.stringify(cfg));
 }
 
+async function readMetaConfig(env) {
+  if (!env.ANIME_KV) return { tmdbApiKey: "", tmdbMode: "tmdb" };
+  try {
+    const raw = await env.ANIME_KV.get(META_CONFIG_KEY, "json");
+    const tmdbMode = VALID_TMDB_MODES.includes(raw?.tmdbMode) ? raw.tmdbMode : "tmdb";
+    const tmdbApiKey = typeof raw?.tmdbApiKey === "string" ? raw.tmdbApiKey.trim() : "";
+    return { tmdbApiKey, tmdbMode };
+  } catch {
+    return { tmdbApiKey: "", tmdbMode: "tmdb" };
+  }
+}
+
+async function writeMetaConfig(env, cfg) {
+  if (!env.ANIME_KV) throw new Error("未绑定 ANIME_KV，无法保存配置");
+  const tmdbMode = VALID_TMDB_MODES.includes(cfg?.tmdbMode) ? cfg.tmdbMode : "tmdb";
+  const tmdbApiKey = typeof cfg?.tmdbApiKey === "string" ? cfg.tmdbApiKey.trim() : "";
+  await env.ANIME_KV.put(META_CONFIG_KEY, JSON.stringify({ tmdbApiKey, tmdbMode }));
+}
+
+function maskSecretKey(key) {
+  const k = String(key || "").trim();
+  if (!k) return "";
+  if (k.length <= 8) return "••••";
+  return `${k.slice(0, 4)}••••${k.slice(-4)}`;
+}
+
+async function resolveTmdbRuntime(env) {
+  const metaCfg = await readMetaConfig(env);
+  const envKey = String(env.TMDB_API_KEY || env.TMDB_READ_ACCESS_TOKEN || "").trim();
+  const kvKey = metaCfg.tmdbApiKey;
+  const apiKey = envKey || kvKey;
+  const keySource = envKey ? "env" : kvKey ? "kv" : "none";
+  const mode = metaCfg.tmdbMode;
+  return {
+    apiKey,
+    keySource,
+    mode,
+    configured: Boolean(apiKey),
+    hasKvKey: Boolean(kvKey),
+    useTmdbFor(mediaType = "anime") {
+      if (!apiKey || mode === "bgm") return false;
+      if (mode === "hybrid") return mediaType === "movie" || mediaType === "tv";
+      return true;
+    },
+  };
+}
+
 async function readInvites(env) {
   if (!env.ANIME_KV) return [];
   const raw = await env.ANIME_KV.get(AUTH_INVITES_KEY, "json");
@@ -2023,9 +2663,11 @@ async function computeCommunityRankings(env, refresh = false) {
 
       let key = item.bgmId
         ? `bgm:${Number(item.bgmId)}`
-        : item.imdbId
-          ? `imdb:${String(item.imdbId).toLowerCase()}`
-          : `title:${titleKey}`;
+        : item.tmdbId
+          ? `tmdb:${item.tmdbType || (mediaType === "movie" ? "movie" : "tv")}:${Number(item.tmdbId)}`
+          : item.imdbId
+            ? `imdb:${String(item.imdbId).toLowerCase()}`
+            : `title:${titleKey}`;
 
       if (!groups.has(key) && titleKeyToGroupKey.has(titleKey)) {
         key = titleKeyToGroupKey.get(titleKey);
@@ -2040,8 +2682,11 @@ async function computeCommunityRankings(env, refresh = false) {
           originalTitle: sanitizeText(item.originalTitle || "", 150),
           cover: sanitizeCover(item.cover || ""),
           airDate: sanitizeText(item.airDate || "", 30),
-          score: sanitizeRating(item.bgmScore, 0),
+          score: sanitizeRating(item.tmdbScore ?? item.bgmScore, 0),
           bgmId: sanitizePositiveIntOrNull(item.bgmId),
+          tmdbId: sanitizePositiveIntOrNull(item.tmdbId),
+          tmdbType: item.tmdbType === "movie" || item.tmdbType === "tv" ? item.tmdbType : "",
+          tmdbScore: sanitizeRating(item.tmdbScore, 0),
           imdbId: sanitizeText(item.imdbId || "", 30),
           eps: sanitizeInt(item.total, 0, 0, 9999),
           studio: sanitizeText(item.studio || "", 100),
@@ -2060,8 +2705,15 @@ async function computeCommunityRankings(env, refresh = false) {
           entry.originalTitle = sanitizeText(item.originalTitle, 150);
         }
         if (!entry.airDate && item.airDate) entry.airDate = sanitizeText(item.airDate, 30);
-        if (!entry.score && item.bgmScore) entry.score = sanitizeRating(item.bgmScore, 0);
+        if (!entry.score && (item.tmdbScore || item.bgmScore)) {
+          entry.score = sanitizeRating(item.tmdbScore ?? item.bgmScore, 0);
+        }
         if (!entry.bgmId && item.bgmId) entry.bgmId = sanitizePositiveIntOrNull(item.bgmId);
+        if (!entry.tmdbId && item.tmdbId) entry.tmdbId = sanitizePositiveIntOrNull(item.tmdbId);
+        if (!entry.tmdbType && (item.tmdbType === "movie" || item.tmdbType === "tv")) {
+          entry.tmdbType = item.tmdbType;
+        }
+        if (!entry.tmdbScore && item.tmdbScore) entry.tmdbScore = sanitizeRating(item.tmdbScore, 0);
         if (!entry.imdbId && item.imdbId) entry.imdbId = sanitizeText(item.imdbId, 30);
         if (!entry.eps && item.total) entry.eps = sanitizeInt(item.total, 0, 0, 9999);
         if (!entry.studio && item.studio) entry.studio = sanitizeText(item.studio, 100);
@@ -2192,9 +2844,10 @@ function safeJsonForScript(obj) {
 
 async function buildInitialBootstrap(request, env) {
   if (!env.ACCESS_PASSWORD) return null;
-  const [user, authCfg] = await Promise.all([
+  const [user, authCfg, rt] = await Promise.all([
     getAuthenticatedUser(request, env),
     readAuthConfig(env),
+    resolveTmdbRuntime(env),
   ]);
 
   if (user) {
@@ -2206,13 +2859,18 @@ async function buildInitialBootstrap(request, env) {
       authenticated: true,
       user: { uid: user.uid, username: user.username, role: user.role },
       registrationMode: authCfg.registrationMode,
+      tmdbConfigured: rt.configured,
+      tmdbMode: rt.mode,
       items,
       rankings: cachedRanking && Array.isArray(cachedRanking.items) ? cachedRanking : null,
     };
   }
 
+  const animeCacheKey = rt.useTmdbFor("anime")
+    ? "cache_tmdb_discover_v1_anime_season_0_18"
+    : "cache_bgm_discover_v2_anime_season_0_18";
   const animeCache = env.ANIME_KV
-    ? await env.ANIME_KV.get("cache_bgm_discover_v2_anime_season_0_18", "json")
+    ? await env.ANIME_KV.get(animeCacheKey, "json")
     : null;
   const initialAnime =
     animeCache?.data && Array.isArray(animeCache.data.items) && animeCache.data.items.length > 0
@@ -2224,6 +2882,8 @@ async function buildInitialBootstrap(request, env) {
     authenticated: false,
     user: null,
     registrationMode: authCfg.registrationMode,
+    tmdbConfigured: rt.configured,
+    tmdbMode: rt.mode,
     initialDiscover: initialAnime ? { anime_season: initialAnime } : null,
     rankings: null,
   };
@@ -4299,6 +4959,45 @@ const APP_CSS = `
       color: var(--green);
       font-weight: 650;
     }
+    .meta-pill.tmdb {
+      background: rgba(13, 148, 136, 0.14);
+      border-color: transparent;
+      color: #0d9488;
+      font-weight: 650;
+    }
+    :root[data-theme="dark"] .meta-pill.tmdb {
+      background: rgba(45, 212, 191, 0.16);
+      color: #2dd4bf;
+    }
+    .tmdb-config-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .tmdb-config-row input {
+      flex: 1 1 220px;
+      min-width: 0;
+    }
+    .tmdb-config-hint {
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .meta-src-tag {
+      display: inline-block;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 6px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .meta-src-tag.tmdb { background: rgba(13, 148, 136, 0.14); color: #0d9488; }
+    .meta-src-tag.bgm { background: var(--pink-soft); color: var(--pink); }
+    :root[data-theme="dark"] .meta-src-tag.tmdb { background: rgba(45, 212, 191, 0.16); color: #2dd4bf; }
 
     /* ---------------- 播放：海报悬浮按钮 ---------------- */
     .poster-play-btn {
@@ -5360,7 +6059,7 @@ function renderHtml(bootstrap = null) {
             </button>
             <button type="button" id="enrichAllBtn" class="dropdown-item">
               <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-              <span>补全动漫封面与简介</span>
+              <span>补全封面与简介</span>
             </button>
             <button type="button" id="annualReviewBtn" class="dropdown-item">
               <svg class="ico" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20"/></svg>
@@ -5677,12 +6376,20 @@ function renderHtml(bootstrap = null) {
         <input id="fBgmRank" type="hidden" />
         <input id="fDoubanId" type="hidden" />
         <input id="fDoubanScore" type="hidden" />
+        <input id="fTmdbId" type="hidden" />
+        <input id="fTmdbType" type="hidden" />
+        <input id="fTmdbScore" type="hidden" />
         <div class="form-grid">
           <div class="form-field full">
             <label for="fTitle">名称 *</label>
             <div class="title-search-row">
               <input id="fTitle" type="text" required placeholder="输入番名或影视片名" />
-              <button type="button" id="bgmSearchBtn">搜 Bangumi 填充</button>
+              <select id="metaSearchSource" title="搜索元数据来源" style="width:auto;flex:0 0 auto;">
+                <option value="auto">自动</option>
+                <option value="tmdb">TMDB</option>
+                <option value="bgm">Bangumi</option>
+              </select>
+              <button type="button" id="bgmSearchBtn">搜索填充</button>
             </div>
             <div id="bgmResults" class="bgm-results hidden"></div>
           </div>
@@ -5845,6 +6552,34 @@ function renderHtml(bootstrap = null) {
             <small>暂停新账号加入</small>
           </button>
         </div>
+      </div>
+
+      <div class="admin-section">
+        <div class="admin-section-title">
+          <span>元数据与 TMDB 接口</span>
+          <span id="adminTmdbStatus" class="admin-section-sub">未配置</span>
+        </div>
+        <div id="tmdbModeSwitcher" class="mode-switcher">
+          <button type="button" class="mode-pill" data-tmdb-mode="tmdb">
+            <span>TMDB 优先</span>
+            <small>三频道全走 TMDB</small>
+          </button>
+          <button type="button" class="mode-pill" data-tmdb-mode="hybrid">
+            <span>混合模式</span>
+            <small>影视用 TMDB / 动漫用 BGM</small>
+          </button>
+          <button type="button" class="mode-pill" data-tmdb-mode="bgm">
+            <span>仅 Bangumi</span>
+            <small>停用 TMDB 榜单与搜索</small>
+          </button>
+        </div>
+        <form id="adminTmdbForm" class="tmdb-config-row">
+          <input id="adminTmdbKeyInput" type="password" placeholder="粘贴 TMDB v3 API Key 或 v4 Read Access Token（留空保持不变）" autocomplete="off" />
+          <button type="button" id="testTmdbBtn">测试连通</button>
+          <button type="submit" id="saveTmdbBtn" class="primary">保存密钥</button>
+          <button type="button" id="clearTmdbBtn" class="danger hidden">清除密钥</button>
+        </form>
+        <div class="tmdb-config-hint">自动识别 v3 API Key 与 v4 Bearer Token；若已在 Cloudflare 配置 Secret <code>TMDB_API_KEY</code>，则优先使用环境变量。</div>
       </div>
 
       <div class="admin-section">
@@ -6124,7 +6859,7 @@ const APP_JS = `
 
     function toDisplayCover(u) {
       if (!isSafeHttpUrl(u)) return "";
-      if (/^https?:\\/\\/img\\d+\\.doubanio\\.com\\//i.test(u)) {
+      if (/^https?:\\/\\/(img\\d+\\.doubanio\\.com|image\\.tmdb\\.org)\\//i.test(u)) {
         return "/api/img?u=" + encodeURIComponent(u);
       }
       return u;
@@ -6161,9 +6896,10 @@ const APP_JS = `
       return item.status === "已看完" || (total > 0 && watched >= total);
     }
 
-    function findSavedMatch(bgmId, title, mediaType) {
+    function findSavedMatch(bgmId, title, mediaType, tmdbId = null) {
       return allItems.find((x) => {
         if (bgmId && x.bgmId && Number(x.bgmId) === Number(bgmId)) return true;
+        if (tmdbId && x.tmdbId && Number(x.tmdbId) === Number(tmdbId)) return true;
         return getItemMediaType(x) === mediaType && x.title === title;
       }) || null;
     }
@@ -6627,7 +7363,7 @@ const APP_JS = `
       const typeLabelMap = { anime: "动漫", movie: "电影", tv: "电视剧" };
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
-        const saved = currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType) : null;
+        const saved = currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId) : null;
         const gradient = pickGradient(item.title || "");
 
         const row = document.createElement("article");
@@ -6684,7 +7420,7 @@ const APP_JS = `
         metaEl.className = "rank-meta";
         const parts = [];
         if (item.airDate) parts.push(item.airDate);
-        if (item.score) parts.push("BGM ★ " + item.score);
+        if (item.score) parts.push((item.tmdbId ? "TMDB ★ " : "BGM ★ ") + item.score);
         if (item.studio) parts.push(item.studio);
         else if (item.directors) parts.push(item.directors);
         if (Array.isArray(item.tags) && item.tags.length > 0) parts.push(item.tags.slice(0, 3).join(" / "));
@@ -7025,7 +7761,7 @@ const APP_JS = `
 
       const dKw = discoverFilterInput.value.trim().toLowerCase();
       const visibleItems = st.items.filter((item) => {
-        const saved = findSavedMatch(item.bgmId, item.title, item.mediaType);
+        const saved = findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId);
         if (hideSavedInDiscover && saved) return false;
         if (!dKw) return true;
         const hay = [
@@ -7055,7 +7791,7 @@ const APP_JS = `
 
       for (let dIdx = 0; dIdx < visibleItems.length; dIdx++) {
         const item = visibleItems[dIdx];
-        const saved = findSavedMatch(item.bgmId, item.title, item.mediaType);
+        const saved = findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId);
         const card = document.createElement("article");
         card.className = "poster-card";
         card.addEventListener("click", () => openDiscoverDetail(item));
@@ -7162,7 +7898,14 @@ const APP_JS = `
     async function quickCollectDiscoverItem(discoverItem, status = "想看", preloadedDetail = null) {
       let detail = preloadedDetail;
       const discoverId = getDiscoverKey(discoverItem);
-      if (!detail && discoverId && (!discoverItem.summary || !discoverItem.directors || discoverItem.source === "cinemeta")) {
+      if (
+        !detail &&
+        discoverId &&
+        (!discoverItem.summary ||
+          !discoverItem.directors ||
+          discoverItem.source === "cinemeta" ||
+          discoverItem.source === "tmdb")
+      ) {
         try {
           detail = await api(
             "/api/discover/detail?kind=" +
@@ -7178,7 +7921,8 @@ const APP_JS = `
         detail?.episodesCount ||
         discoverItem.eps ||
         (discoverItem.mediaType === "movie" ? 1 : 0);
-      const isCinemeta = (detail?.source || discoverItem.source) === "cinemeta";
+      const effSource = detail?.source || discoverItem.source || "";
+      const isNonBgm = effSource === "cinemeta" || effSource === "tmdb";
       const payload = {
         mediaType: discoverItem.mediaType,
         title: detail?.title || discoverItem.title,
@@ -7193,9 +7937,12 @@ const APP_JS = `
         directors: detail?.directors || discoverItem.directors || "",
         actors: detail?.actors || discoverItem.actors || "",
         summary: detail?.summary || discoverItem.summary || "",
-        bgmId: isCinemeta ? null : discoverItem.bgmId || null,
-        bgmScore: isCinemeta ? null : detail?.score ?? discoverItem.score ?? null,
-        bgmRank: isCinemeta ? null : detail?.rank ?? discoverItem.rank ?? null,
+        bgmId: isNonBgm ? null : discoverItem.bgmId || null,
+        bgmScore: isNonBgm ? null : detail?.score ?? discoverItem.score ?? null,
+        bgmRank: isNonBgm ? null : detail?.rank ?? discoverItem.rank ?? null,
+        tmdbId: effSource === "tmdb" ? (detail?.tmdbId || discoverItem.tmdbId || null) : null,
+        tmdbType: effSource === "tmdb" ? (detail?.tmdbType || discoverItem.tmdbType || "") : "",
+        tmdbScore: effSource === "tmdb" ? (detail?.score ?? discoverItem.tmdbScore ?? discoverItem.score ?? null) : null,
         imdbId: detail?.imdbId || discoverItem.imdbId || "",
         note: "",
       };
@@ -7330,7 +8077,7 @@ const APP_JS = `
 
       list.sort((a, b) => {
         if (sortBy === "rating") {
-          return (b.rating || b.doubanScore || b.bgmScore || 0) - (a.rating || a.doubanScore || a.bgmScore || 0) || (b.updatedAt || "").localeCompare(a.updatedAt || "");
+          return (b.rating || b.doubanScore || b.tmdbScore || b.bgmScore || 0) - (a.rating || a.doubanScore || a.tmdbScore || a.bgmScore || 0) || (b.updatedAt || "").localeCompare(a.updatedAt || "");
         }
         if (sortBy === "progress") {
           const pa = a.total > 0 ? a.watched / a.total : 0;
@@ -7430,6 +8177,7 @@ const APP_JS = `
       if (item.studio) parts.push(item.studio);
       else if (item.directors) parts.push("导演 " + item.directors);
       if (item.doubanScore) parts.push("豆瓣 " + item.doubanScore);
+      else if (item.tmdbScore) parts.push("TMDB " + item.tmdbScore);
       else if (item.bgmScore) parts.push("BGM " + item.bgmScore);
       return parts.join(" · ");
     }
@@ -7573,7 +8321,7 @@ const APP_JS = `
       scrim.className = "poster-wall-scrim";
       coverBox.appendChild(scrim);
 
-      const displayScore = item.rating ?? item.doubanScore ?? item.bgmScore;
+      const displayScore = item.rating ?? item.doubanScore ?? item.tmdbScore ?? item.bgmScore;
       if (displayScore !== null && displayScore !== undefined) {
         const sp = document.createElement("span");
         sp.className = "score-pill";
@@ -8029,6 +8777,12 @@ const APP_JS = `
         b.textContent = "豆瓣 ★ " + item.doubanScore;
         badges.appendChild(b);
       }
+      if (item.tmdbScore) {
+        const b = document.createElement("span");
+        b.className = "meta-pill tmdb";
+        b.textContent = "TMDB ★ " + item.tmdbScore;
+        badges.appendChild(b);
+      }
       if (item.bgmScore) {
         const b = document.createElement("span");
         b.className = "meta-pill bgm";
@@ -8081,8 +8835,7 @@ const APP_JS = `
       noteEl.classList.toggle("empty", !item.note);
       setDetailNoteEditMode(false, item);
 
-      const isAnime = getItemMediaType(item) === "anime";
-      document.getElementById("detailEnrichBtn").classList.toggle("hidden", !isAnime);
+      document.getElementById("detailEnrichBtn").classList.remove("hidden");
       document.getElementById("detailPlayNowBtn").classList.remove("hidden");
       refreshDetailPlayBtn(item.id, item.title);
       document.getElementById("detailCollectWantBtn").classList.add("hidden");
@@ -8091,7 +8844,12 @@ const APP_JS = `
       document.getElementById("detailEditBtn").classList.remove("hidden");
 
       const extLink = document.getElementById("detailExtLink");
-      if (item.imdbId) {
+      if (item.tmdbId) {
+        const tKind = item.tmdbType || (getItemMediaType(item) === "movie" ? "movie" : "tv");
+        extLink.href = "https://www.themoviedb.org/" + encodeURIComponent(tKind) + "/" + encodeURIComponent(String(item.tmdbId));
+        extLink.textContent = "在 TMDB 查看条目 ↗";
+        extLink.classList.remove("hidden");
+      } else if (item.imdbId) {
         extLink.href = "https://www.imdb.com/title/" + encodeURIComponent(item.imdbId) + "/";
         extLink.textContent = "在 IMDb 查看条目 ↗";
         extLink.classList.remove("hidden");
@@ -8169,9 +8927,11 @@ const APP_JS = `
       }
       if (merged.score) {
         const b = document.createElement("span");
-        b.className = "meta-pill " + (merged.source === "cinemeta" ? "douban" : "bgm");
+        const pillCls = merged.source === "tmdb" ? "tmdb" : merged.source === "cinemeta" ? "douban" : "bgm";
+        const scorePrefix = merged.source === "tmdb" ? "TMDB ★ " : merged.source === "cinemeta" ? "IMDb ★ " : "BGM ★ ";
+        b.className = "meta-pill " + pillCls;
         b.textContent =
-          (merged.source === "cinemeta" ? "IMDb ★ " : "BGM ★ ") +
+          scorePrefix +
           merged.score +
           (merged.rank ? " (#" + merged.rank + ")" : "");
         badges.appendChild(b);
@@ -8204,7 +8964,7 @@ const APP_JS = `
         summaryEl.classList.add("empty");
       }
 
-      const saved = findSavedMatch(merged.bgmId, merged.title, merged.mediaType);
+      const saved = findSavedMatch(merged.bgmId, merged.title, merged.mediaType, merged.tmdbId);
       document.getElementById("detailCollectWantBtn").classList.toggle("hidden", Boolean(saved));
       document.getElementById("detailCollectWatchBtn").classList.toggle("hidden", Boolean(saved) || merged.mediaType === "movie");
       const goBtn = document.getElementById("detailGoSavedBtn");
@@ -8216,7 +8976,17 @@ const APP_JS = `
       const extLink = document.getElementById("detailExtLink");
       if (merged.url) {
         extLink.href = merged.url;
-        extLink.textContent = merged.source === "cinemeta" ? "在 IMDb 查看条目 ↗" : "在 Bangumi 查看条目 ↗";
+        extLink.textContent =
+          merged.source === "tmdb"
+            ? "在 TMDB 查看条目 ↗"
+            : merged.source === "cinemeta"
+              ? "在 IMDb 查看条目 ↗"
+              : "在 Bangumi 查看条目 ↗";
+        extLink.classList.remove("hidden");
+      } else if (merged.tmdbId) {
+        const tKind = merged.tmdbType || (merged.mediaType === "movie" ? "movie" : "tv");
+        extLink.href = "https://www.themoviedb.org/" + encodeURIComponent(tKind) + "/" + encodeURIComponent(String(merged.tmdbId));
+        extLink.textContent = "在 TMDB 查看条目 ↗";
         extLink.classList.remove("hidden");
       } else if (merged.bgmId) {
         extLink.href = "https://bgm.tv/subject/" + encodeURIComponent(String(merged.bgmId));
@@ -9113,14 +9883,22 @@ const APP_JS = `
       // 观看历程 + 系列关系（我的片单详情同样支持）
       resetDetailSidePanels();
       loadDetailHistory(item.id);
-      if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
+      if (item.bgmId) {
+        loadSeriesRelations({ bgmId: item.bgmId, title: item.title });
+      } else if (item.tmdbId) {
+        loadSeriesRelations({
+          tmdbId: item.tmdbId,
+          tmdbType: item.tmdbType || (getItemMediaType(item) === "movie" ? "movie" : "tv"),
+          title: item.title,
+        });
+      }
       // 远程记录返回后刷新按钮文案（跨设备打开详情时第一次读不到服务端数据）
       loadRemoteProgress().then(() => {
         if (activeDetailMode === "saved" && activeDetailId === id) {
           refreshDetailPlayBtn(item.id, item.title);
         }
       }).catch(() => {});
-      if (getItemMediaType(item) === "anime" && (!item.cover || !item.summary)) {
+      if ((getItemMediaType(item) === "anime" || item.tmdbId) && (!item.cover || !item.summary)) {
         enrichOne(id, false).catch(() => {});
       }
     }
@@ -9144,11 +9922,19 @@ const APP_JS = `
 
       // 观看历程（仅当已登录且已在个人清单时加载） + 系列关系（公开元数据，无论走缓存还是网络分支都要加载）
       resetDetailSidePanels();
-      const savedForHistory = currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType) : null;
+      const savedForHistory = currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId) : null;
       if (savedForHistory) {
         loadDetailHistory(savedForHistory.id);
       }
-      if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
+      if (item.bgmId) {
+        loadSeriesRelations({ bgmId: item.bgmId, title: item.title });
+      } else if (item.tmdbId) {
+        loadSeriesRelations({
+          tmdbId: item.tmdbId,
+          tmdbType: item.tmdbType || (item.mediaType === "movie" ? "movie" : "tv"),
+          title: item.title,
+        });
+      }
 
       if (!key) {
         renderDiscoverDetail(item, null, false);
@@ -9216,6 +10002,9 @@ const APP_JS = `
       document.getElementById("fBgmRank").value = item && item.bgmRank ? String(item.bgmRank) : "";
       document.getElementById("fDoubanId").value = item && item.doubanId ? item.doubanId : "";
       document.getElementById("fDoubanScore").value = item && item.doubanScore ? String(item.doubanScore) : "";
+      document.getElementById("fTmdbId").value = item && item.tmdbId ? String(item.tmdbId) : "";
+      document.getElementById("fTmdbType").value = item && item.tmdbType ? item.tmdbType : "";
+      document.getElementById("fTmdbScore").value = item && item.tmdbScore ? String(item.tmdbScore) : "";
       document.getElementById("fTitle").value = item ? item.title : "";
       document.getElementById("fStatus").value = item ? item.status : "想看";
       document.getElementById("fRating").value = item && item.rating !== null ? String(item.rating) : "";
@@ -9539,26 +10328,37 @@ const APP_JS = `
         return;
       }
       const btn = document.getElementById("bgmSearchBtn");
+      const srcSel = document.getElementById("metaSearchSource");
+      const srcMode = srcSel ? srcSel.value : "auto";
       btn.disabled = true;
       btn.textContent = "搜索中...";
       try {
         const mt = document.getElementById("fMediaType").value || "anime";
-        const data = await api("/api/bgm/search?q=" + encodeURIComponent(q) + "&mediaType=" + encodeURIComponent(mt));
+        const data = await api(
+          "/api/bgm/search?q=" +
+            encodeURIComponent(q) +
+            "&mediaType=" +
+            encodeURIComponent(mt) +
+            "&source=" +
+            encodeURIComponent(srcMode)
+        );
         const results = data.results || [];
         bgmResultsEl.innerHTML = "";
         if (results.length === 0) {
-          showToast("未找到匹配的 Bangumi 条目");
+          showToast("未找到匹配的元数据条目");
           bgmResultsEl.classList.add("hidden");
           return;
         }
         for (const r of results) {
+          const isTmdb = r.source === "tmdb";
           const row = document.createElement("button");
           row.type = "button";
           row.className = "bgm-item";
-          if (isSafeHttpUrl(r.cover)) {
+          const thumbSrc = toDisplayCover(r.cover);
+          if (thumbSrc) {
             const img = document.createElement("img");
             img.className = "bgm-item-img";
-            img.src = r.cover;
+            img.src = thumbSrc;
             img.alt = r.title;
             img.referrerPolicy = "no-referrer";
             row.appendChild(img);
@@ -9567,22 +10367,43 @@ const APP_JS = `
           info.className = "bgm-item-info";
           const t = document.createElement("div");
           t.className = "bgm-item-title";
-          t.textContent = r.title;
+          const srcTag = document.createElement("span");
+          srcTag.className = "meta-src-tag " + (isTmdb ? "tmdb" : "bgm");
+          srcTag.textContent = isTmdb ? "TMDB" : "BGM";
+          t.append(srcTag, document.createTextNode(r.title));
           const s = document.createElement("div");
           s.className = "bgm-item-sub";
-          s.textContent = [r.airDate, r.studio, r.eps ? r.eps + "集" : "", r.bgmScore ? "★" + r.bgmScore : ""].filter(Boolean).join(" · ") || r.originalTitle;
+          const rScore = isTmdb ? r.tmdbScore ?? r.score : r.bgmScore;
+          const tagHint = Array.isArray(r.tags) && r.tags.length ? r.tags.slice(0, 2).join("/") : "";
+          s.textContent =
+            [r.airDate, r.studio || tagHint, r.eps ? r.eps + "集" : "", rScore ? "★" + rScore : ""]
+              .filter(Boolean)
+              .join(" · ") || r.originalTitle;
           info.append(t, s);
           row.appendChild(info);
-          row.addEventListener("click", () => {
+          row.addEventListener("click", async () => {
             const isCreate = !document.getElementById("itemId").value.trim();
             if (isCreate && r.title) document.getElementById("fTitle").value = r.title;
             if (isCreate && r.eps > 0) document.getElementById("fTotal").value = String(r.eps);
-            if (isCreate && !document.getElementById("fTags").value.trim() && (r.metaTags || []).length) {
-              document.getElementById("fTags").value = r.metaTags.slice(0, 4).join(", ");
+            const rTags = (r.metaTags && r.metaTags.length ? r.metaTags : r.tags) || [];
+            if (isCreate && !document.getElementById("fTags").value.trim() && rTags.length) {
+              document.getElementById("fTags").value = rTags.slice(0, 4).join(", ");
             }
-            document.getElementById("fBgmId").value = r.bgmId ? String(r.bgmId) : "";
-            document.getElementById("fBgmScore").value = r.bgmScore ? String(r.bgmScore) : "";
-            document.getElementById("fBgmRank").value = r.bgmRank ? String(r.bgmRank) : "";
+            if (isTmdb) {
+              document.getElementById("fBgmId").value = "";
+              document.getElementById("fBgmScore").value = "";
+              document.getElementById("fBgmRank").value = "";
+              document.getElementById("fTmdbId").value = r.tmdbId ? String(r.tmdbId) : "";
+              document.getElementById("fTmdbType").value = r.tmdbType || "";
+              document.getElementById("fTmdbScore").value = rScore ? String(rScore) : "";
+            } else {
+              document.getElementById("fTmdbId").value = "";
+              document.getElementById("fTmdbType").value = "";
+              document.getElementById("fTmdbScore").value = "";
+              document.getElementById("fBgmId").value = r.bgmId ? String(r.bgmId) : "";
+              document.getElementById("fBgmScore").value = r.bgmScore ? String(r.bgmScore) : "";
+              document.getElementById("fBgmRank").value = r.bgmRank ? String(r.bgmRank) : "";
+            }
             document.getElementById("fOrigTitle").value = r.originalTitle || "";
             document.getElementById("fAirDate").value = r.airDate || "";
             document.getElementById("fStudio").value = r.studio || "";
@@ -9592,6 +10413,32 @@ const APP_JS = `
             document.getElementById("fSummary").value = r.summary || "";
             bgmResultsEl.classList.add("hidden");
             showToast("已填充《" + r.title + "》资料");
+
+            if (isTmdb && r.tmdbId) {
+              try {
+                const detail = await api(
+                  "/api/discover/detail?kind=" +
+                    encodeURIComponent(mt) +
+                    "&id=" +
+                    encodeURIComponent("tmdb:" + (r.tmdbType || "tv") + ":" + r.tmdbId)
+                );
+                if (
+                  detail &&
+                  !modalBackdrop.classList.contains("hidden") &&
+                  document.getElementById("fTmdbId").value === String(r.tmdbId)
+                ) {
+                  if (isCreate && detail.episodesCount > 0) {
+                    document.getElementById("fTotal").value = String(detail.episodesCount);
+                  }
+                  if (detail.studio) document.getElementById("fStudio").value = detail.studio;
+                  if (detail.directors) document.getElementById("fDirectors").value = detail.directors;
+                  if (detail.actors) document.getElementById("fActors").value = detail.actors;
+                  if (detail.summary) document.getElementById("fSummary").value = detail.summary;
+                  if (detail.score) document.getElementById("fTmdbScore").value = String(detail.score);
+                }
+              } catch {
+              }
+            }
           });
           bgmResultsEl.appendChild(row);
         }
@@ -9600,7 +10447,7 @@ const APP_JS = `
         showToast(err.message);
       } finally {
         btn.disabled = false;
-        btn.textContent = "搜 Bangumi 填充";
+        btn.textContent = "搜索填充";
       }
     });
 
@@ -9617,6 +10464,8 @@ const APP_JS = `
       const bgmScoreRaw = document.getElementById("fBgmScore").value.trim();
       const bgmRankRaw = document.getElementById("fBgmRank").value.trim();
       const doubanScoreRaw = document.getElementById("fDoubanScore").value.trim();
+      const tmdbIdRaw = document.getElementById("fTmdbId").value.trim();
+      const tmdbScoreRaw = document.getElementById("fTmdbScore").value.trim();
       const payload = {
         mediaType: document.getElementById("fMediaType").value,
         title: document.getElementById("fTitle").value.trim(),
@@ -9638,6 +10487,9 @@ const APP_JS = `
         bgmRank: bgmRankRaw ? Number(bgmRankRaw) : null,
         doubanId: document.getElementById("fDoubanId").value.trim(),
         doubanScore: doubanScoreRaw ? Number(doubanScoreRaw) : null,
+        tmdbId: tmdbIdRaw ? Number(tmdbIdRaw) : null,
+        tmdbType: document.getElementById("fTmdbType").value.trim(),
+        tmdbScore: tmdbScoreRaw ? Number(tmdbScoreRaw) : null,
       };
       try {
         if (id) {
@@ -9777,7 +10629,7 @@ const APP_JS = `
       btn.disabled = true;
       try {
         await enrichOne(activeDetailId, true);
-        showToast("已从 Bangumi 刷新简介与封面");
+        showToast("已刷新简介与封面");
       } catch (err) {
         showToast(err.message);
       } finally {
@@ -9816,8 +10668,8 @@ const APP_JS = `
     document.getElementById("detailCollectWatchBtn").addEventListener("click", () => handleDetailCollect("在追"));
     document.getElementById("detailGoSavedBtn").addEventListener("click", () => {
       if (!activeDiscoverDetail?.base) return;
-      const { bgmId, title, mediaType } = activeDiscoverDetail.base;
-      const saved = findSavedMatch(bgmId, title, mediaType);
+      const { bgmId, tmdbId, title, mediaType } = activeDiscoverDetail.base;
+      const saved = findSavedMatch(bgmId, title, mediaType, tmdbId);
       if (!saved) return;
       activeChannel = getItemMediaType(saved);
       activeSubView = "mine";
@@ -9924,10 +10776,31 @@ const APP_JS = `
       }
     }
 
+    function syncAdminTmdbUI(tmdb) {
+      const cfg = tmdb || { configured: false, keySource: "none", mode: "tmdb", keyMask: "", hasKvKey: false };
+      const statusEl = document.getElementById("adminTmdbStatus");
+      if (statusEl) {
+        if (cfg.configured) {
+          const srcLabel = cfg.keySource === "env" ? "环境变量 Secret" : "管理后台 KV";
+          statusEl.textContent = "已配置（" + srcLabel + "：" + (cfg.keyMask || "••••") + "）";
+          statusEl.style.color = "var(--green)";
+        } else {
+          statusEl.textContent = "未配置（回退 Bangumi / Cinemeta）";
+          statusEl.style.color = "var(--muted)";
+        }
+      }
+      document.querySelectorAll("#tmdbModeSwitcher .mode-pill").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.tmdbMode === (cfg.mode || "tmdb"));
+      });
+      const clearBtn = document.getElementById("clearTmdbBtn");
+      if (clearBtn) clearBtn.classList.toggle("hidden", !cfg.hasKvKey);
+    }
+
     function renderAdminOverview(data) {
       adminOverviewData = data;
       registrationMode = data.registrationMode || "invite";
       syncAuthUI();
+      syncAdminTmdbUI(data.tmdb);
 
       document.querySelectorAll("#regModeSwitcher .mode-pill").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === registrationMode);
@@ -10150,6 +11023,107 @@ const APP_JS = `
       }
     });
 
+    function clearClientDiscoverCaches() {
+      discoverCache.clear();
+      detailCache.clear();
+      for (const ch of Object.keys(discoverState)) {
+        discoverState[ch].col = "";
+        discoverState[ch].items = [];
+        discoverState[ch].total = 0;
+        discoverState[ch].sourceNote = "";
+      }
+      if (activeSubView === "discover" && CHANNEL_CATS[activeChannel]) {
+        loadDiscover(activeChannel, false, true);
+      }
+    }
+
+    document.querySelectorAll("#tmdbModeSwitcher .mode-pill").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const nextMode = btn.dataset.tmdbMode;
+        const curMode = adminOverviewData?.tmdb?.mode || "tmdb";
+        if (!nextMode || nextMode === curMode) return;
+        try {
+          const res = await api("/api/admin/tmdb", {
+            method: "PATCH",
+            body: JSON.stringify({ tmdbMode: nextMode }),
+          });
+          adminOverviewData = { ...(adminOverviewData || {}), tmdb: res.tmdb };
+          syncAdminTmdbUI(res.tmdb);
+          clearClientDiscoverCaches();
+          const names = { tmdb: "TMDB 优先", hybrid: "混合模式", bgm: "仅 Bangumi" };
+          showToast("元数据源已切换为：" + (names[nextMode] || nextMode));
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    document.getElementById("adminTmdbForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("adminTmdbKeyInput");
+      const apiKey = input.value.trim();
+      if (!apiKey) {
+        showToast("请输入 TMDB API Key 或 Bearer Token");
+        return;
+      }
+      const btn = document.getElementById("saveTmdbBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/tmdb", {
+          method: "PATCH",
+          body: JSON.stringify({ apiKey }),
+        });
+        input.value = "";
+        adminOverviewData = { ...(adminOverviewData || {}), tmdb: res.tmdb };
+        syncAdminTmdbUI(res.tmdb);
+        clearClientDiscoverCaches();
+        showToast("TMDB 密钥已保存");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("testTmdbBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("testTmdbBtn");
+      const apiKey = document.getElementById("adminTmdbKeyInput").value.trim();
+      btn.disabled = true;
+      btn.textContent = "测试中...";
+      try {
+        const res = await api("/api/admin/tmdb/test", {
+          method: "POST",
+          body: JSON.stringify(apiKey ? { apiKey } : {}),
+        });
+        showToast("TMDB 连通成功（识别为 " + (res.keyType || "有效密钥") + "）");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "测试连通";
+      }
+    });
+
+    document.getElementById("clearTmdbBtn").addEventListener("click", async () => {
+      if (!confirm("确定清除后台保存的 TMDB 密钥？")) return;
+      const btn = document.getElementById("clearTmdbBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/tmdb", {
+          method: "PATCH",
+          body: JSON.stringify({ clearKey: true }),
+        });
+        adminOverviewData = { ...(adminOverviewData || {}), tmdb: res.tmdb };
+        syncAdminTmdbUI(res.tmdb);
+        clearClientDiscoverCaches();
+        showToast("已清除后台 TMDB 密钥");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     function openChangePwModal() {
       changePwError.textContent = "";
       changePwForm.reset();
@@ -10202,7 +11176,7 @@ const APP_JS = `
 
     document.getElementById("enrichAllBtn").addEventListener("click", async () => {
       moreMenu.classList.add("hidden");
-      showToast("正在从 Bangumi 补全动漫封面与简介...");
+      showToast("正在补全封面与简介...");
       try {
         const data = await api("/api/anime/enrich-all", {
           method: "POST",
@@ -10210,7 +11184,12 @@ const APP_JS = `
         });
         allItems = data.items || allItems;
         render();
-        showToast("已完成：本次补全了 " + (data.updated || 0) + " 部动漫资料");
+        showToast(
+          "已完成：本次补全了 " +
+            (data.updated || 0) +
+            " 部资料" +
+            (data.remaining ? "（还有 " + data.remaining + " 部可继续补全）" : "")
+        );
       } catch (err) {
         showToast(err.message);
       }
@@ -10439,15 +11418,53 @@ const APP_JS = `
       });
     }
 
-    async function loadSeriesRelations(bgmId, title) {
+    function openDiscoverByTmdbItem(relItem) {
+      const tmdbId = Number(relItem?.tmdbId || relItem?.id);
+      if (!tmdbId || tmdbId <= 0 || relItem?.isSeason) return;
+      const tmdbType = relItem.tmdbType === "movie" ? "movie" : "tv";
+      const mediaType = tmdbType === "movie" ? "movie" : "tv";
+      const saved = currentUser ? findSavedMatch(null, relItem.title || "", mediaType, tmdbId) : null;
+      if (saved) {
+        openDetail(saved.id);
+        return;
+      }
+      openDiscoverDetail({
+        source: "tmdb",
+        sourceId: "tmdb:" + tmdbType + ":" + tmdbId,
+        tmdbId,
+        tmdbType,
+        tmdbScore: relItem.score || null,
+        mediaType,
+        title: relItem.title || relItem.originalTitle || ("TMDB #" + tmdbId),
+        originalTitle: relItem.originalTitle || "",
+        cover: isSafeHttpUrl(relItem.cover) ? relItem.cover : "",
+        score: relItem.score || null,
+        airDate: relItem.airDate || "",
+        eps: relItem.eps || (tmdbType === "movie" ? 1 : 0),
+      });
+    }
+
+    async function loadSeriesRelations(refOrBgmId, maybeTitle = "") {
+      const ref =
+        refOrBgmId && typeof refOrBgmId === "object"
+          ? refOrBgmId
+          : { bgmId: refOrBgmId, title: maybeTitle };
       const section = document.getElementById("detailSeriesSection");
       const body = document.getElementById("detailSeriesBody");
-      if (!section || !body || !bgmId) return;
+      if (!section || !body || (!ref.bgmId && !ref.tmdbId)) return;
       const seq = ++detailSeriesSeq;
       section.classList.remove("hidden");
       body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">加载中...</div>';
       try {
-        const data = await api("/api/series?bgmId=" + encodeURIComponent(bgmId) + "&title=" + encodeURIComponent(title || ""));
+        const qs = ref.bgmId
+          ? "bgmId=" + encodeURIComponent(ref.bgmId) + "&title=" + encodeURIComponent(ref.title || "")
+          : "tmdbId=" +
+            encodeURIComponent(ref.tmdbId) +
+            "&tmdbType=" +
+            encodeURIComponent(ref.tmdbType || "tv") +
+            "&title=" +
+            encodeURIComponent(ref.title || "");
+        const data = await api("/api/series?" + qs);
         if (seq !== detailSeriesSeq) return;
         renderSeriesRelations(data);
       } catch (err) {
@@ -10464,6 +11481,18 @@ const APP_JS = `
         const nameHtml = name
           ? '<strong style="color:var(--text);font-weight:650;">《' + escapeHtml(name) + "》</strong> "
           : "该条目";
+        if (data.source === "tmdb" && data.tmdbId) {
+          const safeTmdbId = Number(data.tmdbId) || 0;
+          const safeKind = data.tmdbType === "movie" ? "movie" : "tv";
+          body.innerHTML =
+            '<div class="series-empty">' +
+            '<div class="series-empty-icon">🔗</div>' +
+            '<div class="series-empty-title">未找到 ' + nameHtml + "的系列合集</div>" +
+            '<div class="series-empty-desc">TMDB 条目 <span style="font-family:monospace;color:var(--text);">#' + safeTmdbId + "</span> 暂无系列合集或分季信息。</div>" +
+            '<a class="series-empty-link" href="https://www.themoviedb.org/' + safeKind + "/" + safeTmdbId + '" target="_blank" rel="noopener noreferrer">在 TMDB 上查看该条目 ↗</a>' +
+            "</div>";
+          return;
+        }
         const safeBgmId = Number(data.bgmId) || 0;
         body.innerHTML =
           '<div class="series-empty">' +
@@ -10480,6 +11509,7 @@ const APP_JS = `
         : Object.keys(groups);
       const relationColor = {
         "前传": "#8b5cf6", "续集": "#3b82f6", "番外篇": "#10b981", "衍生": "#f59e0b",
+        "系列合集": "#0d9488", "分季列表": "#6366f1",
         "书籍": "#0ea5e9", "片头曲": "#ec4899", "片尾曲": "#f43f5e", "其他": "#6b7280",
       };
       const typeIcon = { 1: "📖", 2: "📺", 3: "🎵", 4: "🎮", 6: "🎬" };
@@ -10494,9 +11524,10 @@ const APP_JS = `
         const color = relationColor[rel] || "#6b7280";
         html += '<div class="series-group">';
         html += '<div class="series-group-title"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + ';margin-right:6px;"></span>' + escapeHtml(rel) + "（" + items.length + "）</div>";
-        for (const item of items) {
-          const itemId = Number(item.id) || 0;
-          itemMap.set(String(itemId), item);
+        for (let idx = 0; idx < items.length; idx++) {
+          const item = items[idx];
+          const itemKey = String(item.source === "tmdb" ? "tmdb_" + idx + "_" + (item.id || item.tmdbId || 0) : Number(item.id) || 0);
+          itemMap.set(itemKey, item);
           const safeCover = isSafeHttpUrl(item.cover) ? escapeHtml(toDisplayCover(item.cover)) : "";
           const coverHtml = safeCover
             ? '<div class="series-item-cover"><img src="' + safeCover + '" alt="" referrerpolicy="no-referrer" loading="lazy" class="series-cover-img"></div>'
@@ -10505,8 +11536,11 @@ const APP_JS = `
           if (item.score) metaParts.push('<span class="series-item-score">★ ' + escapeHtml(item.score) + "</span>");
           if (item.airDate) metaParts.push('<span class="series-item-date">' + escapeHtml(item.airDate) + "</span>");
           if (item.eps) metaParts.push('<span class="series-item-eps">' + Number(item.eps) + " 集</span>");
-          if (item.subjectType !== 2) metaParts.push('<span class="series-item-kind">' + (typeIcon[item.subjectType] || "") + " " + ({ 1: "书籍", 3: "音乐", 4: "游戏", 6: "三次元" }[item.subjectType] || "其他") + "</span>");
-          html += '<div class="series-item' + (item.indirect ? " series-item-indirect" : "") + '" data-bgm-id="' + itemId + '">';
+          if (item.subjectType !== 2 && !item.isSeason) {
+            metaParts.push('<span class="series-item-kind">' + (typeIcon[item.subjectType] || "") + " " + ({ 1: "书籍", 3: "音乐", 4: "游戏", 6: "三次元" }[item.subjectType] || "其他") + "</span>");
+          }
+          const extraStyle = item.isSeason ? ' style="cursor:default;"' : "";
+          html += '<div class="series-item' + (item.indirect ? " series-item-indirect" : "") + '" data-rel-key="' + escapeHtml(itemKey) + '"' + extraStyle + ">";
           html += coverHtml;
           html += '<div class="series-item-info">';
           html += '<div class="series-item-title">' + escapeHtml(item.title || item.originalTitle || "未知") + "</div>";
@@ -10524,8 +11558,13 @@ const APP_JS = `
       body.innerHTML = html;
       body.querySelectorAll(".series-item").forEach((el) => {
         el.addEventListener("click", () => {
-          const id = el.dataset.bgmId;
-          if (id) openDiscoverByBgmId(parseInt(id, 10), itemMap.get(String(id)) || null);
+          const relItem = itemMap.get(el.dataset.relKey || "");
+          if (!relItem || relItem.isSeason) return;
+          if (relItem.source === "tmdb") {
+            openDiscoverByTmdbItem(relItem);
+          } else if (relItem.id) {
+            openDiscoverByBgmId(Number(relItem.id), relItem);
+          }
         });
       });
       body.querySelectorAll(".series-cover-img").forEach((img) => {
@@ -10790,7 +11829,10 @@ export default {
           },
         });
       }
-      const authCfg = await readAuthConfig(env);
+      const [authCfg, rt] = await Promise.all([
+        readAuthConfig(env),
+        resolveTmdbRuntime(env),
+      ]);
       return jsonResponse({
         ok: true,
         storage: "kv",
@@ -10798,6 +11840,9 @@ export default {
         aiBound: Boolean(env.AI),
         passwordConfigured: Boolean(env.ACCESS_PASSWORD),
         registrationMode: authCfg.registrationMode,
+        tmdbConfigured: rt.configured,
+        tmdbMode: rt.mode,
+        tmdbKeySource: rt.keySource,
       });
     }
 
@@ -10966,7 +12011,7 @@ export default {
         }
         if (
           target.protocol !== "https:" ||
-          !/^(img\d+\.doubanio\.com|lain\.bgm\.tv)$/i.test(target.hostname)
+          !/^(img\d+\.doubanio\.com|lain\.bgm\.tv|image\.tmdb\.org)$/i.test(target.hostname)
         ) {
           return jsonResponse({ error: "不支持的图片域名" }, 400);
         }
@@ -11020,22 +12065,35 @@ export default {
 
       if (pathname === "/api/discover/list" && method === "GET") {
         const collection = (url.searchParams.get("collection") || "").trim();
-        if (!DISCOVER_COLLECTIONS[collection]) {
+        const colMeta = DISCOVER_COLLECTIONS[collection];
+        if (!colMeta) {
           return jsonResponse({ error: "无效的榜单类型" }, 400);
         }
         const start = sanitizeInt(url.searchParams.get("start"), 0, 0, 500);
         const count = sanitizeInt(url.searchParams.get("count"), 18, 1, 30);
         const refresh = Boolean(user) && url.searchParams.get("refresh") === "1";
+        const rt = await resolveTmdbRuntime(env);
+        const useTmdb = rt.useTmdbFor(colMeta.mediaType);
         const edgeCache = typeof caches !== "undefined" ? caches.default : null;
         const edgeKey = new Request(
-          `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}`
+          `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}&src=${useTmdb ? "tmdb" : "bgm"}`
         );
         if (!refresh && edgeCache) {
           const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
           if (edgeHit) return edgeHit;
         }
         try {
-          const data = await fetchBgmDiscoverList(env, collection, start, count, refresh);
+          let data = null;
+          if (useTmdb) {
+            try {
+              data = await fetchTmdbDiscoverList(env, collection, colMeta, start, count, refresh);
+            } catch {
+              data = null;
+            }
+          }
+          if (!data) {
+            data = await fetchBgmDiscoverList(env, collection, start, count, refresh);
+          }
           const bodyStr = JSON.stringify(data);
           const hasItems = Array.isArray(data?.items) && data.items.length > 0;
           const cacheHeader = hasItems
@@ -11072,7 +12130,7 @@ export default {
       if (pathname === "/api/discover/detail" && method === "GET") {
         const kind = (url.searchParams.get("kind") || "").trim();
         const id = (url.searchParams.get("id") || "").trim();
-        if (!VALID_MEDIA_TYPES.includes(kind) || !/^(\d+|tt\d+)$/i.test(id)) {
+        if (!VALID_MEDIA_TYPES.includes(kind) || !/^(\d+|tt\d+|tmdb:(?:movie|tv):\d+)$/i.test(id)) {
           return jsonResponse({ error: "无效的影视参数" }, 400);
         }
         const edgeCache = typeof caches !== "undefined" ? caches.default : null;
@@ -11084,9 +12142,12 @@ export default {
           if (edgeHit) return edgeHit;
         }
         try {
-          const detail = /^tt\d+$/i.test(id)
-            ? await fetchCinemetaDetail(env, kind, id)
-            : await fetchBgmDiscoverDetail(env, kind, id);
+          const tmdbMatch = /^tmdb:(movie|tv):(\d+)$/i.exec(id);
+          const detail = tmdbMatch
+            ? await fetchTmdbDetail(env, kind, tmdbMatch[1].toLowerCase(), Number(tmdbMatch[2]))
+            : /^tt\d+$/i.test(id)
+              ? await fetchCinemetaDetail(env, kind, id)
+              : await fetchBgmDiscoverDetail(env, kind, id);
           const bodyStr = JSON.stringify(detail);
           const cacheHeader = "public, max-age=600, stale-while-revalidate=3600";
           if (detail && detail.title && edgeCache) {
@@ -11119,9 +12180,85 @@ export default {
 
       if (pathname === "/api/series" && method === "GET") {
         const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
-        if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
+        const tmdbId = sanitizePositiveIntOrNull(url.searchParams.get("tmdbId"));
+        const rawTmdbType = (url.searchParams.get("tmdbType") || "tv").trim().toLowerCase();
+        const tmdbType = rawTmdbType === "movie" ? "movie" : "tv";
+        if (!bgmId && !tmdbId) return jsonResponse({ error: "缺少 Bangumi 或 TMDB ID" }, 400);
         const subjectTitle = sanitizeText(url.searchParams.get("title") || "", 120);
         const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+
+        if (!bgmId && tmdbId) {
+          const edgeKey = new Request(`${url.origin}/__edge_cache__/series?tmdbType=${tmdbType}&tmdbId=${tmdbId}`);
+          if (edgeCache) {
+            const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+            if (edgeHit) {
+              const cachedPayload = await edgeHit.json().catch(() => null);
+              if (cachedPayload) {
+                return jsonResponse(
+                  { ...cachedPayload, subjectTitle: subjectTitle || cachedPayload.subjectTitle || "" },
+                  200,
+                  { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "HIT" }
+                );
+              }
+            }
+          }
+          const kvCacheKey = `cache_tmdb_series_v1_${tmdbType}_${tmdbId}`;
+          if (env.ANIME_KV) {
+            const kvCached = await env.ANIME_KV.get(kvCacheKey, "json").catch(() => null);
+            if (kvCached && typeof kvCached === "object" && Array.isArray(kvCached.relations)) {
+              const bodyStr = JSON.stringify(kvCached);
+              if (edgeCache) {
+                const toStore = new Response(bodyStr, {
+                  status: 200,
+                  headers: {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+                  },
+                });
+                if (ctx && typeof ctx.waitUntil === "function") {
+                  ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+                } else {
+                  await edgeCache.put(edgeKey, toStore).catch(() => {});
+                }
+              }
+              return jsonResponse(
+                { ...kvCached, subjectTitle: subjectTitle || kvCached.subjectTitle || "" },
+                200,
+                { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "KV-HIT" }
+              );
+            }
+          }
+          try {
+            const cacheablePayload = await fetchTmdbSeries(env, tmdbType, tmdbId);
+            if (env.ANIME_KV) {
+              const kvWrite = env.ANIME_KV.put(kvCacheKey, JSON.stringify(cacheablePayload), { expirationTtl: 86400 }).catch(() => {});
+              if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(kvWrite);
+              else await kvWrite;
+            }
+            if (edgeCache) {
+              const toStore = new Response(JSON.stringify(cacheablePayload), {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+                },
+              });
+              if (ctx && typeof ctx.waitUntil === "function") {
+                ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+              } else {
+                await edgeCache.put(edgeKey, toStore).catch(() => {});
+              }
+            }
+            return jsonResponse(
+              { ...cacheablePayload, subjectTitle: subjectTitle || cacheablePayload.subjectTitle || "" },
+              200,
+              { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
+            );
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 502);
+          }
+        }
+
         const edgeKey = new Request(`${url.origin}/__edge_cache__/series?bgmId=${bgmId}`);
         if (edgeCache) {
           const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
@@ -11344,10 +12481,12 @@ export default {
         }
 
         if (pathname === "/api/admin/overview" && method === "GET") {
-          const [authCfg, invites, usersIndex] = await Promise.all([
+          const [authCfg, invites, usersIndex, metaCfg, rt] = await Promise.all([
             readAuthConfig(env),
             readInvites(env),
             readUsersIndex(env),
+            readMetaConfig(env),
+            resolveTmdbRuntime(env),
           ]);
           const users = (
             await Promise.all(
@@ -11370,7 +12509,75 @@ export default {
             registrationMode: authCfg.registrationMode,
             invites,
             users,
+            tmdb: {
+              configured: rt.configured,
+              keySource: rt.keySource,
+              mode: rt.mode,
+              keyMask: maskSecretKey(rt.apiKey),
+              hasKvKey: Boolean(metaCfg.tmdbApiKey),
+            },
           });
+        }
+
+        if (pathname === "/api/admin/tmdb" && method === "PATCH") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const cur = await readMetaConfig(env);
+          let nextMode = cur.tmdbMode;
+          if (body.tmdbMode !== undefined) {
+            if (!VALID_TMDB_MODES.includes(body.tmdbMode)) {
+              return jsonResponse({ error: "无效的元数据源模式" }, 400);
+            }
+            nextMode = body.tmdbMode;
+          }
+          let nextKey = cur.tmdbApiKey;
+          if (body.clearKey === true) {
+            nextKey = "";
+          } else if (typeof body.apiKey === "string") {
+            const trimmed = body.apiKey.trim();
+            if (trimmed) {
+              if (trimmed.length > 512 || /\s/.test(trimmed)) {
+                return jsonResponse({ error: "TMDB 密钥格式无效（不应包含空格或换行）" }, 400);
+              }
+              nextKey = trimmed;
+            }
+          }
+          await writeMetaConfig(env, { tmdbApiKey: nextKey, tmdbMode: nextMode });
+          const rt = await resolveTmdbRuntime(env);
+          return jsonResponse({
+            ok: true,
+            tmdb: {
+              configured: rt.configured,
+              keySource: rt.keySource,
+              mode: rt.mode,
+              keyMask: maskSecretKey(rt.apiKey),
+              hasKvKey: Boolean(nextKey),
+            },
+          });
+        }
+
+        if (pathname === "/api/admin/tmdb/test" && method === "POST") {
+          const body = (await parseJsonBody(request)) || {};
+          const rt = await resolveTmdbRuntime(env);
+          const candidate = typeof body.apiKey === "string" && body.apiKey.trim()
+            ? body.apiKey.trim()
+            : rt.apiKey;
+          if (!candidate) {
+            return jsonResponse({ ok: false, error: "请先输入或保存 TMDB 密钥" }, 400);
+          }
+          if (candidate.length > 512 || /\s/.test(candidate)) {
+            return jsonResponse({ ok: false, error: "TMDB 密钥格式无效（不应包含空格或换行）" }, 400);
+          }
+          try {
+            await tmdbFetch(env, "/configuration", {}, candidate);
+            const isBearer = candidate.includes(".") || candidate.length > 50;
+            return jsonResponse({
+              ok: true,
+              keyType: isBearer ? "v4 Bearer Token" : "v3 API Key",
+            });
+          } catch (err) {
+            return jsonResponse({ ok: false, error: err.message || "TMDB 连通性测试失败" }, 502);
+          }
         }
 
         if (pathname === "/api/admin/settings" && method === "PATCH") {
@@ -11484,19 +12691,50 @@ export default {
         return jsonResponse({ error: "Not Found" }, 404);
       }
 
-      if (pathname === "/api/bgm/search" && method === "GET") {
+      if ((pathname === "/api/bgm/search" || pathname === "/api/meta/search") && method === "GET") {
         const q = (url.searchParams.get("q") || "").trim();
         const mt = (url.searchParams.get("mediaType") || "anime").trim();
-        if (!q) return jsonResponse({ results: [] });
+        const source = (url.searchParams.get("source") || "auto").trim();
+        if (!q) return jsonResponse({ results: [], provider: "bgm", tmdbConfigured: false });
+        const rt = await resolveTmdbRuntime(env);
+        if (source === "tmdb" && !rt.configured) {
+          return jsonResponse({ error: "未配置 TMDB 密钥，请先在管理后台或 Worker Secret 中配置" }, 400);
+        }
+        const wantTmdb = source === "tmdb" || (source === "auto" && rt.useTmdbFor(mt));
         try {
+          if (wantTmdb) {
+            try {
+              const tmdbResults = await searchTmdb(env, q, 6, mt);
+              if (source === "tmdb" || tmdbResults.length > 0) {
+                const translated = await Promise.all(
+                  tmdbResults.map(async (r) => ({
+                    ...r,
+                    summary: await ensureChineseSummary(env, r.summary),
+                  }))
+                );
+                return jsonResponse({
+                  results: translated,
+                  provider: "tmdb",
+                  tmdbConfigured: rt.configured,
+                });
+              }
+            } catch (err) {
+              if (source === "tmdb") throw err;
+            }
+          }
           const results = await searchBgm(q, 6, mt);
           const translated = await Promise.all(
             results.map(async (r) => ({
               ...r,
+              source: "bgm",
               summary: await ensureChineseSummary(env, r.summary),
             }))
           );
-          return jsonResponse({ results: translated });
+          return jsonResponse({
+            results: translated,
+            provider: "bgm",
+            tmdbConfigured: rt.configured,
+          });
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
@@ -11579,12 +12817,16 @@ export default {
       if (pathname === "/api/anime/enrich-all" && method === "POST") {
         const body = (await parseJsonBody(request)) || {};
         const force = Boolean(body.force);
-        const items = await readAnimeList(env, user);
+        const [items, rt] = await Promise.all([
+          readAnimeList(env, user),
+          resolveTmdbRuntime(env),
+        ]);
         const pendingIndexes = [];
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
-          if ((item.mediaType || "anime") !== "anime") continue;
-          if (!force && item.cover && item.summary && item.studio && item.airDate) continue;
+          const mt = item.mediaType || "anime";
+          if (mt !== "anime" && !rt.useTmdbFor(mt)) continue;
+          if (!force && item.cover && item.summary && (item.studio || item.directors) && item.airDate) continue;
           pendingIndexes.push(i);
         }
         const batchIndexes = pendingIndexes.slice(0, 12);
@@ -11598,7 +12840,7 @@ export default {
             slice.map(async (idx) => {
               const item = nextItems[idx];
               try {
-                const meta = await resolveItemMeta(item);
+                const meta = await resolveItemMeta(env, rt, item);
                 if (!meta) return;
                 const merged = mergeBgmMetadata(item, meta, force);
                 if (merged.summary) {
@@ -11611,7 +12853,10 @@ export default {
                   merged.airDate !== item.airDate ||
                   merged.directors !== item.directors ||
                   merged.actors !== item.actors ||
-                  merged.bgmId !== item.bgmId
+                  merged.bgmId !== item.bgmId ||
+                  merged.tmdbId !== item.tmdbId ||
+                  merged.tmdbScore !== item.tmdbScore ||
+                  merged.imdbId !== item.imdbId
                 ) {
                   nextItems[idx] = merged;
                   updatedCount++;
@@ -11690,9 +12935,11 @@ export default {
         if (isEnrich && method === "POST") {
           const body = (await parseJsonBody(request)) || {};
           try {
-            const meta = await resolveItemMeta(items[idx], body.bgmId);
+            const rt = await resolveTmdbRuntime(env);
+            const explicitTmdb = body.tmdbId ? { tmdbId: body.tmdbId, tmdbType: body.tmdbType } : null;
+            const meta = await resolveItemMeta(env, rt, items[idx], body.bgmId, explicitTmdb);
             if (!meta) {
-              return jsonResponse({ error: "未在 Bangumi 匹配到条目" }, 404);
+              return jsonResponse({ error: "未匹配到元数据条目" }, 404);
             }
             const merged = mergeBgmMetadata(items[idx], meta, Boolean(body.force));
             if (merged.summary) {

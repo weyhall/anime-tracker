@@ -15,9 +15,9 @@
 - 点击海报卡片即可展开详情弹窗，查看评分、制作/演职信息、中文简介并一键加入个人片单。
 
 ### 2. 多级容错数据源与自动中文翻译
-- **Bangumi + Cinemeta 多源容错**：优先请求 Bangumi API（`POST /v0/search/subjects`、官方 `GET /v0/subjects` 目录回退及 `/calendar`），并在异常时自动切换 Cinemeta 兜底。
+- **TMDB + Bangumi + Cinemeta 多源协同与容错**：支持接入 TMDB v3 接口（自动识别 v3 API Key 与 v4 Read Access Token），可在管理后台切换 **TMDB 优先 / 混合模式（影视用 TMDB，动漫用 Bangumi）/ 仅 Bangumi**；未配置密钥或上游异常时无缝回退到 Bangumi 与 Cinemeta。
 - **Workers AI 自动翻译**：绑定 `AI`（`@cf/meta/m2m100-1.2b`）将英文/日文外语简介自动译为中文（支持 MyMemory 回退与 KV 30 天缓存）。
-- **图片反盗链代理**：内置 `/api/img` 安全图片代理（仅放行 `lain.bgm.tv` 与 `img*.doubanio.com`）。
+- **图片反盗链代理**：内置 `/api/img` 安全图片代理（仅放行 `lain.bgm.tv`、`img*.doubanio.com` 与 `image.tmdb.org`）。
 
 ### 3. 个人追番片单管理
 - 支持 **在追 / 想看 / 已看完 / 搁置** 四种状态筛选与一键切换。
@@ -88,8 +88,9 @@ anime-tracker/
 ### Cloudflare 资源绑定
 | 绑定名 | 类型 | 是否必选 | 用途 |
 | --- | --- | --- | --- |
-| `ANIME_KV` | KV Namespace | 必选 | 存储用户账号、邀请码、个人片单、榜单/详情/翻译缓存与站内排行缓存 |
+| `ANIME_KV` | KV Namespace | 必选 | 存储用户账号、邀请码、个人片单、TMDB 配置、榜单/详情/翻译缓存与站内排行缓存 |
 | `ACCESS_PASSWORD` | Worker Secret | 必选 | 管理员 `admin` 登录密码，同时作为会话 Cookie 的 HMAC 签名密钥 |
+| `TMDB_API_KEY` | Worker Secret | 可选 | TMDB v3 API Key 或 v4 Read Access Token（优先级高于管理后台保存的密钥） |
 | `AI` | Workers AI | 可选 | 使用 `@cf/meta/m2m100-1.2b` 自动将外文简介翻译为中文 |
 
 ---
@@ -120,6 +121,8 @@ wrangler kv namespace create ANIME_KV
 ### 4. 配置管理员密码 Secret 并部署
 ```bash
 wrangler secret put ACCESS_PASSWORD
+# 可选：配置 TMDB 密钥（也可部署后用 admin 登录后台图形化填写并测试连通性）
+wrangler secret put TMDB_API_KEY
 wrangler deploy
 ```
 部署完成后，访问分配的 `*.workers.dev` 域名（或已绑定的自定义域名），点击右上角登录图标输入用户名 `admin` 与刚设置的 `ACCESS_PASSWORD` 即可进入管理后台。
@@ -138,7 +141,8 @@ wrangler deploy
 | `POST /api/register` | 新用户注册（按后台配置校验开放/邀请码/关闭模式） |
 | `POST /api/logout` | 退出登录并清除会话 Cookie |
 | `GET /api/discover/list` | 获取指定频道与子榜单列表（Edge Cache + KV 缓存） |
-| `GET /api/discover/detail` | 获取 Bangumi / Cinemeta 条目详情（自动翻译中文简介） |
+| `GET /api/discover/detail` | 获取 TMDB / Bangumi / Cinemeta 条目详情（自动翻译中文简介） |
+| `GET /api/series` | 获取 Bangumi 系列关联或 TMDB 电影合集/剧集分季 |
 | `GET /api/img` | 受信海报图片反盗链代理 |
 
 ### 受限功能（需登录，游客返回 `401`）
@@ -156,10 +160,10 @@ wrangler deploy
 | `POST /api/anime` | 新增片单条目 |
 | `PATCH /api/anime/:id` | 更新条目状态、进度、评分、标签或短评 |
 | `DELETE /api/anime/:id` | 删除指定条目 |
-| `POST /api/anime/:id/enrich` | 从 Bangumi 拉取并补全单条元数据 |
-| `POST /api/anime/enrich-all` | 批量补全片单内缺失的动漫元数据 |
+| `POST /api/anime/:id/enrich` | 从 TMDB 或 Bangumi 拉取并补全单条元数据 |
+| `POST /api/anime/enrich-all` | 批量补全片单内缺失的封面与简介等元数据 |
 | `POST /api/anime/import` | 导入片单 JSON 数据 |
-| `GET /api/bgm/search` | 搜索 Bangumi 条目并返回中文简介 |
+| `GET /api/bgm/search` | 搜索 TMDB / Bangumi 条目并返回中文简介（支持 `source=auto\|tmdb\|bgm`） |
 | `POST /api/account/password` | 普通用户修改个人登录密码 |
 
 ### 管理员后台（需 `admin` 角色）
@@ -171,6 +175,8 @@ wrangler deploy
 | `DELETE /api/admin/invites/:code` | 删除指定邀请码 |
 | `PATCH /api/admin/users/:username` | 启用/禁用用户或重置用户密码 |
 | `DELETE /api/admin/users/:username` | 删除用户及其个人片单并刷新排行缓存 |
+| `PATCH /api/admin/tmdb` | 配置或清除后台 TMDB 密钥，切换元数据源模式（`tmdb` / `hybrid` / `bgm`） |
+| `POST /api/admin/tmdb/test` | 测试 TMDB 密钥连通性并识别密钥类型 |
 
 ---
 
