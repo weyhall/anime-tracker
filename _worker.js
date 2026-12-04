@@ -5006,6 +5006,12 @@ const APP_CSS = `
     .series-item-meta { display: flex; gap: 8px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
     .series-item-score { color: #f59e0b; font-weight: 600; }
     .series-item-type { font-size: 10px; padding: 2px 7px; border-radius: 999px; color: #fff; flex-shrink: 0; font-weight: 600; }
+    .series-empty { padding: 20px 14px; text-align: center; border: 1px dashed var(--border); border-radius: 12px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .series-empty-icon { font-size: 22px; line-height: 1; opacity: 0.55; }
+    .series-empty-title { font-size: 13px; font-weight: 650; color: var(--text); line-height: 1.5; }
+    .series-empty-desc { font-size: 11.5px; color: var(--muted); line-height: 1.65; }
+    .series-empty-link { font-size: 11.5px; color: var(--accent); text-decoration: none; margin-top: 4px; }
+    .series-empty-link:hover { text-decoration: underline; }
 
     @media (max-width: 760px) {
       .container { padding: 12px 12px calc(94px + env(safe-area-inset-bottom, 0px)); }
@@ -10360,7 +10366,17 @@ const APP_JS = `
       const body = document.getElementById("detailSeriesBody");
       if (!body) return;
       if (!data.hasRelations) {
-        body.innerHTML = '<div style="padding:16px 12px;text-align:center;color:var(--muted);font-size:12px;line-height:1.6;">Bangumi 未收录该条目的系列关系数据。<br>部分冷门条目可能没有关联信息。</div>';
+        const name = data.subjectTitle || data.subjectName || "";
+        const nameHtml = name
+          ? '<strong style="color:var(--text);font-weight:650;">《' + name + "》</strong> "
+          : "该条目";
+        body.innerHTML =
+          '<div class="series-empty">' +
+          '<div class="series-empty-icon">🔗</div>' +
+          '<div class="series-empty-title">未找到 ' + nameHtml + "的系列关系</div>" +
+          '<div class="series-empty-desc">Bangumi 条目 <span style="font-family:monospace;color:var(--text);">#' + data.bgmId + "</span> 的关联作品列表为空。<br>可能是独立作品，或 Bangumi 尚未收录其续作/前作/外传信息。</div>" +
+          '<a class="series-empty-link" href="https://bgm.tv/subject/' + data.bgmId + '" target="_blank" rel="noopener noreferrer">在 Bangumi 上查看该条目 ↗</a>' +
+          "</div>";
         return;
       }
       const groups = data.groups || {};
@@ -11331,7 +11347,14 @@ export default {
             if (!groups[label]) groups[label] = [];
             groups[label].push(r);
           }
-          return jsonResponse({ bgmId, relations, groups, hasRelations: relations.length > 0 });
+          const subjectTitle = sanitizeText(subj.name_cn || subj.name || "", 120);
+          const subjectName = sanitizeText(subj.name || "", 150);
+          return jsonResponse({
+            bgmId, relations, groups,
+            hasRelations: relations.length > 0,
+            subjectTitle,
+            subjectName,
+          });
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
