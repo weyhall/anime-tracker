@@ -826,6 +826,7 @@ async function fetchBgmById(bgmId) {
       Accept: "application/json",
       "User-Agent": BGM_UA,
     },
+    signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) {
     if (res.status === 404) return null;
@@ -1863,10 +1864,15 @@ async function applyHistoryCommand(env, uid, itemId, item, command) {
     const last = [...history.events].reverse().find((e) => e.action !== "undo");
     if (!last) throw new Error("没有可撤销的操作");
     if (last.action === "start-rewatch") {
-      const rewatchRound = history.rounds.find((r) => r.roundNumber === history.rounds.length && r.isCurrent);
-      if (rewatchRound) rewatchRound.voided = true;
-      const prev = history.rounds.find((r) => r.isCurrent && !r.voided && r.roundNumber < (rewatchRound?.roundNumber || Infinity));
-      if (prev) prev.isCurrent = true;
+      const rewatchRound = [...history.rounds].reverse().find((r) => !r.voided && r.isCurrent);
+      if (rewatchRound) {
+        rewatchRound.isCurrent = false;
+        rewatchRound.voided = true;
+        const prev = [...history.rounds]
+          .reverse()
+          .find((r) => !r.voided && r.roundNumber < rewatchRound.roundNumber);
+        if (prev) prev.isCurrent = true;
+      }
     }
     history.events.push({ version: history.revision + 1, action: "undo", source: command.source || "ui", occurredOn: "", note: "", recordedAt: new Date().toISOString(), operationId: opId, targetRevision: last.version });
   } else {
@@ -1884,7 +1890,11 @@ function buildAnnualReview(history, item, year) {
   let activityFacts = 0, notes = 0, completedRounds = 0, ratingSum = 0, ratingCount = 0;
   const monthUnknown = { facts: 0, works: new Set() };
   for (const ev of history.events) {
-    if (ev.action === "note" || ev.action === "memory") { notes++; continue; }
+    if (ev.action === "note" || ev.action === "memory") {
+      const evYear = String(ev.occurredOn || ev.recordedAt || "").slice(0, 4);
+      if (evYear === String(yearNum)) notes++;
+      continue;
+    }
     if (!ev.occurredOn) continue;
     const yearPart = ev.occurredOn.slice(0, 4);
     if (yearPart !== String(yearNum)) continue;
@@ -1900,10 +1910,15 @@ function buildAnnualReview(history, item, year) {
     if (r.voided) continue;
     if (r.status === "已看完" && r.rating) { ratingSum += Number(r.rating); ratingCount++; }
   }
+  const worksSet = new Set();
+  for (const m of months) {
+    for (const w of m.works) worksSet.add(w);
+  }
+  for (const w of monthUnknown.works) worksSet.add(w);
   return {
     year: String(yearNum),
     months: months.map((m) => ({ month: m.month, facts: m.facts, works: m.works.size })),
-    summary: { activityFacts, notes, works: new Set([...months.reduce((s, m) => { s.add(...m.works); return s; }, new Set()), ...monthUnknown.works]).size, completedRounds, avgRating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null, ratingCount },
+    summary: { activityFacts, notes, works: worksSet.size, completedRounds, avgRating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null, ratingCount },
     monthUnknown: { facts: monthUnknown.facts, works: monthUnknown.works.size },
   };
 }
@@ -5973,6 +5988,7 @@ const APP_JS = `
     const detailCache = new Map();
     let rankingDirtyBypass = false;
     let detailReqSeq = 0;
+    let detailSeriesSeq = 0;
     let activeRankMode = "all";
     let activeRankType = "all";
     let activeStatus = "全部";
@@ -6036,6 +6052,7 @@ const APP_JS = `
     const randomPickBtn = document.getElementById("randomPickBtn");
     const detailBackdrop = document.getElementById("detailBackdrop");
     const modalBackdrop = document.getElementById("modalBackdrop");
+    const annualReviewBackdrop = document.getElementById("annualReviewBackdrop");
     const animeForm = document.getElementById("animeForm");
     const bgmResultsEl = document.getElementById("bgmResults");
     const moreMenu = document.getElementById("moreMenu");
@@ -6048,6 +6065,15 @@ const APP_JS = `
         hash = (hash * 31 + title.charCodeAt(i)) >>> 0;
       }
       return CARD_PALETTES[hash % CARD_PALETTES.length];
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
     function debounce(fn, wait = 120) {
@@ -6148,7 +6174,8 @@ const APP_JS = `
         !modalBackdrop.classList.contains("hidden") ||
         !authBackdrop.classList.contains("hidden") ||
         !adminBackdrop.classList.contains("hidden") ||
-        !changePwBackdrop.classList.contains("hidden");
+        !changePwBackdrop.classList.contains("hidden") ||
+        (annualReviewBackdrop && !annualReviewBackdrop.classList.contains("hidden"));
       document.body.classList.toggle("modal-open", anyOpen);
     }
 
@@ -7943,6 +7970,7 @@ const APP_JS = `
     // 每次打开详情先清空「观看历程 / 系列关系」，避免残留上一条内容
     function resetDetailSidePanels() {
       detailHistorySeq++;
+      detailSeriesSeq++;
       const hs = document.getElementById("detailHistorySection");
       const ht = document.getElementById("detailHistoryTimeline");
       if (hs) hs.classList.add("hidden");
@@ -9114,9 +9142,12 @@ const APP_JS = `
       };
       loadRemoteProgress().then(syncBtn).catch(() => {});
 
-      // 观看历程 + 系列关系：无论走缓存还是网络分支都要加载
+      // 观看历程（仅当已登录且已在个人清单时加载） + 系列关系（公开元数据，无论走缓存还是网络分支都要加载）
       resetDetailSidePanels();
-      loadDetailHistory(item.bgmId ? String(item.bgmId) : item.id);
+      const savedForHistory = currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType) : null;
+      if (savedForHistory) {
+        loadDetailHistory(savedForHistory.id);
+      }
       if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
 
       if (!key) {
@@ -9796,6 +9827,10 @@ const APP_JS = `
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (annualReviewBackdrop && !annualReviewBackdrop.classList.contains("hidden")) {
+          closeAnnualReview();
+          return;
+        }
         if (!changePwBackdrop.classList.contains("hidden")) {
           closeChangePwModal();
           return;
@@ -9826,7 +9861,8 @@ const APP_JS = `
           !detailBackdrop.classList.contains("hidden") ||
           !authBackdrop.classList.contains("hidden") ||
           !adminBackdrop.classList.contains("hidden") ||
-          !changePwBackdrop.classList.contains("hidden");
+          !changePwBackdrop.classList.contains("hidden") ||
+          (annualReviewBackdrop && !annualReviewBackdrop.classList.contains("hidden"));
         if (!inField && !modalOpen && !appView.classList.contains("hidden")) {
           e.preventDefault();
           if (activeChannel === "ranking" && currentUser && rankingFilterInput) rankingFilterInput.focus();
@@ -10276,6 +10312,7 @@ const APP_JS = `
     let detailHistorySeq = 0;
 
     async function loadDetailHistory(itemId) {
+      if (!currentUser || !itemId) return;
       const seq = ++detailHistorySeq;
       const section = document.getElementById("detailHistorySection");
       const timeline = document.getElementById("detailHistoryTimeline");
@@ -10349,7 +10386,15 @@ const APP_JS = `
     async function startRewatch(itemId) {
       if (!currentUser) { showToast("请先登录"); return; }
       try {
-        await api("/api/anime/" + encodeURIComponent(itemId) + "/history", { method: "POST", body: JSON.stringify({ action: "start-rewatch" }) });
+        const res = await api("/api/anime/" + encodeURIComponent(itemId) + "/history", { method: "POST", body: JSON.stringify({ action: "start-rewatch" }) });
+        if (res && res.item) {
+          const idx = allItems.findIndex((x) => x.id === res.item.id);
+          if (idx !== -1) allItems[idx] = res.item;
+          if (activeDetailMode === "saved" && activeDetailId === res.item.id) {
+            renderSavedDetail(res.item);
+          }
+          markRankingsDirty();
+        }
         showToast("已开始重看");
         await loadDetailHistory(itemId);
         render();
@@ -10371,17 +10416,43 @@ const APP_JS = `
     }
 
     /* ==================== 系列关系 ==================== */
+    function openDiscoverByBgmId(bgmId, relItem = null) {
+      const numId = Number(bgmId);
+      if (!numId || numId <= 0) return;
+      const mediaType = relItem && relItem.subjectType === 6 ? "movie" : "anime";
+      const saved = currentUser ? findSavedMatch(numId, relItem?.title || "", mediaType) : null;
+      if (saved) {
+        openDetail(saved.id);
+        return;
+      }
+      openDiscoverDetail({
+        bgmId: numId,
+        source: "bgm",
+        sourceId: String(numId),
+        mediaType,
+        title: (relItem && (relItem.title || relItem.originalTitle)) || ("#" + numId),
+        originalTitle: (relItem && relItem.originalTitle) || "",
+        cover: relItem && isSafeHttpUrl(relItem.cover) ? relItem.cover : "",
+        score: relItem && relItem.score ? relItem.score : null,
+        airDate: (relItem && relItem.airDate) || "",
+        eps: (relItem && relItem.eps) || 0,
+      });
+    }
+
     async function loadSeriesRelations(bgmId, title) {
       const section = document.getElementById("detailSeriesSection");
       const body = document.getElementById("detailSeriesBody");
       if (!section || !body || !bgmId) return;
+      const seq = ++detailSeriesSeq;
       section.classList.remove("hidden");
       body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">加载中...</div>';
       try {
         const data = await api("/api/series?bgmId=" + encodeURIComponent(bgmId) + "&title=" + encodeURIComponent(title || ""));
+        if (seq !== detailSeriesSeq) return;
         renderSeriesRelations(data);
       } catch (err) {
-        body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">系列关系加载失败：' + (err.message || "未知错误") + "</div>";
+        if (seq !== detailSeriesSeq) return;
+        body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">系列关系加载失败：' + escapeHtml(err.message || "未知错误") + "</div>";
       }
     }
 
@@ -10391,14 +10462,15 @@ const APP_JS = `
       if (!data.hasRelations) {
         const name = data.subjectTitle || data.subjectName || "";
         const nameHtml = name
-          ? '<strong style="color:var(--text);font-weight:650;">《' + name + "》</strong> "
+          ? '<strong style="color:var(--text);font-weight:650;">《' + escapeHtml(name) + "》</strong> "
           : "该条目";
+        const safeBgmId = Number(data.bgmId) || 0;
         body.innerHTML =
           '<div class="series-empty">' +
           '<div class="series-empty-icon">🔗</div>' +
           '<div class="series-empty-title">未找到 ' + nameHtml + "的系列关系</div>" +
-          '<div class="series-empty-desc">Bangumi 条目 <span style="font-family:monospace;color:var(--text);">#' + data.bgmId + "</span> 的关联作品列表为空。<br>可能是独立作品，或 Bangumi 尚未收录其续作/前作/外传信息。</div>" +
-          '<a class="series-empty-link" href="https://bgm.tv/subject/' + data.bgmId + '" target="_blank" rel="noopener noreferrer">在 Bangumi 上查看该条目 ↗</a>' +
+          '<div class="series-empty-desc">Bangumi 条目 <span style="font-family:monospace;color:var(--text);">#' + safeBgmId + "</span> 的关联作品列表为空。<br>可能是独立作品，或 Bangumi 尚未收录其续作/前作/外传信息。</div>" +
+          '<a class="series-empty-link" href="https://bgm.tv/subject/' + safeBgmId + '" target="_blank" rel="noopener noreferrer">在 Bangumi 上查看该条目 ↗</a>' +
           "</div>";
         return;
       }
@@ -10411,31 +10483,35 @@ const APP_JS = `
         "书籍": "#0ea5e9", "片头曲": "#ec4899", "片尾曲": "#f43f5e", "其他": "#6b7280",
       };
       const typeIcon = { 1: "📖", 2: "📺", 3: "🎵", 4: "🎮", 6: "🎬" };
+      const itemMap = new Map();
       let html = "";
       if (data.indirectCount > 0) {
-        html += '<div class="series-indirect-tip">已额外追溯跨季关系，补全 ' + data.indirectCount + " 条间接关联</div>";
+        html += '<div class="series-indirect-tip">已额外追溯跨季关系，补全 ' + Number(data.indirectCount) + " 条间接关联</div>";
       }
       for (const rel of order) {
         const items = groups[rel];
         if (!items || !items.length) continue;
         const color = relationColor[rel] || "#6b7280";
         html += '<div class="series-group">';
-        html += '<div class="series-group-title"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + ';margin-right:6px;"></span>' + rel + "（" + items.length + "）</div>";
+        html += '<div class="series-group-title"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + ';margin-right:6px;"></span>' + escapeHtml(rel) + "（" + items.length + "）</div>";
         for (const item of items) {
-          const coverHtml = item.cover
-            ? '<div class="series-item-cover"><img src="' + item.cover + '" alt="" referrerpolicy="no-referrer" loading="lazy" class="series-cover-img"></div>'
+          const itemId = Number(item.id) || 0;
+          itemMap.set(String(itemId), item);
+          const safeCover = isSafeHttpUrl(item.cover) ? escapeHtml(toDisplayCover(item.cover)) : "";
+          const coverHtml = safeCover
+            ? '<div class="series-item-cover"><img src="' + safeCover + '" alt="" referrerpolicy="no-referrer" loading="lazy" class="series-cover-img"></div>'
             : '<div class="series-item-cover series-item-cover-empty">' + (typeIcon[item.subjectType] || "📄") + "</div>";
           const metaParts = [];
-          if (item.score) metaParts.push('<span class="series-item-score">★ ' + item.score + "</span>");
-          if (item.airDate) metaParts.push('<span class="series-item-date">' + item.airDate + "</span>");
-          if (item.eps) metaParts.push('<span class="series-item-eps">' + item.eps + " 集</span>");
+          if (item.score) metaParts.push('<span class="series-item-score">★ ' + escapeHtml(item.score) + "</span>");
+          if (item.airDate) metaParts.push('<span class="series-item-date">' + escapeHtml(item.airDate) + "</span>");
+          if (item.eps) metaParts.push('<span class="series-item-eps">' + Number(item.eps) + " 集</span>");
           if (item.subjectType !== 2) metaParts.push('<span class="series-item-kind">' + (typeIcon[item.subjectType] || "") + " " + ({ 1: "书籍", 3: "音乐", 4: "游戏", 6: "三次元" }[item.subjectType] || "其他") + "</span>");
-          html += '<div class="series-item' + (item.indirect ? " series-item-indirect" : "") + '" data-bgm-id="' + item.id + '">';
+          html += '<div class="series-item' + (item.indirect ? " series-item-indirect" : "") + '" data-bgm-id="' + itemId + '">';
           html += coverHtml;
           html += '<div class="series-item-info">';
-          html += '<div class="series-item-title">' + (item.title || item.originalTitle || "未知") + "</div>";
+          html += '<div class="series-item-title">' + escapeHtml(item.title || item.originalTitle || "未知") + "</div>";
           if (item.originalTitle && item.originalTitle !== item.title) {
-            html += '<div class="series-item-orig">' + item.originalTitle + "</div>";
+            html += '<div class="series-item-orig">' + escapeHtml(item.originalTitle) + "</div>";
           }
           if (metaParts.length) html += '<div class="series-item-meta">' + metaParts.join("") + "</div>";
           html += "</div>";
@@ -10449,7 +10525,7 @@ const APP_JS = `
       body.querySelectorAll(".series-item").forEach((el) => {
         el.addEventListener("click", () => {
           const id = el.dataset.bgmId;
-          if (id) openDiscoverByBgmId(parseInt(id, 10));
+          if (id) openDiscoverByBgmId(parseInt(id, 10), itemMap.get(String(id)) || null);
         });
       });
       body.querySelectorAll(".series-cover-img").forEach((img) => {
@@ -10461,14 +10537,19 @@ const APP_JS = `
     function openAnnualReview(year) {
       const overlay = document.getElementById("annualReviewBackdrop");
       if (!overlay) return;
-      const y = year || new Date().getFullYear();
+      const sel = document.getElementById("annualReviewYear");
+      const y = year || (sel && Number(sel.value)) || new Date().getFullYear();
+      if (sel) sel.value = String(y);
       overlay.dataset.year = y;
       overlay.classList.remove("hidden");
+      syncBodyScrollLock();
       loadAnnualReview(y);
     }
 
     function closeAnnualReview() {
-      document.getElementById("annualReviewBackdrop").classList.add("hidden");
+      const overlay = document.getElementById("annualReviewBackdrop");
+      if (overlay) overlay.classList.add("hidden");
+      syncBodyScrollLock();
     }
 
     async function loadAnnualReview(year) {
@@ -10476,10 +10557,10 @@ const APP_JS = `
       if (!body) return;
       body.innerHTML = '<div class="review-empty">加载中...</div>';
       try {
-        const data = await api("/api/watch-review?year=" + year);
+        const data = await api("/api/watch-review?year=" + encodeURIComponent(year));
         renderAnnualReview(data);
       } catch (err) {
-        body.innerHTML = '<div class="review-empty">' + (err.message || "加载失败") + "</div>";
+        body.innerHTML = '<div class="review-empty">' + escapeHtml(err.message || "加载失败") + "</div>";
       }
     }
 
@@ -10626,7 +10707,7 @@ const APP_JS = `
       }
     }
 
-    // 年度回顾年份选择器：填充最近 5 年
+    // 年度回顾年份选择器：填充最近 5 年并绑定切换事件
     (function initReviewYearPicker() {
       const sel = document.getElementById("annualReviewYear");
       if (!sel) return;
@@ -10636,6 +10717,12 @@ const APP_JS = `
         html += '<option value="' + y + '"' + (y === curYear ? " selected" : "") + ">" + y + " 年</option>";
       }
       sel.innerHTML = html;
+      sel.addEventListener("change", () => {
+        const y = Number(sel.value) || curYear;
+        const overlay = document.getElementById("annualReviewBackdrop");
+        if (overlay) overlay.dataset.year = String(y);
+        loadAnnualReview(y);
+      });
     })();
 
     initApp();`;
@@ -10648,8 +10735,8 @@ export default {
     const { pathname } = url;
     const method = request.method.toUpperCase();
 
-    if (method === "GET" && (pathname === `/assets/app.${ASSET_VER}.css` || pathname === "/assets/app.css")) {
-      return new Response(APP_CSS, {
+    if ((method === "GET" || method === "HEAD") && (pathname === `/assets/app.${ASSET_VER}.css` || pathname === "/assets/app.css")) {
+      return new Response(method === "HEAD" ? null : APP_CSS, {
         status: 200,
         headers: {
           "Content-Type": "text/css; charset=utf-8",
@@ -10659,8 +10746,8 @@ export default {
       });
     }
 
-    if (method === "GET" && (pathname === `/assets/app.${ASSET_VER}.js` || pathname === "/assets/app.js")) {
-      return new Response(APP_JS, {
+    if ((method === "GET" || method === "HEAD") && (pathname === `/assets/app.${ASSET_VER}.js` || pathname === "/assets/app.js")) {
+      return new Response(method === "HEAD" ? null : APP_JS, {
         status: 200,
         headers: {
           "Content-Type": "application/javascript; charset=utf-8",
@@ -10670,7 +10757,17 @@ export default {
       });
     }
 
-    if (pathname === "/" && method === "GET") {
+    if (pathname === "/" && (method === "GET" || method === "HEAD")) {
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
       const bootstrap = await buildInitialBootstrap(request, env).catch(() => null);
       return new Response(renderHtml(bootstrap), {
         status: 200,
@@ -10682,7 +10779,17 @@ export default {
       });
     }
 
-    if (pathname === "/api/health" && method === "GET") {
+    if (pathname === "/api/health" && (method === "GET" || method === "HEAD")) {
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
       const authCfg = await readAuthConfig(env);
       return jsonResponse({
         ok: true,
@@ -10869,10 +10976,14 @@ export default {
         }
         const upstream = await fetch(target.toString(), {
           headers,
+          redirect: "manual",
           signal: AbortSignal.timeout(10000),
         });
+        if (upstream.status >= 300 && upstream.status < 400) {
+          return jsonResponse({ error: "不支持的图片重定向" }, 400);
+        }
         if (!upstream.ok) {
-          return new Response("Image Fetch Failed", { status: upstream.status });
+          return new Response("Image Fetch Failed", { status: upstream.status, headers: SECURITY_HEADERS });
         }
         const ct = upstream.headers.get("Content-Type") || "image/jpeg";
         if (!ct.toLowerCase().startsWith("image/")) {
@@ -10883,6 +10994,7 @@ export default {
           headers: {
             "Content-Type": ct,
             "Cache-Control": "public, max-age=86400",
+            ...SECURITY_HEADERS,
           },
         });
       }
@@ -10939,9 +11051,9 @@ export default {
               },
             });
             if (ctx && typeof ctx.waitUntil === "function") {
-              ctx.waitUntil(edgeCache.put(edgeKey, toStore));
+              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
             } else {
-              await edgeCache.put(edgeKey, toStore);
+              await edgeCache.put(edgeKey, toStore).catch(() => {});
             }
           }
           return new Response(bodyStr, {
@@ -10987,9 +11099,9 @@ export default {
               },
             });
             if (ctx && typeof ctx.waitUntil === "function") {
-              ctx.waitUntil(edgeCache.put(edgeKey, toStore));
+              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
             } else {
-              await edgeCache.put(edgeKey, toStore);
+              await edgeCache.put(edgeKey, toStore).catch(() => {});
             }
           }
           return new Response(bodyStr, {
@@ -11000,6 +11112,193 @@ export default {
               "X-Edge-Cache": "MISS",
             },
           });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/series" && method === "GET") {
+        const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
+        if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
+        const subjectTitle = sanitizeText(url.searchParams.get("title") || "", 120);
+        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeKey = new Request(`${url.origin}/__edge_cache__/series?bgmId=${bgmId}`);
+        if (edgeCache) {
+          const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+          if (edgeHit) {
+            const cachedPayload = await edgeHit.json().catch(() => null);
+            if (cachedPayload) {
+              return jsonResponse(
+                { ...cachedPayload, subjectTitle },
+                200,
+                { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "HIT" }
+              );
+            }
+          }
+        }
+        const kvCacheKey = `cache_bgm_series_v1_${bgmId}`;
+        if (env.ANIME_KV) {
+          const kvCached = await env.ANIME_KV.get(kvCacheKey, "json").catch(() => null);
+          if (kvCached && typeof kvCached === "object" && Array.isArray(kvCached.relations)) {
+            const bodyStr = JSON.stringify(kvCached);
+            if (edgeCache) {
+              const toStore = new Response(bodyStr, {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+                },
+              });
+              if (ctx && typeof ctx.waitUntil === "function") {
+                ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+              } else {
+                await edgeCache.put(edgeKey, toStore).catch(() => {});
+              }
+            }
+            return jsonResponse(
+              { ...kvCached, subjectTitle },
+              200,
+              { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "KV-HIT" }
+            );
+          }
+        }
+        try {
+          // Bangumi 的关联条目接口（/subjects/{id} 的 relatedSubjects 已废弃且恒为空）
+          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}/subjects`, {
+            headers: { Accept: "application/json", "User-Agent": BGM_UA },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!res.ok) return jsonResponse({ error: "Bangumi 请求失败" }, 502);
+          const raw = await res.json();
+          const relArr = Array.isArray(raw) ? raw : [];
+          // SUBJECT_TYPE: 1=书籍 2=动画 3=音乐 4=游戏 6=三次元
+          const TYPE_ANIME = 2;
+          const normalize = (r) => ({
+            id: Number(r.id) || 0,
+            title: sanitizeText(r.name_cn || r.name || "", 120),
+            originalTitle: sanitizeText(r.name || "", 150),
+            cover: (r.images && (r.images.grid || r.images.small || r.images.common)) || "",
+            subjectType: Number(r.type) || 0,
+            relation: String(r.relation || "").trim(),
+            score: null,
+            airDate: "",
+            eps: 0,
+          });
+          // 第一层：直接关联（排除自引用）
+          const direct = relArr
+            .filter((r) => r && r.id && Number(r.id) !== bgmId)
+            .map(normalize);
+          const byId = new Map(direct.map((r) => [r.id, r]));
+
+          // 第二层：追溯前传/续集链（上限 4 条种子，避免触发 Workers 50 子请求限制）
+          const chainSeed = direct.filter((r) => r.subjectType === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"));
+          const chainIds = new Set(chainSeed.map((r) => r.id));
+          const secondLayer = await Promise.all(
+            chainSeed.slice(0, 4).map(async (seed) => {
+              try {
+                const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${seed.id}/subjects`, {
+                  headers: { Accept: "application/json", "User-Agent": BGM_UA },
+                  signal: AbortSignal.timeout(8000),
+                });
+                if (!rRes.ok) return [];
+                const arr = await rRes.json();
+                return (Array.isArray(arr) ? arr : [])
+                  .filter((r) => {
+                    const rid = Number(r?.id);
+                    return rid && rid !== bgmId && !byId.has(rid) && !chainIds.has(rid);
+                  })
+                  .filter((r) => Number(r.type) === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"))
+                  .map(normalize);
+              } catch {
+                return [];
+              }
+            })
+          );
+          for (const list of secondLayer) {
+            for (const r of list) {
+              if (!byId.has(r.id)) {
+                r.indirect = true;
+                byId.set(r.id, r);
+              }
+            }
+          }
+          const all = [...byId.values()];
+
+          // 优先为动画/三次元或核心前后传补充详情，总详情子请求限制在 16 条以内并分批并发
+          const coreRels = new Set(["前传", "续集", "番外篇", "衍生"]);
+          const detailTargets = [...all]
+            .sort((a, b) => {
+              const ap = (a.subjectType === TYPE_ANIME || a.subjectType === 6 ? 2 : 0) + (coreRels.has(a.relation) ? 1 : 0);
+              const bp = (b.subjectType === TYPE_ANIME || b.subjectType === 6 ? 2 : 0) + (coreRels.has(b.relation) ? 1 : 0);
+              return bp - ap;
+            })
+            .slice(0, 16);
+          for (let i = 0; i < detailTargets.length; i += 5) {
+            const batch = detailTargets.slice(i, i + 5);
+            await Promise.all(
+              batch.map(async (r) => {
+                try {
+                  const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${r.id}`, {
+                    headers: { Accept: "application/json", "User-Agent": BGM_UA },
+                    signal: AbortSignal.timeout(8000),
+                  });
+                  if (rRes.ok) {
+                    const d = await rRes.json();
+                    r.score = d.rating && d.rating.score ? Math.round(d.rating.score * 10) / 10 : null;
+                    r.airDate = d.date ? String(d.date).slice(0, 10) : "";
+                    r.eps = Number(d.eps) || 0;
+                    if (!r.cover && d.images) r.cover = d.images.grid || d.images.small || "";
+                  }
+                } catch {}
+              })
+            );
+          }
+
+          const groupOrder = ["前传", "续集", "番外篇", "衍生", "书籍", "片头曲", "片尾曲", "其他"];
+          const groups = {};
+          for (const r of all) {
+            let label = r.relation || "其他";
+            if (!groupOrder.includes(label)) label = "其他";
+            if (!groups[label]) groups[label] = [];
+            groups[label].push(r);
+          }
+          // 组内按首播日期排序，链式关系更直观
+          for (const k of Object.keys(groups)) {
+            groups[k].sort((a, b) => String(a.airDate || "9999").localeCompare(String(b.airDate || "9999")));
+          }
+          const cacheablePayload = {
+            bgmId,
+            relations: all,
+            groups,
+            groupOrder: groupOrder.filter((k) => groups[k] && groups[k].length),
+            hasRelations: all.length > 0,
+            animeCount: all.filter((r) => r.subjectType === TYPE_ANIME).length,
+            indirectCount: all.filter((r) => r.indirect).length,
+          };
+          if (env.ANIME_KV) {
+            const kvWrite = env.ANIME_KV.put(kvCacheKey, JSON.stringify(cacheablePayload), { expirationTtl: 86400 }).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(kvWrite);
+            else await kvWrite;
+          }
+          if (edgeCache) {
+            const toStore = new Response(JSON.stringify(cacheablePayload), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+              },
+            });
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+            } else {
+              await edgeCache.put(edgeKey, toStore).catch(() => {});
+            }
+          }
+          return jsonResponse(
+            { ...cacheablePayload, subjectTitle },
+            200,
+            { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
+          );
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
@@ -11281,153 +11580,51 @@ export default {
         const body = (await parseJsonBody(request)) || {};
         const force = Boolean(body.force);
         const items = await readAnimeList(env, user);
-        let updatedCount = 0;
-
-        const nextItems = await Promise.all(
-          items.map(async (item) => {
-            if ((item.mediaType || "anime") !== "anime") {
-              return item;
-            }
-            if (!force && item.cover && item.summary && item.studio && item.airDate) {
-              return item;
-            }
-            try {
-              const meta = await resolveItemMeta(item);
-              if (!meta) return item;
-              const merged = mergeBgmMetadata(item, meta, force);
-              if (merged.summary) {
-                merged.summary = await ensureChineseSummary(env, merged.summary);
-              }
-              if (
-                merged.cover !== item.cover ||
-                merged.summary !== item.summary ||
-                merged.studio !== item.studio ||
-                merged.airDate !== item.airDate ||
-                merged.directors !== item.directors ||
-                merged.actors !== item.actors ||
-                merged.bgmId !== item.bgmId
-              ) {
-                updatedCount++;
-              }
-              return merged;
-            } catch {
-              return item;
-            }
-          })
-        );
-
-        if (updatedCount > 0) {
-          await writeAnimeList(env, user, nextItems);
+        const pendingIndexes = [];
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if ((item.mediaType || "anime") !== "anime") continue;
+          if (!force && item.cover && item.summary && item.studio && item.airDate) continue;
+          pendingIndexes.push(i);
         }
-        return jsonResponse({ updated: updatedCount, items: nextItems });
-      }
+        const batchIndexes = pendingIndexes.slice(0, 12);
+        const remaining = Math.max(0, pendingIndexes.length - batchIndexes.length);
+        let updatedCount = 0;
+        const nextItems = items.slice();
 
-      if (pathname === "/api/series" && method === "GET") {
-        if (!user) return jsonResponse({ error: "请先登录" }, 401);
-        const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
-        if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
-        try {
-          // Bangumi 的关联条目接口（/subjects/{id} 的 relatedSubjects 已废弃且恒为空）
-          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}/subjects`, {
-            headers: { Accept: "application/json", "User-Agent": BGM_UA },
-            signal: AbortSignal.timeout(10000),
-          });
-          if (!res.ok) return jsonResponse({ error: "Bangumi 请求失败" }, 502);
-          const raw = await res.json();
-          const relArr = Array.isArray(raw) ? raw : [];
-          // SUBJECT_TYPE: 1=书籍 2=动画 3=音乐 4=游戏 6=三次元
-          const TYPE_ANIME = 2;
-          const normalize = (r) => ({
-            id: Number(r.id) || 0,
-            title: sanitizeText(r.name_cn || r.name || "", 120),
-            originalTitle: sanitizeText(r.name || "", 150),
-            cover: (r.images && (r.images.grid || r.images.small || r.images.common)) || "",
-            subjectType: Number(r.type) || 0,
-            relation: String(r.relation || "").trim(),
-            score: null,
-            airDate: "",
-            eps: 0,
-          });
-          // 第一层：直接关联
-          const direct = relArr.filter((r) => r && r.id).map(normalize);
-          const byId = new Map(direct.map((r) => [r.id, r]));
-
-          // 第二层：追溯前传/续集链，补全「第一季↔第三季」这类隔代关系
-          const chainSeed = direct.filter((r) => r.subjectType === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"));
-          const chainIds = new Set(chainSeed.map((r) => r.id));
-          const secondLayer = await Promise.all(
-            chainSeed.slice(0, 6).map(async (seed) => {
-              try {
-                const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${seed.id}/subjects`, {
-                  headers: { Accept: "application/json", "User-Agent": BGM_UA },
-                  signal: AbortSignal.timeout(8000),
-                });
-                if (!rRes.ok) return [];
-                const arr = await rRes.json();
-                return (Array.isArray(arr) ? arr : [])
-                  .filter((r) => r && r.id && !byId.has(Number(r.id)) && !chainIds.has(Number(r.id)))
-                  .filter((r) => Number(r.type) === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"))
-                  .map(normalize);
-              } catch {
-                return [];
-              }
-            })
-          );
-          for (const list of secondLayer) {
-            for (const r of list) {
-              if (!byId.has(r.id)) {
-                r.indirect = true;
-                byId.set(r.id, r);
-              }
-            }
-          }
-          const all = [...byId.values()];
-
-          // 补充详情（评分/首播日/集数）
+        for (let offset = 0; offset < batchIndexes.length; offset += 3) {
+          const slice = batchIndexes.slice(offset, offset + 3);
           await Promise.all(
-            all.map(async (r) => {
+            slice.map(async (idx) => {
+              const item = nextItems[idx];
               try {
-                const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${r.id}`, {
-                  headers: { Accept: "application/json", "User-Agent": BGM_UA },
-                  signal: AbortSignal.timeout(8000),
-                });
-                if (rRes.ok) {
-                  const d = await rRes.json();
-                  r.score = d.rating && d.rating.score ? Math.round(d.rating.score * 10) / 10 : null;
-                  r.airDate = d.date ? String(d.date).slice(0, 10) : "";
-                  r.eps = Number(d.eps) || 0;
-                  if (!r.cover && d.images) r.cover = d.images.grid || d.images.small || "";
+                const meta = await resolveItemMeta(item);
+                if (!meta) return;
+                const merged = mergeBgmMetadata(item, meta, force);
+                if (merged.summary) {
+                  merged.summary = await ensureChineseSummary(env, merged.summary);
+                }
+                if (
+                  merged.cover !== item.cover ||
+                  merged.summary !== item.summary ||
+                  merged.studio !== item.studio ||
+                  merged.airDate !== item.airDate ||
+                  merged.directors !== item.directors ||
+                  merged.actors !== item.actors ||
+                  merged.bgmId !== item.bgmId
+                ) {
+                  nextItems[idx] = merged;
+                  updatedCount++;
                 }
               } catch {}
             })
           );
-
-          const groupOrder = ["前传", "续集", "番外篇", "衍生", "书籍", "片头曲", "片尾曲", "其他"];
-          const groups = {};
-          for (const r of all) {
-            let label = r.relation || "其他";
-            if (!groupOrder.includes(label)) label = "其他";
-            if (!groups[label]) groups[label] = [];
-            groups[label].push(r);
-          }
-          // 组内按首播日期排序，链式关系更直观
-          for (const k of Object.keys(groups)) {
-            groups[k].sort((a, b) => String(a.airDate || "9999").localeCompare(String(b.airDate || "9999")));
-          }
-          const subjectTitle = sanitizeText(url.searchParams.get("title") || "", 120);
-          return jsonResponse({
-            bgmId,
-            relations: all,
-            groups,
-            groupOrder: groupOrder.filter((k) => groups[k] && groups[k].length),
-            hasRelations: all.length > 0,
-            animeCount: all.filter((r) => r.subjectType === TYPE_ANIME).length,
-            indirectCount: all.filter((r) => r.indirect).length,
-            subjectTitle,
-          });
-        } catch (err) {
-          return jsonResponse({ error: err.message }, 502);
         }
+
+        if (updatedCount > 0) {
+          await writeAnimeList(env, user, nextItems);
+        }
+        return jsonResponse({ updated: updatedCount, remaining, items: nextItems });
       }
 
       if (pathname === "/api/watch-review" && method === "GET") {
@@ -11439,16 +11636,32 @@ export default {
         const allMonths = Array.from({ length: 12 }, (_, i) => ({ month: `${year}-${String(i + 1).padStart(2, "0")}`, facts: 0, works: 0 }));
         let totalFacts = 0, totalNotes = 0, totalCompleted = 0, totalWorks = 0, ratingSum = 0, ratingCount = 0;
         const monthUnknown = { facts: 0, works: 0 };
-        for (const item of items) {
-          const history = await readWatchHistory(env, user.uid, item.id);
-          if (!history.events.length && !history.rounds.length) continue;
-          const review = buildAnnualReview(history, item, yearNum);
-          if (!review) continue;
-          for (let i = 0; i < 12; i++) { allMonths[i].facts += review.months[i].facts; allMonths[i].works += review.months[i].works; }
-          monthUnknown.facts += review.monthUnknown.facts; monthUnknown.works += review.monthUnknown.works;
-          totalFacts += review.summary.activityFacts; totalNotes += review.summary.notes;
-          totalCompleted += review.summary.completedRounds; totalWorks += review.summary.works;
-          if (review.summary.avgRating) { ratingSum += review.summary.avgRating * (review.summary.ratingCount || 0); ratingCount += review.summary.ratingCount || 0; }
+        const scanItems = items.slice(0, 45);
+        for (let i = 0; i < scanItems.length; i += 8) {
+          const batch = scanItems.slice(i, i + 8);
+          const histories = await Promise.all(
+            batch.map((item) => readWatchHistory(env, user.uid, item.id))
+          );
+          for (let j = 0; j < batch.length; j++) {
+            const history = histories[j];
+            if (!history.events.length && !history.rounds.length) continue;
+            const review = buildAnnualReview(history, batch[j], yearNum);
+            if (!review) continue;
+            for (let m = 0; m < 12; m++) {
+              allMonths[m].facts += review.months[m].facts;
+              allMonths[m].works += review.months[m].works;
+            }
+            monthUnknown.facts += review.monthUnknown.facts;
+            monthUnknown.works += review.monthUnknown.works;
+            totalFacts += review.summary.activityFacts;
+            totalNotes += review.summary.notes;
+            totalCompleted += review.summary.completedRounds;
+            totalWorks += review.summary.works;
+            if (review.summary.avgRating) {
+              ratingSum += review.summary.avgRating * (review.summary.ratingCount || 0);
+              ratingCount += review.summary.ratingCount || 0;
+            }
+          }
         }
         return jsonResponse({
           year, months: allMonths,
@@ -11495,18 +11708,26 @@ export default {
 
         // 观看历程：读取
         if (isHistory && method === "GET") {
-          const historyId = rest.slice(0, -"/history".length);
-          const history = await readWatchHistory(env, user.uid, historyId);
+          const history = await readWatchHistory(env, user.uid, id);
           return jsonResponse({ history });
         }
 
         // 观看历程：手动操作
         if (isHistory && method === "POST") {
-          const historyId = rest.slice(0, -"/history".length);
           const body = await parseJsonBody(request);
           if (!body || !body.action) return jsonResponse({ error: "缺少操作类型" }, 400);
           try {
-            const result = await applyHistoryCommand(env, user.uid, historyId, items[idx], body);
+            const result = await applyHistoryCommand(env, user.uid, id, items[idx], body);
+            if (body.action === "start-rewatch") {
+              items[idx] = {
+                ...items[idx],
+                status: "在追",
+                watched: 0,
+                updatedAt: todayString(),
+              };
+              await writeAnimeList(env, user, items);
+              return jsonResponse({ ...result, item: items[idx] });
+            }
             return jsonResponse(result);
           } catch (err) {
             return jsonResponse({ error: err.message }, 400);
@@ -11536,6 +11757,9 @@ export default {
         if (!isAnimeSub && method === "DELETE") {
           items.splice(idx, 1);
           await writeAnimeList(env, user, items);
+          if (env.ANIME_KV) {
+            await env.ANIME_KV.delete(watchHistoryKey(user.uid, id)).catch(() => {});
+          }
           return jsonResponse({ ok: true });
         }
       }
