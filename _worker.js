@@ -7940,6 +7940,19 @@ const APP_JS = `
       }
     }
 
+    // 每次打开详情先清空「观看历程 / 系列关系」，避免残留上一条内容
+    function resetDetailSidePanels() {
+      detailHistorySeq++;
+      const hs = document.getElementById("detailHistorySection");
+      const ht = document.getElementById("detailHistoryTimeline");
+      if (hs) hs.classList.add("hidden");
+      if (ht) ht.innerHTML = "";
+      const ss = document.getElementById("detailSeriesSection");
+      const sb = document.getElementById("detailSeriesBody");
+      if (ss) ss.classList.add("hidden");
+      if (sb) sb.innerHTML = "";
+    }
+
     function renderSavedDetail(item) {
       const gradient = pickGradient(item.title || "");
       const banner = document.getElementById("detailBanner");
@@ -9069,6 +9082,10 @@ const APP_JS = `
       renderSavedDetail(item);
       detailBackdrop.classList.remove("hidden");
       syncBodyScrollLock();
+      // 观看历程 + 系列关系（我的片单详情同样支持）
+      resetDetailSidePanels();
+      loadDetailHistory(item.id);
+      if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
       // 远程记录返回后刷新按钮文案（跨设备打开详情时第一次读不到服务端数据）
       loadRemoteProgress().then(() => {
         if (activeDetailMode === "saved" && activeDetailId === id) {
@@ -9096,6 +9113,11 @@ const APP_JS = `
         }
       };
       loadRemoteProgress().then(syncBtn).catch(() => {});
+
+      // 观看历程 + 系列关系：无论走缓存还是网络分支都要加载
+      resetDetailSidePanels();
+      loadDetailHistory(item.bgmId ? String(item.bgmId) : item.id);
+      if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
 
       if (!key) {
         renderDiscoverDetail(item, null, false);
@@ -9131,14 +9153,10 @@ const APP_JS = `
         if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           activeDiscoverDetail.detail = detail;
           renderDiscoverDetail(item, detail, false);
-          loadDetailHistory(item.id);
-          if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
         }
       } catch {
         if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           renderDiscoverDetail(item, null, false);
-          loadDetailHistory(item.id);
-          if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
         }
       }
     }
