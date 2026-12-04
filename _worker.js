@@ -5006,6 +5006,11 @@ const APP_CSS = `
     .series-item-meta { display: flex; gap: 8px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
     .series-item-score { color: #f59e0b; font-weight: 600; }
     .series-item-type { font-size: 10px; padding: 2px 7px; border-radius: 999px; color: #fff; flex-shrink: 0; font-weight: 600; }
+    .series-item-cover-empty { display: flex; align-items: center; justify-content: center; font-size: 18px; }
+    .series-item-kind { color: var(--muted); }
+    .series-item-indirect { opacity: 0.92; }
+    .series-item-indirect-tag { font-size: 9.5px; padding: 1px 5px; border-radius: 999px; background: var(--surface-soft); border: 1px dashed var(--border-strong); color: var(--muted); flex-shrink: 0; }
+    .series-indirect-tip { font-size: 11px; color: var(--muted); padding: 6px 8px; margin-bottom: 8px; background: var(--surface-soft); border-radius: 8px; border-left: 3px solid var(--accent); }
     .series-empty { padding: 20px 14px; text-align: center; border: 1px dashed var(--border); border-radius: 12px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
     .series-empty-icon { font-size: 22px; line-height: 1; opacity: 0.55; }
     .series-empty-title { font-size: 13px; font-weight: 650; color: var(--text); line-height: 1.5; }
@@ -9127,13 +9132,13 @@ const APP_JS = `
           activeDiscoverDetail.detail = detail;
           renderDiscoverDetail(item, detail, false);
           loadDetailHistory(item.id);
-          if (item.bgmId) loadSeriesRelations(item.bgmId);
+          if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
         }
       } catch {
         if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           renderDiscoverDetail(item, null, false);
           loadDetailHistory(item.id);
-          if (item.bgmId) loadSeriesRelations(item.bgmId);
+          if (item.bgmId) loadSeriesRelations(item.bgmId, item.title);
         }
       }
     }
@@ -10348,17 +10353,17 @@ const APP_JS = `
     }
 
     /* ==================== 系列关系 ==================== */
-    async function loadSeriesRelations(bgmId) {
+    async function loadSeriesRelations(bgmId, title) {
       const section = document.getElementById("detailSeriesSection");
       const body = document.getElementById("detailSeriesBody");
       if (!section || !body || !bgmId) return;
       section.classList.remove("hidden");
       body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">加载中...</div>';
       try {
-        const data = await api("/api/series?bgmId=" + bgmId);
+        const data = await api("/api/series?bgmId=" + encodeURIComponent(bgmId) + "&title=" + encodeURIComponent(title || ""));
         renderSeriesRelations(data);
-      } catch {
-        body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">系列关系加载失败</div>';
+      } catch (err) {
+        body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">系列关系加载失败：' + (err.message || "未知错误") + "</div>";
       }
     }
 
@@ -10380,50 +10385,53 @@ const APP_JS = `
         return;
       }
       const groups = data.groups || {};
-      const typeLabels = { "续作": "续", "前作": "前", "外传": "外", "衍生": "衍", "其他": "他" };
-      const typeColors = { "续作": "#3b82f6", "前作": "#8b5cf6", "外传": "#10b981", "衍生": "#f59e0b", "其他": "#6b7280" };
+      const order = Array.isArray(data.groupOrder) && data.groupOrder.length
+        ? data.groupOrder
+        : Object.keys(groups);
+      const relationColor = {
+        "前传": "#8b5cf6", "续集": "#3b82f6", "番外篇": "#10b981", "衍生": "#f59e0b",
+        "书籍": "#0ea5e9", "片头曲": "#ec4899", "片尾曲": "#f43f5e", "其他": "#6b7280",
+      };
+      const typeIcon = { 1: "📖", 2: "📺", 3: "🎵", 4: "🎮", 6: "🎬" };
       let html = "";
-      const order = ["续作", "前作", "外传", "衍生", "其他"];
-      for (const type of order) {
-        const items = groups[type];
+      if (data.indirectCount > 0) {
+        html += '<div class="series-indirect-tip">已额外追溯跨季关系，补全 ' + data.indirectCount + " 条间接关联</div>";
+      }
+      for (const rel of order) {
+        const items = groups[rel];
         if (!items || !items.length) continue;
+        const color = relationColor[rel] || "#6b7280";
         html += '<div class="series-group">';
-        html += '<div class="series-group-title"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + (typeColors[type] || "#6b7280") + ';margin-right:6px;"></span>' + type + '（' + items.length + '）</div>';
+        html += '<div class="series-group-title"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + ';margin-right:6px;"></span>' + rel + "（" + items.length + "）</div>";
         for (const item of items) {
           const coverHtml = item.cover
             ? '<div class="series-item-cover"><img src="' + item.cover + '" alt="" referrerpolicy="no-referrer" loading="lazy" class="series-cover-img"></div>'
-            : '';
-          const scoreHtml = item.score
-            ? '<span class="series-item-score">★ ' + item.score + '</span>'
-            : '';
-          const dateHtml = item.airDate
-            ? '<span class="series-item-date">' + item.airDate + '</span>'
-            : '';
-          const epsHtml = item.eps
-            ? '<span class="series-item-eps">' + item.eps + '集</span>'
-            : '';
-          html += '<div class="series-item" data-bgm-id="' + item.bgmId + '">';
+            : '<div class="series-item-cover series-item-cover-empty">' + (typeIcon[item.subjectType] || "📄") + "</div>";
+          const metaParts = [];
+          if (item.score) metaParts.push('<span class="series-item-score">★ ' + item.score + "</span>");
+          if (item.airDate) metaParts.push('<span class="series-item-date">' + item.airDate + "</span>");
+          if (item.eps) metaParts.push('<span class="series-item-eps">' + item.eps + " 集</span>");
+          if (item.subjectType !== 2) metaParts.push('<span class="series-item-kind">' + (typeIcon[item.subjectType] || "") + " " + ({ 1: "书籍", 3: "音乐", 4: "游戏", 6: "三次元" }[item.subjectType] || "其他") + "</span>");
+          html += '<div class="series-item' + (item.indirect ? " series-item-indirect" : "") + '" data-bgm-id="' + item.id + '">';
           html += coverHtml;
           html += '<div class="series-item-info">';
-          html += '<div class="series-item-title">' + (item.title || item.originalTitle || "未知") + '</div>';
+          html += '<div class="series-item-title">' + (item.title || item.originalTitle || "未知") + "</div>";
           if (item.originalTitle && item.originalTitle !== item.title) {
-            html += '<div class="series-item-orig">' + item.originalTitle + '</div>';
+            html += '<div class="series-item-orig">' + item.originalTitle + "</div>";
           }
-          html += '<div class="series-item-meta">';
-          html += scoreHtml + dateHtml + epsHtml;
-          html += '</div>';
-          html += '</div>';
-          html += '<span class="series-item-type" style="background:' + (typeColors[type] || "#6b7280") + ';color:#fff;">' + (typeLabels[type] || "") + '</span>';
-          html += '</div>';
+          if (metaParts.length) html += '<div class="series-item-meta">' + metaParts.join("") + "</div>";
+          html += "</div>";
+          if (item.indirect) html += '<span class="series-item-indirect-tag">间接</span>';
+          html += "</div>";
         }
-        html += '</div>';
+        html += "</div>";
       }
       if (!html) html = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">暂无系列关系</div>';
       body.innerHTML = html;
       body.querySelectorAll(".series-item").forEach((el) => {
         el.addEventListener("click", () => {
-          const bgmId = el.dataset.bgmId;
-          if (bgmId) openDiscoverByBgmId(parseInt(bgmId, 10));
+          const id = el.dataset.bgmId;
+          if (id) openDiscoverByBgmId(parseInt(id, 10));
         });
       });
       body.querySelectorAll(".series-cover-img").forEach((img) => {
@@ -11301,59 +11309,103 @@ export default {
         const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
         if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
         try {
-          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}`, {
+          // Bangumi 的关联条目接口（/subjects/{id} 的 relatedSubjects 已废弃且恒为空）
+          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}/subjects`, {
             headers: { Accept: "application/json", "User-Agent": BGM_UA },
             signal: AbortSignal.timeout(10000),
           });
           if (!res.ok) return jsonResponse({ error: "Bangumi 请求失败" }, 502);
-          const subj = await res.json();
-          const rawRelations = Array.isArray(subj.relatedSubjects) ? subj.relatedSubjects : [];
-          // 并发获取每个关联条目的详情（封面/评分/日期）
-          const relations = await Promise.all(
-            rawRelations
-              .filter((r) => r.id)
-              .map(async (r) => {
-                let cover = "", score = null, airDate = "", eps = 0;
-                try {
-                  const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${r.id}`, {
-                    headers: { Accept: "application/json", "User-Agent": BGM_UA },
-                    signal: AbortSignal.timeout(8000),
-                  });
-                  if (rRes.ok) {
-                    const rData = await rRes.json();
-                    cover = rData.image ? `https://lain.bgm.tv/r/200/pic/cover/${rData.image}` : "";
-                    score = rData.rating ? Math.round(rData.rating) : null;
-                    airDate = rData.date ? String(rData.date).slice(0, 10) : "";
-                    eps = Number(rData.eps) || 0;
-                  }
-                } catch {}
-                return {
-                  bgmId: Number(r.id) || 0,
-                  title: sanitizeText(r.name_cn || r.name || "", 120),
-                  originalTitle: sanitizeText(r.name || "", 150),
-                  cover,
-                  score,
-                  airDate,
-                  eps,
-                  type: String(r.type || "").trim(),
-                  relation: String(r.relation || "").trim(),
-                };
-              })
+          const raw = await res.json();
+          const relArr = Array.isArray(raw) ? raw : [];
+          // SUBJECT_TYPE: 1=书籍 2=动画 3=音乐 4=游戏 6=三次元
+          const TYPE_ANIME = 2;
+          const normalize = (r) => ({
+            id: Number(r.id) || 0,
+            title: sanitizeText(r.name_cn || r.name || "", 120),
+            originalTitle: sanitizeText(r.name || "", 150),
+            cover: (r.images && (r.images.grid || r.images.small || r.images.common)) || "",
+            subjectType: Number(r.type) || 0,
+            relation: String(r.relation || "").trim(),
+            score: null,
+            airDate: "",
+            eps: 0,
+          });
+          // 第一层：直接关联
+          const direct = relArr.filter((r) => r && r.id).map(normalize);
+          const byId = new Map(direct.map((r) => [r.id, r]));
+
+          // 第二层：追溯前传/续集链，补全「第一季↔第三季」这类隔代关系
+          const chainSeed = direct.filter((r) => r.subjectType === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"));
+          const chainIds = new Set(chainSeed.map((r) => r.id));
+          const secondLayer = await Promise.all(
+            chainSeed.slice(0, 6).map(async (seed) => {
+              try {
+                const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${seed.id}/subjects`, {
+                  headers: { Accept: "application/json", "User-Agent": BGM_UA },
+                  signal: AbortSignal.timeout(8000),
+                });
+                if (!rRes.ok) return [];
+                const arr = await rRes.json();
+                return (Array.isArray(arr) ? arr : [])
+                  .filter((r) => r && r.id && !byId.has(Number(r.id)) && !chainIds.has(Number(r.id)))
+                  .filter((r) => Number(r.type) === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"))
+                  .map(normalize);
+              } catch {
+                return [];
+              }
+            })
           );
-          const groups = { "续作": [], "前作": [], "外传": [], "衍生": [], "其他": [] };
-          const typeMap = { 0: "续作", 1: "前作", 2: "外传", 3: "衍生", 4: "其他" };
-          for (const r of relations) {
-            const label = typeMap[r.type] || "其他";
+          for (const list of secondLayer) {
+            for (const r of list) {
+              if (!byId.has(r.id)) {
+                r.indirect = true;
+                byId.set(r.id, r);
+              }
+            }
+          }
+          const all = [...byId.values()];
+
+          // 补充详情（评分/首播日/集数）
+          await Promise.all(
+            all.map(async (r) => {
+              try {
+                const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${r.id}`, {
+                  headers: { Accept: "application/json", "User-Agent": BGM_UA },
+                  signal: AbortSignal.timeout(8000),
+                });
+                if (rRes.ok) {
+                  const d = await rRes.json();
+                  r.score = d.rating && d.rating.score ? Math.round(d.rating.score * 10) / 10 : null;
+                  r.airDate = d.date ? String(d.date).slice(0, 10) : "";
+                  r.eps = Number(d.eps) || 0;
+                  if (!r.cover && d.images) r.cover = d.images.grid || d.images.small || "";
+                }
+              } catch {}
+            })
+          );
+
+          const groupOrder = ["前传", "续集", "番外篇", "衍生", "书籍", "片头曲", "片尾曲", "其他"];
+          const groups = {};
+          for (const r of all) {
+            let label = r.relation || "其他";
+            if (!groupOrder.includes(label)) label = "其他";
             if (!groups[label]) groups[label] = [];
             groups[label].push(r);
           }
-          const subjectTitle = sanitizeText(subj.name_cn || subj.name || "", 120);
-          const subjectName = sanitizeText(subj.name || "", 150);
+          // 组内按首播日期排序，链式关系更直观
+          for (const k of Object.keys(groups)) {
+            groups[k].sort((a, b) => String(a.airDate || "9999").localeCompare(String(b.airDate || "9999")));
+          }
+          const subjectTitle = sanitizeText(url.searchParams.get("title") || "", 120);
           return jsonResponse({
-            bgmId, relations, groups,
-            hasRelations: relations.length > 0,
+            bgmId,
+            relations: all,
+            groups,
+            groupOrder: groupOrder.filter((k) => groups[k] && groups[k].length),
+            hasRelations: all.length > 0,
+            animeCount: all.filter((r) => r.subjectType === TYPE_ANIME).length,
+            indirectCount: all.filter((r) => r.indirect).length,
             subjectTitle,
-            subjectName,
           });
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
