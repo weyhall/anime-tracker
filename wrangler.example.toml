@@ -17,5 +17,11 @@ id = "YOUR_KV_NAMESPACE_ID"
 [ai]
 binding = "AI"
 
+# 可选：绑定 Cloudflare R2 存储桶，启用海报三级缓存（Browser -> Edge Cache -> R2 -> Upstream）
+# 先执行：wrangler r2 bucket create anime-tracker-posters
+# [[r2_buckets]]
+# binding = "POSTER_R2"
+# bucket_name = "anime-tracker-posters"
+
 # 可选：在命令行配置 TMDB 密钥 Secret（支持 v3 API Key 与 v4 Read Access Token），也可以部署后在管理后台保存
 # wrangler secret put TMDB_API_KEY

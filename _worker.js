@@ -15,6 +15,8 @@ const VALID_REG_MODES = ["invite", "open", "closed"];
 const VALID_TMDB_MODES = ["tmdb", "hybrid", "bgm"];
 const TMDB_API_BASE = "https://api.themoviedb.org/3";
 const TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500";
+const POSTER_MAX_BYTES = 5 * 1024 * 1024;
+const POSTER_CACHE_CONTROL = "public, max-age=2592000, immutable";
 const RESERVED_USERNAMES = new Set([
   "admin",
   "administrator",
@@ -2922,6 +2924,8 @@ const APP_CSS = `
       --gold-soft: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(245, 158, 11, 0.12));
       --pink: #db2777;
       --pink-soft: rgba(236, 72, 153, 0.12);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.14);
       --danger: #e11d48;
       --danger-soft: rgba(225, 29, 72, 0.1);
       --shimmer-base: rgba(148, 163, 184, 0.14);
@@ -2964,6 +2968,8 @@ const APP_CSS = `
       --gold-soft: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(245, 158, 11, 0.13));
       --pink: #f472b6;
       --pink-soft: rgba(244, 114, 182, 0.16);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.16);
       --danger: #fb7185;
       --danger-soft: rgba(251, 113, 133, 0.14);
       --shimmer-base: rgba(148, 163, 184, 0.12);
@@ -2974,6 +2980,36 @@ const APP_CSS = `
     }
 
     * { box-sizing: border-box; }
+    html, .detail-modal, .modal, .admin-list, .bgm-results, .annual-review-modal .review-page {
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+    html::-webkit-scrollbar,
+    .detail-modal::-webkit-scrollbar,
+    .modal::-webkit-scrollbar,
+    .admin-list::-webkit-scrollbar,
+    .bgm-results::-webkit-scrollbar,
+    .annual-review-modal .review-page::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    html::-webkit-scrollbar-thumb,
+    .detail-modal::-webkit-scrollbar-thumb,
+    .modal::-webkit-scrollbar-thumb,
+    .admin-list::-webkit-scrollbar-thumb,
+    .bgm-results::-webkit-scrollbar-thumb,
+    .annual-review-modal .review-page::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 999px;
+    }
+    html::-webkit-scrollbar-track,
+    .detail-modal::-webkit-scrollbar-track,
+    .modal::-webkit-scrollbar-track,
+    .admin-list::-webkit-scrollbar-track,
+    .bgm-results::-webkit-scrollbar-track,
+    .annual-review-modal .review-page::-webkit-scrollbar-track {
+      background: transparent;
+    }
     :focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
@@ -3663,6 +3699,7 @@ const APP_CSS = `
       border-radius: 16px;
       box-shadow: var(--shadow-sm);
       cursor: pointer;
+      contain: layout style;
       transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
     }
     .ranking-row:hover {
@@ -4035,6 +4072,33 @@ const APP_CSS = `
       padding: 7px 11px;
       font-size: 13px;
     }
+    .discover-source-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      flex-shrink: 0;
+      border: 1px solid transparent;
+      background: var(--surface-soft);
+      color: var(--muted);
+    }
+    .discover-source-pill.src-tmdb {
+      background: var(--teal-soft);
+      color: var(--teal);
+      border-color: rgba(13, 148, 136, 0.22);
+    }
+    .discover-source-pill.src-bgm {
+      background: var(--pink-soft);
+      color: var(--pink);
+      border-color: rgba(219, 39, 119, 0.2);
+    }
+    .discover-source-pill.src-cinemeta {
+      background: var(--green-soft);
+      color: var(--green);
+      border-color: rgba(5, 150, 105, 0.2);
+    }
     .discover-notice {
       display: flex;
       align-items: center;
@@ -4063,6 +4127,7 @@ const APP_CSS = `
       flex-direction: column;
       cursor: pointer;
       position: relative;
+      contain: layout style;
       transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
     }
     /* 悬停时加一圈柔光轮廓，让卡片从网格里「浮起来」 */
@@ -4116,7 +4181,24 @@ const APP_CSS = `
       user-select: none;
     }
     .poster-card:hover .poster-card-cover img {
-      transform: scale(1.03);
+      transform: scale(1.045);
+    }
+    .poster-year-pill {
+      position: absolute;
+      left: 8px;
+      bottom: 8px;
+      z-index: 2;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.7);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: rgba(255, 255, 255, 0.94);
+      font-size: 10.5px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+      pointer-events: none;
     }
     .score-pill {
       position: absolute;
@@ -4276,6 +4358,26 @@ const APP_CSS = `
       height: 3px;
       background: var(--accent-grad);
     }
+    .stat-card[data-status="在追"].active {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 3px var(--blue-soft), var(--shadow-sm);
+    }
+    .stat-card[data-status="在追"].active::after { background: linear-gradient(90deg, var(--blue), #38bdf8); }
+    .stat-card[data-status="想看"].active {
+      border-color: var(--amber-dot);
+      box-shadow: 0 0 0 3px var(--amber-soft), var(--shadow-sm);
+    }
+    .stat-card[data-status="想看"].active::after { background: linear-gradient(90deg, var(--amber-dot), #fbbf24); }
+    .stat-card[data-status="已看完"].active {
+      border-color: var(--green-dot);
+      box-shadow: 0 0 0 3px var(--green-soft), var(--shadow-sm);
+    }
+    .stat-card[data-status="已看完"].active::after { background: var(--green-grad); }
+    .stat-card[data-status="搁置"].active {
+      border-color: var(--slate);
+      box-shadow: 0 0 0 3px var(--slate-soft), var(--shadow-sm);
+    }
+    .stat-card[data-status="搁置"].active::after { background: var(--slate); }
     .stat-head {
       display: flex;
       align-items: center;
@@ -4400,6 +4502,7 @@ const APP_CSS = `
       flex-direction: column;
       overflow: hidden;
       cursor: pointer;
+      contain: layout style;
       transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
     }
     .anime-card:hover {
@@ -4574,6 +4677,7 @@ const APP_CSS = `
       overflow: hidden;
     }
     .card-note.empty { color: var(--muted); font-style: italic; }
+    .card-note:not(.empty) { border-left: 3px solid var(--accent-soft); padding-left: 11px; }
 
     .card-foot {
       margin-top: auto;
@@ -4599,6 +4703,7 @@ const APP_CSS = `
       display: flex;
       flex-direction: column;
       cursor: pointer;
+      contain: layout style;
       transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
     }
     .poster-wall-card:hover {
@@ -4871,7 +4976,7 @@ const APP_CSS = `
     }
     .detail-banner {
       position: relative;
-      height: 128px;
+      height: 140px;
       overflow: hidden;
       background: var(--accent-grad);
     }
@@ -4919,13 +5024,24 @@ const APP_CSS = `
       color: #fff;
       font-size: 48px;
       font-weight: 800;
-      box-shadow: 0 16px 36px rgba(15, 23, 42, 0.26);
+      box-shadow: 0 18px 40px rgba(15, 23, 42, 0.3);
       border: 3px solid var(--surface-solid);
     }
     .detail-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
     .detail-main { flex: 1; min-width: 0; padding-top: 22px; }
+    .detail-title-row { display: flex; align-items: flex-start; gap: 6px; }
     .detail-title { margin: 0; font-size: 23px; font-weight: 780; line-height: 1.25; letter-spacing: -0.02em; }
+    .detail-copy-btn {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      margin-top: 2px;
+      border-radius: 8px;
+      color: var(--muted);
+    }
+    .detail-copy-btn:hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); }
     .detail-orig { margin: 4px 0 10px; font-size: 13.5px; color: var(--muted); }
     .detail-credits { margin: 0 0 10px; font-size: 12.5px; color: var(--text-secondary); line-height: 1.5; }
 
@@ -4960,14 +5076,10 @@ const APP_CSS = `
       font-weight: 650;
     }
     .meta-pill.tmdb {
-      background: rgba(13, 148, 136, 0.14);
+      background: var(--teal-soft);
       border-color: transparent;
-      color: #0d9488;
+      color: var(--teal);
       font-weight: 650;
-    }
-    :root[data-theme="dark"] .meta-pill.tmdb {
-      background: rgba(45, 212, 191, 0.16);
-      color: #2dd4bf;
     }
     .tmdb-config-row {
       display: flex;
@@ -4995,9 +5107,8 @@ const APP_CSS = `
       margin-right: 6px;
       vertical-align: middle;
     }
-    .meta-src-tag.tmdb { background: rgba(13, 148, 136, 0.14); color: #0d9488; }
+    .meta-src-tag.tmdb { background: var(--teal-soft); color: var(--teal); }
     .meta-src-tag.bgm { background: var(--pink-soft); color: var(--pink); }
-    :root[data-theme="dark"] .meta-src-tag.tmdb { background: rgba(45, 212, 191, 0.16); color: #2dd4bf; }
 
     /* ---------------- 播放：海报悬浮按钮 ---------------- */
     .poster-play-btn {
@@ -5067,10 +5178,10 @@ const APP_CSS = `
         opacity: 1;
         transform: scale(1);
         pointer-events: auto;
-        width: 44px;
-        height: 44px;
+        width: 38px;
+        height: 38px;
       }
-      .poster-play-btn svg { width: 20px; height: 20px; }
+      .poster-play-btn svg { width: 17px; height: 17px; }
     }
 
     /* ---------------- 详情内嵌播放器 ---------------- */
@@ -5557,8 +5668,12 @@ const APP_CSS = `
     }
 
     .detail-footer {
-      margin-top: 20px;
-      padding-top: 14px;
+      position: sticky;
+      bottom: 0;
+      z-index: 5;
+      background: var(--surface-solid);
+      margin: 18px -26px -24px;
+      padding: 12px 26px 16px;
       border-top: 1px solid var(--border);
       display: flex;
       flex-wrap: wrap;
@@ -5712,6 +5827,9 @@ const APP_CSS = `
     .series-group-title { font-size: 13px; font-weight: 650; color: var(--text); margin-bottom: 6px; }
     .series-item { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; cursor: pointer; transition: background 0.15s; }
     .series-item:hover { background: var(--surface-soft); }
+    .series-item.series-item-season { cursor: default; }
+    .series-item-arrow { color: var(--muted); font-size: 16px; line-height: 1; flex-shrink: 0; opacity: 0.55; transition: transform 0.15s ease, opacity 0.15s ease; }
+    .series-item:not(.series-item-season):hover .series-item-arrow { opacity: 1; transform: translateX(2px); color: var(--accent); }
     .series-item-cover { width: 36px; height: 50px; border-radius: 6px; overflow: hidden; flex-shrink: 0; background: var(--surface-soft); }
     .series-item-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .series-item-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -5777,26 +5895,73 @@ const APP_CSS = `
         grid-template-columns: repeat(4, 1fr);
         gap: 4px;
         position: fixed;
-        left: 10px;
-        right: 10px;
-        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+        left: 14px;
+        right: 14px;
+        max-width: 420px;
+        margin: 0 auto;
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
         z-index: 38;
-        padding: 6px;
-        border-radius: 20px;
-        background: rgba(255, 255, 255, 0.84);
-        backdrop-filter: blur(22px) saturate(1.4);
-        -webkit-backdrop-filter: blur(22px) saturate(1.4);
-        border: 1px solid var(--border);
-        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+        padding: 5px;
+        border-radius: 28px;
+        background: rgba(255, 255, 255, 0.52);
+        backdrop-filter: blur(28px) saturate(1.85);
+        -webkit-backdrop-filter: blur(28px) saturate(1.85);
+        border: 1px solid rgba(255, 255, 255, 0.68);
+        box-shadow:
+          0 14px 36px rgba(15, 23, 42, 0.14),
+          inset 0 1px 0 rgba(255, 255, 255, 0.88),
+          inset 0 -1px 0 rgba(15, 23, 42, 0.05);
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
         transition: opacity 0.16s ease;
       }
       html[data-theme="dark"] .mobile-dock {
-        background: rgba(23, 33, 54, 0.86);
+        background: rgba(15, 23, 42, 0.56);
+        border-color: rgba(255, 255, 255, 0.16);
+        box-shadow:
+          0 16px 40px rgba(0, 0, 0, 0.48),
+          inset 0 1px 0 rgba(255, 255, 255, 0.18),
+          inset 0 -1px 0 rgba(0, 0, 0, 0.25);
       }
       .mobile-dock.hidden { display: none; }
       body.modal-open .mobile-dock { opacity: 0; pointer-events: none; }
+      .dock-thumb {
+        position: absolute;
+        top: 5px;
+        bottom: 5px;
+        left: 0;
+        border-radius: 22px;
+        pointer-events: none;
+        z-index: 0;
+        opacity: 0;
+        background: rgba(255, 255, 255, 0.84);
+        border: 1px solid rgba(255, 255, 255, 0.92);
+        box-shadow:
+          0 4px 14px rgba(91, 108, 249, 0.16),
+          inset 0 1px 0 rgba(255, 255, 255, 0.95);
+        transition: transform 0.3s cubic-bezier(0.22, 1.12, 0.36, 1), width 0.25s ease, opacity 0.18s ease;
+      }
+      html[data-theme="dark"] .dock-thumb {
+        background: rgba(129, 140, 248, 0.24);
+        border-color: rgba(255, 255, 255, 0.18);
+        box-shadow:
+          0 4px 16px rgba(99, 102, 241, 0.28),
+          inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      }
+      .mobile-dock.thumb-ready .dock-thumb { opacity: 1; }
+      .mobile-dock.dragging .dock-thumb {
+        transition: none;
+        box-shadow:
+          0 6px 20px rgba(91, 108, 249, 0.28),
+          inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      }
+      html[data-theme="dark"] .mobile-dock.dragging .dock-thumb {
+        background: rgba(129, 140, 248, 0.34);
+      }
       .dock-btn {
         position: relative;
+        z-index: 1;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -5804,30 +5969,21 @@ const APP_CSS = `
         gap: 3px;
         padding: 7px 4px;
         border: none;
-        border-radius: 14px;
+        border-radius: 22px;
         background: transparent;
         backdrop-filter: none;
         color: var(--muted);
         font-size: 11px;
         font-weight: 600;
+        transition: color 0.18s ease, transform 0.16s ease;
       }
-      .dock-btn svg.ico { width: 20px; height: 20px; }
-      .dock-btn.active {
-        background: var(--accent-soft);
+      .dock-btn svg.ico { width: 20px; height: 20px; transition: transform 0.16s ease; }
+      .dock-btn.active,
+      .dock-btn.drag-target {
         color: var(--accent);
         font-weight: 700;
       }
-      .dock-btn.active::before {
-        content: "";
-        position: absolute;
-        top: 2px;
-        left: 50%;
-        transform: translateX(-50%);
-        width: 18px;
-        height: 2.5px;
-        border-radius: 999px;
-        background: var(--accent-grad);
-      }
+      .dock-btn.drag-target svg.ico { transform: scale(1.08); }
       .dock-btn:hover:not(:disabled) { transform: none; }
       .dock-btn:active:not(:disabled) { transform: scale(0.94); }
 
@@ -5853,75 +6009,87 @@ const APP_CSS = `
       .stats-grid .stat-card:first-child { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
       .form-grid { grid-template-columns: 1fr; }
       .cards-grid { grid-template-columns: 1fr; }
-      /* 移动端单列大卡：2:3 海报若竖排会占掉大半屏，改用「左海报 + 右信息」横向布局 */
+      /* 移动端两列海报展示：发现页与个人片单海报墙保持 2:3 竖排海报双列网格 */
       .cards-grid.poster-wall,
       .discover-grid {
-        grid-template-columns: 1fr;
-        gap: 12px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
       }
       .discover-grid .poster-card {
-        flex-direction: row;
+        flex-direction: column;
         align-items: stretch;
         border-radius: 14px;
-        min-height: 180px;
+        min-height: 0;
       }
-      /* 120 宽配 2:3 → 180 高，与 min-height 匹配，海报不裁切也不拉伸 */
       .discover-grid .poster-card-cover {
-        width: 120px;
-        flex: 0 0 120px;
+        width: 100%;
+        flex: none;
         aspect-ratio: 2 / 3;
-        align-self: center;
       }
       .discover-grid .poster-card-body {
-        padding: 11px 13px;
+        padding: 9px 10px 10px;
         gap: 5px;
         min-width: 0;
-        justify-content: center;
+        justify-content: flex-start;
       }
       .discover-grid .poster-card-title {
-        font-size: 15.5px;
-        -webkit-line-clamp: 2;
+        font-size: 13.5px;
+        line-height: 1.3;
+        -webkit-line-clamp: 1;
         display: -webkit-box;
       }
       .discover-grid .poster-card-sub {
-        -webkit-line-clamp: 2;
-        min-height: 0;
-        font-size: 12px;
+        font-size: 11px;
+        line-height: 1.38;
+        -webkit-line-clamp: 1;
+        min-height: 16px;
       }
-      /* 横向布局下按钮不再占满整行，靠右贴合信息区 */
       .discover-grid .poster-card-btn {
-        margin-top: 6px;
-        width: auto;
-        align-self: flex-start;
-        padding: 6px 14px;
+        margin-top: auto;
+        width: 100%;
+        padding: 6px 8px;
+        font-size: 11.5px;
+        border-radius: 9px;
       }
-      /* 封面变小后徽章要同步收窄，避免盖住画面 */
       .discover-grid .score-pill,
-      .discover-grid .saved-pill {
-        font-size: 10.5px;
+      .discover-grid .saved-pill,
+      .discover-grid .poster-year-pill {
+        font-size: 10px;
         padding: 2px 6px;
-        top: 6px;
       }
+      .discover-grid .score-pill,
+      .discover-grid .saved-pill { top: 6px; }
       .discover-grid .score-pill { left: 6px; }
       .discover-grid .saved-pill { right: 6px; }
-      /* 个人片单海报墙同样单列横向 */
+      .discover-grid .poster-year-pill { left: 6px; bottom: 6px; }
       .cards-grid.poster-wall .poster-wall-card {
-        flex-direction: row;
+        flex-direction: column;
         align-items: stretch;
+        border-radius: 14px;
       }
       .cards-grid.poster-wall .poster-wall-cover {
-        width: 120px;
-        flex: 0 0 120px;
+        width: 100%;
+        flex: none;
         aspect-ratio: 2 / 3;
-        align-self: center;
       }
       .cards-grid.poster-wall .poster-wall-info {
-        justify-content: center;
         min-width: 0;
-        flex: 1;
-        padding: 10px 13px;
+        padding: 8px 9px 9px;
       }
-      .cards-grid.poster-wall .poster-wall-title { font-size: 15px; }
+      .cards-grid.poster-wall .poster-wall-title { font-size: 13.5px; }
+      .cards-grid.poster-wall .poster-wall-meta { font-size: 11px; }
+      .cards-grid.poster-wall .poster-status-pill {
+        font-size: 10px;
+        padding: 2px 6px;
+        top: 6px;
+        right: 6px;
+      }
+      .cards-grid.poster-wall .poster-quick-btn {
+        font-size: 10.5px;
+        padding: 3px 8px;
+        right: 6px;
+        bottom: 8px;
+      }
 
       /* Bottom-sheet modal presentation */
       .modal-backdrop { align-items: flex-end; padding: 0; }
@@ -5950,9 +6118,11 @@ const APP_CSS = `
         background: rgba(255, 255, 255, 0.55);
       }
       .detail-body { padding: 0 18px 22px; margin-top: -54px; }
+      .detail-footer { margin: 16px -18px -22px; padding: 11px 18px calc(14px + env(safe-area-inset-bottom, 0px)); }
       .detail-top { flex-direction: column; align-items: center; text-align: center; gap: 14px; }
       .detail-poster { width: 138px; height: 194px; }
       .detail-main { padding-top: 0; width: 100%; }
+      .detail-title-row { justify-content: center; }
       .detail-badges { justify-content: center; }
       .detail-main .tags-row { justify-content: center; }
       .quick-rating-bar { justify-content: center; }
@@ -5983,8 +6153,6 @@ function renderHtml(bootstrap = null) {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>影视追番看板</title>
-  <link rel="preconnect" href="https://lain.bgm.tv" crossorigin />
-  <link rel="dns-prefetch" href="https://lain.bgm.tv" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%235b6cf9'/%3E%3Cstop offset='100%25' stop-color='%237c5cff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Crect x='6' y='11' width='20' height='14' rx='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Cpolyline points='21 6 16 11 11 6' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <script>(function(){try{var s=localStorage.getItem("anime_theme"),d=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:(d?"dark":"light"));}catch(e){}})();</script>
   <link rel="stylesheet" href="/assets/app.${ASSET_VER}.css" />
@@ -6107,6 +6275,7 @@ function renderHtml(bootstrap = null) {
       <div class="discover-toolbar">
         <div id="discoverCats" class="discover-cats"></div>
         <div class="discover-tools">
+          <span id="discoverSourcePill" class="discover-source-pill hidden"></span>
           <input id="discoverFilterInput" class="discover-search" type="search" placeholder="筛选榜单片名/导演 (/)" />
           <button type="button" id="hideSavedBtn" class="filter-chip">隐藏已在清单</button>
           <button type="button" id="discoverRefreshBtn">
@@ -6193,6 +6362,7 @@ function renderHtml(bootstrap = null) {
 
   <!-- 手机端底部悬浮导航栏 -->
   <nav id="mobileDock" class="mobile-dock hidden" aria-label="底部频道导航">
+    <span id="mobileDockThumb" class="dock-thumb" aria-hidden="true"></span>
     <button type="button" class="dock-btn active" data-channel="anime">
       <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="3"/><polyline points="17 2 12 7 7 2"/></svg>
       <span>动漫</span>
@@ -6225,7 +6395,12 @@ function renderHtml(bootstrap = null) {
         <div class="detail-top">
           <div id="detailPoster" class="detail-poster"></div>
           <div class="detail-main">
-            <h2 id="detailTitle" class="detail-title"></h2>
+            <div class="detail-title-row">
+              <h2 id="detailTitle" class="detail-title"></h2>
+              <button type="button" id="detailCopyTitleBtn" class="ghost-btn detail-copy-btn" title="复制片名" aria-label="复制片名">
+                <svg class="ico" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              </button>
+            </div>
             <p id="detailOrig" class="detail-orig"></p>
             <p id="detailCredits" class="detail-credits hidden"></p>
             <div id="detailBadges" class="detail-badges"></div>
@@ -6714,9 +6889,9 @@ const APP_JS = `
     let activeSubView = "discover";
     let activeDiscoverCol = { anime: "anime_season", movie: "movie_latest", tv: "tv_hot" };
     let discoverState = {
-      anime: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
-      movie: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
-      tv: { items: [], total: 0, start: 0, loading: false, error: "", col: "", sourceNote: "", reqSeq: 0, abortCtrl: null }
+      anime: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
+      movie: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
+      tv: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null }
     };
     let rankingState = { items: [], activeUserCount: 0, totalTitles: 0, loading: false, loaded: false, error: "" };
     const discoverCache = new Map();
@@ -6859,7 +7034,7 @@ const APP_JS = `
 
     function toDisplayCover(u) {
       if (!isSafeHttpUrl(u)) return "";
-      if (/^https?:\\/\\/(img\\d+\\.doubanio\\.com|image\\.tmdb\\.org)\\//i.test(u)) {
+      if (/^https?:\\/\\/(img\\d+\\.doubanio\\.com|lain\\.bgm\\.tv|image\\.tmdb\\.org)\\//i.test(u)) {
         return "/api/img?u=" + encodeURIComponent(u);
       }
       return u;
@@ -6902,6 +7077,37 @@ const APP_JS = `
         if (tmdbId && x.tmdbId && Number(x.tmdbId) === Number(tmdbId)) return true;
         return getItemMediaType(x) === mediaType && x.title === title;
       }) || null;
+    }
+
+    function buildSavedLookup() {
+      const byBgmId = new Map();
+      const byTmdbId = new Map();
+      const byTitleKey = new Map();
+      for (const x of allItems) {
+        if (x.bgmId) {
+          const k = Number(x.bgmId);
+          if (!byBgmId.has(k)) byBgmId.set(k, x);
+        }
+        if (x.tmdbId) {
+          const k = Number(x.tmdbId);
+          if (!byTmdbId.has(k)) byTmdbId.set(k, x);
+        }
+        const tk = getItemMediaType(x) + "\\0" + (x.title || "");
+        if (!byTitleKey.has(tk)) byTitleKey.set(tk, x);
+      }
+      return {
+        match(bgmId, title, mediaType, tmdbId = null) {
+          if (bgmId) {
+            const hit = byBgmId.get(Number(bgmId));
+            if (hit) return hit;
+          }
+          if (tmdbId) {
+            const hit = byTmdbId.get(Number(tmdbId));
+            if (hit) return hit;
+          }
+          return byTitleKey.get((mediaType || "anime") + "\\0" + (title || "")) || null;
+        },
+      };
     }
 
     function syncBodyScrollLock() {
@@ -7079,6 +7285,7 @@ const APP_JS = `
       bootView.classList.add("hidden");
       appView.classList.remove("hidden");
       document.getElementById("mobileDock").classList.remove("hidden");
+      requestAnimationFrame(() => syncMobileDockThumb());
     }
 
     async function loadList() {
@@ -7118,6 +7325,17 @@ const APP_JS = `
       return allItems.filter((x) => getItemMediaType(x) === activeChannel);
     }
 
+    function syncMobileDockThumb(targetBtn = null) {
+      const dock = document.getElementById("mobileDock");
+      const thumb = document.getElementById("mobileDockThumb");
+      if (!dock || !thumb || dock.offsetWidth === 0) return;
+      const btn = targetBtn || dock.querySelector(".dock-btn.active");
+      if (!btn) return;
+      thumb.style.width = btn.offsetWidth + "px";
+      thumb.style.transform = "translateX(" + btn.offsetLeft + "px)";
+      dock.classList.add("thumb-ready");
+    }
+
     function renderNavigation() {
       document.querySelectorAll("#channelTabs .channel-tab").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.channel === activeChannel);
@@ -7125,6 +7343,7 @@ const APP_JS = `
       document.querySelectorAll("#mobileDock .dock-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.channel === activeChannel);
       });
+      requestAnimationFrame(() => syncMobileDockThumb());
 
       const isRanking = activeChannel === "ranking";
       subViewTabs.classList.toggle("hidden", isRanking);
@@ -7361,9 +7580,11 @@ const APP_JS = `
       }
 
       const typeLabelMap = { anime: "动漫", movie: "电影", tv: "电视剧" };
+      const savedLookup = currentUser ? buildSavedLookup() : null;
+      const frag = document.createDocumentFragment();
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
-        const saved = currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId) : null;
+        const saved = savedLookup ? savedLookup.match(item.bgmId, item.title, item.mediaType, item.tmdbId) : null;
         const gradient = pickGradient(item.title || "");
 
         const row = document.createElement("article");
@@ -7379,23 +7600,7 @@ const APP_JS = `
 
         const thumb = document.createElement("div");
         thumb.className = "rank-thumb";
-        thumb.style.background = gradient;
-        const makeFallback = () => {
-          const fb = document.createElement("span");
-          fb.textContent = (item.title || "?").slice(0, 1);
-          return fb;
-        };
-        const displayCover = toDisplayCover(item.cover);
-        if (displayCover) {
-          const img = document.createElement("img");
-          attachSmoothImg(img, displayCover, item.title, i < 6, () => {
-            img.remove();
-            thumb.appendChild(makeFallback());
-          });
-          thumb.appendChild(img);
-        } else {
-          thumb.appendChild(makeFallback());
-        }
+        fillPosterElement(thumb, item, gradient, i < 6);
 
         const info = document.createElement("div");
         info.className = "rank-info";
@@ -7546,8 +7751,9 @@ const APP_JS = `
 
         side.append(counts, btn);
         row.append(medal, thumb, info, side);
-        rankingList.appendChild(row);
+        frag.appendChild(row);
       }
+      rankingList.replaceChildren(frag);
     }
 
     function renderSummary() {
@@ -7607,6 +7813,7 @@ const APP_JS = `
           st.col = col;
           st.items = cached.items.slice();
           st.total = cached.total;
+          st.source = cached.source || "";
           st.sourceNote = cached.sourceNote || "";
           st.error = "";
           if (!silent && activeChannel === channel && activeSubView === "discover") {
@@ -7630,6 +7837,7 @@ const APP_JS = `
         if (!append && st.col !== col) {
           st.items = [];
           st.total = 0;
+          st.source = "";
           st.sourceNote = "";
         }
         st.col = col;
@@ -7661,12 +7869,14 @@ const APP_JS = `
         }
         st.col = col;
         st.total = Number(data.total || st.items.length);
+        st.source = data.source || (st.items[0] && st.items[0].source) || "";
         st.sourceNote = data.sourceNote || "";
         st.error = "";
         if (st.items.length > 0) {
           discoverCache.set(col, {
             items: st.items.slice(),
             total: st.total,
+            source: st.source,
             sourceNote: st.sourceNote,
             fetchedAt: Date.now(),
           });
@@ -7713,6 +7923,7 @@ const APP_JS = `
       const st = discoverState[activeChannel];
 
       discoverCats.innerHTML = "";
+      const catsFrag = document.createDocumentFragment();
       for (const c of cats) {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -7722,7 +7933,16 @@ const APP_JS = `
           activeDiscoverCol[activeChannel] = c.key;
           loadDiscover(activeChannel, false, false);
         });
-        discoverCats.appendChild(btn);
+        catsFrag.appendChild(btn);
+      }
+      discoverCats.replaceChildren(catsFrag);
+
+      const srcPill = document.getElementById("discoverSourcePill");
+      if (srcPill) {
+        const src = st.source || (st.items[0] && st.items[0].source) || "";
+        const srcLabel = src === "tmdb" ? "TMDB" : src === "cinemeta" ? "Cinemeta" : src === "bgm" ? "Bangumi" : "";
+        srcPill.className = "discover-source-pill" + (srcLabel ? " src-" + src : " hidden");
+        srcPill.textContent = srcLabel;
       }
 
       hideSavedBtn.classList.toggle("active", hideSavedInDiscover);
@@ -7736,9 +7956,11 @@ const APP_JS = `
 
       discoverGrid.innerHTML = "";
       if (st.loading && st.items.length === 0) {
+        const skFrag = document.createDocumentFragment();
         for (let i = 0; i < 6; i++) {
-          discoverGrid.appendChild(createSkeletonCard());
+          skFrag.appendChild(createSkeletonCard());
         }
+        discoverGrid.replaceChildren(skFrag);
         discoverMoreWrap.classList.add("hidden");
         return;
       }
@@ -7759,25 +7981,29 @@ const APP_JS = `
         return;
       }
 
+      const savedLookup = buildSavedLookup();
       const dKw = discoverFilterInput.value.trim().toLowerCase();
-      const visibleItems = st.items.filter((item) => {
-        const saved = findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId);
-        if (hideSavedInDiscover && saved) return false;
-        if (!dKw) return true;
-        const hay = [
-          item.title,
-          item.originalTitle || "",
-          item.studio || "",
-          item.directors || "",
-          item.actors || "",
-          ...(item.tags || []),
-        ]
-          .join(" ")
-          .toLowerCase();
-        return hay.includes(dKw);
-      });
+      const visibleEntries = [];
+      for (const item of st.items) {
+        const saved = savedLookup.match(item.bgmId, item.title, item.mediaType, item.tmdbId);
+        if (hideSavedInDiscover && saved) continue;
+        if (dKw) {
+          const hay = [
+            item.title,
+            item.originalTitle || "",
+            item.studio || "",
+            item.directors || "",
+            item.actors || "",
+            ...(item.tags || []),
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!hay.includes(dKw)) continue;
+        }
+        visibleEntries.push({ item, saved });
+      }
 
-      if (visibleItems.length === 0) {
+      if (visibleEntries.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty-state";
         empty.textContent = st.items.length === 0 ? "该分类暂无数据" : "当前筛选条件下暂无匹配条目";
@@ -7789,43 +8015,28 @@ const APP_JS = `
         return;
       }
 
-      for (let dIdx = 0; dIdx < visibleItems.length; dIdx++) {
-        const item = visibleItems[dIdx];
-        const saved = findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId);
+      const gridFrag = document.createDocumentFragment();
+      for (let dIdx = 0; dIdx < visibleEntries.length; dIdx++) {
+        const { item, saved } = visibleEntries[dIdx];
         const card = document.createElement("article");
         card.className = "poster-card";
         card.addEventListener("click", () => openDiscoverDetail(item));
 
         const coverBox = document.createElement("div");
         coverBox.className = "poster-card-cover";
-        coverBox.style.background = pickGradient(item.title || "");
-        const fallbackChar = (item.title || "?").trim().charAt(0).toUpperCase();
-        const makeFallback = () => {
-          const fb = document.createElement("span");
-          fb.className = "poster-fallback";
-          fb.textContent = fallbackChar;
-          return fb;
-        };
-
-        const displayCover = toDisplayCover(item.cover);
-        if (displayCover) {
-          const img = document.createElement("img");
-          attachSmoothImg(img, displayCover, item.title, dIdx < 6, () => {
-            img.remove();
-            if (!coverBox.querySelector(".poster-fallback")) {
-              coverBox.prepend(makeFallback());
-            }
-          });
-          coverBox.appendChild(img);
-        } else {
-          coverBox.appendChild(makeFallback());
-        }
+        fillPosterElement(coverBox, item, pickGradient(item.title || ""), dIdx < 6);
 
         if (item.score) {
           const sp = document.createElement("span");
           sp.className = "score-pill";
           sp.textContent = "★ " + item.score;
           coverBox.appendChild(sp);
+        }
+        if (item.airDate && /^\\d{4}/.test(item.airDate)) {
+          const yp = document.createElement("span");
+          yp.className = "poster-year-pill";
+          yp.textContent = item.airDate.slice(0, 4);
+          coverBox.appendChild(yp);
         }
         // 海报悬浮播放按钮：先打开详情，再在详情内开始播放
         const playBtn = playPosterButton();
@@ -7886,8 +8097,9 @@ const APP_JS = `
         if (subEl) body.append(titleEl, subEl, btn);
         else body.append(titleEl, btn);
         card.append(coverBox, body);
-        discoverGrid.appendChild(card);
+        gridFrag.appendChild(card);
       }
+      discoverGrid.replaceChildren(gridFrag);
 
       const hasMore = st.items.length < st.total;
       discoverMoreWrap.classList.toggle("hidden", !hasMore);
@@ -7963,11 +8175,12 @@ const APP_JS = `
       for (const item of list) {
         if (counts[item.status] !== undefined) counts[item.status]++;
       }
-      statsGrid.innerHTML = "";
+      const frag = document.createDocumentFragment();
       for (const st of STATUS_ORDER) {
         const btn = document.createElement("button");
         btn.className = "stat-card" + (activeStatus === st ? " active" : "");
         btn.type = "button";
+        btn.dataset.status = st;
 
         const head = document.createElement("span");
         head.className = "stat-head";
@@ -7986,8 +8199,9 @@ const APP_JS = `
           activeStatus = st;
           renderLibrary();
         });
-        statsGrid.appendChild(btn);
+        frag.appendChild(btn);
       }
+      statsGrid.replaceChildren(frag);
     }
 
     function renderTagFilterBar(filteredCount = null, totalCount = null) {
@@ -8005,9 +8219,12 @@ const APP_JS = `
 
       const isFiltered = activeStatus !== "全部" || activeTag !== "" || searchInput.value.trim() !== "";
 
-      tagFilterBar.innerHTML = "";
-      if (topTags.length === 0 && !isFiltered) return;
+      if (topTags.length === 0 && !isFiltered) {
+        tagFilterBar.innerHTML = "";
+        return;
+      }
 
+      const frag = document.createDocumentFragment();
       if (topTags.length > 0) {
         const allChip = document.createElement("button");
         allChip.type = "button";
@@ -8017,7 +8234,7 @@ const APP_JS = `
           activeTag = "";
           renderLibrary();
         });
-        tagFilterBar.appendChild(allChip);
+        frag.appendChild(allChip);
 
         for (const t of topTags) {
           const chip = document.createElement("button");
@@ -8028,7 +8245,7 @@ const APP_JS = `
             activeTag = activeTag === t ? "" : t;
             renderLibrary();
           });
-          tagFilterBar.appendChild(chip);
+          frag.appendChild(chip);
         }
       }
 
@@ -8043,15 +8260,16 @@ const APP_JS = `
           searchInput.value = "";
           renderLibrary();
         });
-        tagFilterBar.appendChild(resetBtn);
+        frag.appendChild(resetBtn);
 
         if (filteredCount !== null && totalCount !== null) {
           const cnt = document.createElement("span");
           cnt.className = "filter-count-pill";
           cnt.textContent = "显示 " + filteredCount + " / " + totalCount + " 部";
-          tagFilterBar.appendChild(cnt);
+          frag.appendChild(cnt);
         }
       }
+      tagFilterBar.replaceChildren(frag);
     }
 
     function getFilteredItems() {
@@ -8111,13 +8329,31 @@ const APP_JS = `
       if (pendingItemIds.has(item.id)) return;
       pendingItemIds.add(item.id);
       if (btnEl) btnEl.disabled = true;
+      const idx = allItems.findIndex((x) => x.id === item.id);
+      const prevSnapshot = idx !== -1 ? { ...allItems[idx] } : null;
       try {
         const done = isItemDone(item);
         const targetTotal = Number(item.total || 0) > 0 ? Number(item.total) : 1;
         const nextWatched = done ? 0 : targetTotal;
         const nextStatus = done ? "想看" : "已看完";
+        if (idx !== -1) {
+          allItems[idx] = { ...allItems[idx], watched: nextWatched, status: nextStatus };
+          render();
+          if (activeDetailMode === "saved" && activeDetailId === item.id) {
+            renderSavedDetail(allItems[idx]);
+          }
+        }
         await patchItem(item.id, { watched: nextWatched, status: nextStatus });
         showToast(done ? "已将《" + item.title + "》标为未观看" : "已看完《" + item.title + "》");
+      } catch (err) {
+        if (idx !== -1 && prevSnapshot) {
+          allItems[idx] = prevSnapshot;
+          render();
+          if (activeDetailMode === "saved" && activeDetailId === item.id) {
+            renderSavedDetail(prevSnapshot);
+          }
+        }
+        throw err;
       } finally {
         pendingItemIds.delete(item.id);
         if (btnEl) btnEl.disabled = false;
@@ -8128,6 +8364,8 @@ const APP_JS = `
       if (pendingItemIds.has(item.id)) return;
       pendingItemIds.add(item.id);
       if (btnEl) btnEl.disabled = true;
+      const idx = allItems.findIndex((x) => x.id === item.id);
+      const prevSnapshot = idx !== -1 ? { ...allItems[idx] } : null;
       try {
         let nextWatched = Math.max(0, (item.watched || 0) + delta);
         if (item.total > 0 && nextWatched > item.total) nextWatched = item.total;
@@ -8138,15 +8376,31 @@ const APP_JS = `
         if (item.total > 0 && nextWatched >= item.total) {
           nextStatus = "已看完";
         }
+        if (idx !== -1) {
+          allItems[idx] = { ...allItems[idx], watched: nextWatched, status: nextStatus };
+          render();
+          if (activeDetailMode === "saved" && activeDetailId === item.id) {
+            renderSavedDetail(allItems[idx]);
+          }
+        }
         await patchItem(item.id, { watched: nextWatched, status: nextStatus });
         showToast("已更新进度：" + item.title + " (" + nextWatched + "/" + (item.total || "?") + ")");
+      } catch (err) {
+        if (idx !== -1 && prevSnapshot) {
+          allItems[idx] = prevSnapshot;
+          render();
+          if (activeDetailMode === "saved" && activeDetailId === item.id) {
+            renderSavedDetail(prevSnapshot);
+          }
+        }
+        throw err;
       } finally {
         pendingItemIds.delete(item.id);
         if (btnEl) btnEl.disabled = false;
       }
     }
 
-    function fillPosterElement(el, item, gradient) {
+    function fillPosterElement(el, item, gradient, eager = false) {
       el.innerHTML = "";
       el.style.background = gradient;
       const fallbackChar = (item.title || "?").trim().charAt(0).toUpperCase();
@@ -8159,7 +8413,7 @@ const APP_JS = `
       const displayUrl = toDisplayCover(item.cover);
       if (displayUrl) {
         const img = document.createElement("img");
-        attachSmoothImg(img, displayUrl, item.title, false, () => {
+        attachSmoothImg(img, displayUrl, item.title, eager, () => {
           img.remove();
           if (!el.querySelector(".poster-fallback")) {
             el.prepend(makeFallback());
@@ -8484,12 +8738,15 @@ const APP_JS = `
       }
 
       if (viewMode === "poster") {
+        const wallFrag = document.createDocumentFragment();
         for (const item of items) {
-          cardsGrid.appendChild(createPosterWallCard(item));
+          wallFrag.appendChild(createPosterWallCard(item));
         }
+        cardsGrid.replaceChildren(wallFrag);
         return;
       }
 
+      const cardsFrag = document.createDocumentFragment();
       for (const item of items) {
         const gradient = pickGradient(item.title || "");
         const card = document.createElement("article");
@@ -8607,12 +8864,13 @@ const APP_JS = `
 
         body.append(head, progressBox, tagsRow, noteEl, foot);
         card.append(accentBar, body);
-        cardsGrid.appendChild(card);
+        cardsFrag.appendChild(card);
       }
+      cardsGrid.replaceChildren(cardsFrag);
     }
 
-    function renderLibrary() {
-      renderSummary();
+    function renderLibrary(skipSummary = false) {
+      if (!skipSummary) renderSummary();
       const guestCta = document.getElementById("guestLibraryCta");
       const libInner = document.getElementById("libraryInner");
       if (!currentUser) {
@@ -8637,7 +8895,7 @@ const APP_JS = `
       } else if (activeSubView === "discover") {
         renderDiscoverPanel();
       } else {
-        renderLibrary();
+        renderLibrary(true);
       }
     }
 
@@ -10222,9 +10480,109 @@ const APP_JS = `
       }
     }
 
-    document.querySelectorAll("#channelTabs .channel-tab, #mobileDock .dock-btn").forEach((btn) => {
+    let lastDockDragAt = 0;
+    document.querySelectorAll("#channelTabs .channel-tab").forEach((btn) => {
       btn.addEventListener("click", () => switchChannel(btn.dataset.channel));
     });
+    document.querySelectorAll("#mobileDock .dock-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (Date.now() - lastDockDragAt < 250) return;
+        switchChannel(btn.dataset.channel);
+      });
+    });
+
+    (function initMobileDockSwipe() {
+      const dock = document.getElementById("mobileDock");
+      const thumb = document.getElementById("mobileDockThumb");
+      if (!dock || !thumb) return;
+      let drag = null;
+
+      function resolveBtnIndex(clientX, btns) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < btns.length; i++) {
+          const r = btns[i].getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const d = Math.abs(clientX - cx);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        return bestIdx;
+      }
+
+      dock.addEventListener("pointerdown", (e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        const btns = Array.from(dock.querySelectorAll(".dock-btn"));
+        if (btns.length === 0) return;
+        const activeIdx = Math.max(0, btns.findIndex((b) => b.classList.contains("active")));
+        drag = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          moved: false,
+          captured: false,
+          targetIdx: activeIdx,
+          rect: dock.getBoundingClientRect(),
+          btns,
+        };
+      });
+
+      dock.addEventListener("pointermove", (e) => {
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        if (!drag.moved) {
+          if (Math.abs(e.clientX - drag.startX) < 6) return;
+          drag.moved = true;
+          dock.classList.add("dragging");
+          try {
+            dock.setPointerCapture(e.pointerId);
+            drag.captured = true;
+          } catch {}
+        }
+        const btns = drag.btns;
+        const btnW = btns[0].offsetWidth;
+        const minX = btns[0].offsetLeft;
+        const maxX = btns[btns.length - 1].offsetLeft;
+        const rawX = e.clientX - drag.rect.left - btnW / 2;
+        const x = Math.max(minX, Math.min(maxX, rawX));
+        thumb.style.width = btnW + "px";
+        thumb.style.transform = "translateX(" + x.toFixed(1) + "px) scale(1.03)";
+
+        const nextIdx = resolveBtnIndex(e.clientX, btns);
+        if (nextIdx !== drag.targetIdx) {
+          drag.targetIdx = nextIdx;
+          if (navigator.vibrate) {
+            try { navigator.vibrate(8); } catch {}
+          }
+        }
+        for (let i = 0; i < btns.length; i++) {
+          btns[i].classList.toggle("drag-target", i === drag.targetIdx);
+        }
+      });
+
+      function finishDrag(e) {
+        if (!drag || e.pointerId !== drag.pointerId) return;
+        const cur = drag;
+        drag = null;
+        if (cur.captured) {
+          try { dock.releasePointerCapture(e.pointerId); } catch {}
+        }
+        dock.classList.remove("dragging");
+        cur.btns.forEach((b) => b.classList.remove("drag-target"));
+        if (!cur.moved) return;
+        lastDockDragAt = Date.now();
+        const targetBtn = cur.btns[cur.targetIdx];
+        if (targetBtn && targetBtn.dataset.channel && targetBtn.dataset.channel !== activeChannel) {
+          switchChannel(targetBtn.dataset.channel);
+        } else {
+          syncMobileDockThumb();
+        }
+      }
+
+      dock.addEventListener("pointerup", finishDrag);
+      dock.addEventListener("pointercancel", finishDrag);
+      window.addEventListener("resize", debounce(() => syncMobileDockThumb(), 100));
+    })();
     document.querySelectorAll("#channelTabs .channel-tab").forEach((btn) => {
       btn.addEventListener("mouseenter", () => {
         const ch = btn.dataset.channel;
@@ -10560,6 +10918,13 @@ const APP_JS = `
 
     document.getElementById("detailCloseTop").addEventListener("click", closeDetail);
     document.getElementById("detailCloseBtn").addEventListener("click", closeDetail);
+    const detailCopyTitleBtn = document.getElementById("detailCopyTitleBtn");
+    if (detailCopyTitleBtn) {
+      detailCopyTitleBtn.addEventListener("click", () => {
+        const title = (document.getElementById("detailTitle")?.textContent || "").trim();
+        if (title) copyText(title, "已复制片名：" + title);
+      });
+    }
 
     // ---- 播放器交互（详情内嵌） ----
     function currentDetailPlayMeta() {
@@ -11030,6 +11395,7 @@ const APP_JS = `
         discoverState[ch].col = "";
         discoverState[ch].items = [];
         discoverState[ch].total = 0;
+        discoverState[ch].source = "";
         discoverState[ch].sourceNote = "";
       }
       if (activeSubView === "discover" && CHANNEL_CATS[activeChannel]) {
@@ -11539,8 +11905,8 @@ const APP_JS = `
           if (item.subjectType !== 2 && !item.isSeason) {
             metaParts.push('<span class="series-item-kind">' + (typeIcon[item.subjectType] || "") + " " + ({ 1: "书籍", 3: "音乐", 4: "游戏", 6: "三次元" }[item.subjectType] || "其他") + "</span>");
           }
-          const extraStyle = item.isSeason ? ' style="cursor:default;"' : "";
-          html += '<div class="series-item' + (item.indirect ? " series-item-indirect" : "") + '" data-rel-key="' + escapeHtml(itemKey) + '"' + extraStyle + ">";
+          const itemClass = "series-item" + (item.indirect ? " series-item-indirect" : "") + (item.isSeason ? " series-item-season" : "");
+          html += '<div class="' + itemClass + '" data-rel-key="' + escapeHtml(itemKey) + '">';
           html += coverHtml;
           html += '<div class="series-item-info">';
           html += '<div class="series-item-title">' + escapeHtml(item.title || item.originalTitle || "未知") + "</div>";
@@ -11550,6 +11916,7 @@ const APP_JS = `
           if (metaParts.length) html += '<div class="series-item-meta">' + metaParts.join("") + "</div>";
           html += "</div>";
           if (item.indirect) html += '<span class="series-item-indirect-tag">间接</span>';
+          if (!item.isSeason) html += '<span class="series-item-arrow" aria-hidden="true">›</span>';
           html += "</div>";
         }
         html += "</div>";
@@ -11678,10 +12045,12 @@ const APP_JS = `
           st.col = "anime_season";
           st.items = initAnime.items;
           st.total = Number(initAnime.total || initAnime.items.length);
+          st.source = initAnime.source || (initAnime.items[0] && initAnime.items[0].source) || "";
           st.sourceNote = initAnime.sourceNote || "";
           discoverCache.set("anime_season", {
             items: st.items.slice(),
             total: st.total,
+            source: st.source,
             sourceNote: st.sourceNote,
             fetchedAt: Date.now(),
           });
@@ -11768,6 +12137,226 @@ const APP_JS = `
 
 const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS);
 
+async function handlePosterProxy(request, url, env, ctx) {
+  const rawUrl = url.searchParams.get("u") || "";
+  let target;
+  try {
+    target = new URL(rawUrl);
+  } catch {
+    return jsonResponse({ error: "无效的图片地址" }, 400);
+  }
+  if (
+    target.protocol !== "https:" ||
+    !/^(img\d+\.doubanio\.com|lain\.bgm\.tv|image\.tmdb\.org)$/i.test(target.hostname)
+  ) {
+    return jsonResponse({ error: "不支持的图片域名" }, 400);
+  }
+
+  const normalizedUrl = target.toString();
+  const hostBucket =
+    target.hostname === "image.tmdb.org"
+      ? "tmdb"
+      : target.hostname === "lain.bgm.tv"
+        ? "bgm"
+        : "douban";
+  const urlHash = (await sha256Hex(normalizedUrl)).slice(0, 40);
+  const r2Key = `posters/${hostBucket}/${urlHash}`;
+  const etag = `"${urlHash.slice(0, 24)}"`;
+  const isHead = request.method.toUpperCase() === "HEAD";
+  const ifNoneMatch = request.headers.get("If-None-Match") || "";
+  const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+  const edgeKey = new Request(`${url.origin}/__edge_cache__/img/${hostBucket}/${urlHash}`);
+
+  const scheduleWrite = async (p) => {
+    const guarded = Promise.resolve(p).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(guarded);
+    else await guarded;
+  };
+
+  if (edgeCache) {
+    const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+    if (edgeHit) {
+      const hitCt = edgeHit.headers.get("Content-Type") || "image/jpeg";
+      if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === "*")) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            "Cache-Control": POSTER_CACHE_CONTROL,
+            ETag: etag,
+            "X-Poster-Cache": "EDGE-304",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+      if (isHead) {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            "Content-Type": hitCt,
+            "Cache-Control": POSTER_CACHE_CONTROL,
+            ETag: etag,
+            "X-Poster-Cache": "EDGE-HIT",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+      return new Response(edgeHit.body, {
+        status: 200,
+        headers: {
+          "Content-Type": hitCt,
+          "Cache-Control": POSTER_CACHE_CONTROL,
+          ETag: etag,
+          "X-Poster-Cache": "EDGE-HIT",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+  }
+
+  if (env.POSTER_R2) {
+    try {
+      const r2Obj = isHead
+        ? await env.POSTER_R2.head(r2Key)
+        : await env.POSTER_R2.get(r2Key);
+      if (r2Obj) {
+        const ct = r2Obj.httpMetadata?.contentType || "image/jpeg";
+        if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === "*")) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              "Cache-Control": POSTER_CACHE_CONTROL,
+              ETag: etag,
+              "X-Poster-Cache": "R2-304",
+              ...SECURITY_HEADERS,
+            },
+          });
+        }
+        if (isHead) {
+          return new Response(null, {
+            status: 200,
+            headers: {
+              "Content-Type": ct,
+              ...(typeof r2Obj.size === "number" ? { "Content-Length": String(r2Obj.size) } : {}),
+              "Cache-Control": POSTER_CACHE_CONTROL,
+              ETag: etag,
+              "X-Poster-Cache": "R2-HIT",
+              ...SECURITY_HEADERS,
+            },
+          });
+        }
+        const buf = await r2Obj.arrayBuffer();
+        if (edgeCache) {
+          await scheduleWrite(
+            edgeCache.put(
+              edgeKey,
+              new Response(buf, {
+                status: 200,
+                headers: {
+                  "Content-Type": ct,
+                  "Cache-Control": POSTER_CACHE_CONTROL,
+                  ETag: etag,
+                  "X-Poster-Cache": "EDGE-HIT",
+                },
+              })
+            )
+          );
+        }
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            "Content-Type": ct,
+            "Content-Length": String(buf.byteLength),
+            "Cache-Control": POSTER_CACHE_CONTROL,
+            ETag: etag,
+            "X-Poster-Cache": "R2-HIT",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+    } catch {
+    }
+  }
+
+  const isDouban = target.hostname.endsWith("doubanio.com");
+  const headers = { "User-Agent": isDouban ? DOUBAN_UA : BGM_UA };
+  if (isDouban) {
+    headers["Referer"] = "https://movie.douban.com/";
+  }
+  let upstream;
+  try {
+    upstream = await fetch(normalizedUrl, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    return new Response("Image Fetch Timeout", { status: 504, headers: SECURITY_HEADERS });
+  }
+  if (upstream.status >= 300 && upstream.status < 400) {
+    return jsonResponse({ error: "不支持的图片重定向" }, 400);
+  }
+  if (!upstream.ok) {
+    return new Response("Image Fetch Failed", { status: upstream.status, headers: SECURITY_HEADERS });
+  }
+  const ct = (upstream.headers.get("Content-Type") || "image/jpeg").split(";")[0].trim() || "image/jpeg";
+  if (!ct.toLowerCase().startsWith("image/")) {
+    return jsonResponse({ error: "上游响应不是图片" }, 502);
+  }
+  const clHeader = Number(upstream.headers.get("Content-Length") || 0);
+  if (clHeader > POSTER_MAX_BYTES) {
+    return jsonResponse({ error: "图片体积超过 5MB 上限" }, 413);
+  }
+  const buf = await upstream.arrayBuffer();
+  if (!buf || buf.byteLength === 0) {
+    return jsonResponse({ error: "上游返回空图片" }, 502);
+  }
+  if (buf.byteLength > POSTER_MAX_BYTES) {
+    return jsonResponse({ error: "图片体积超过 5MB 上限" }, 413);
+  }
+
+  if (env.POSTER_R2) {
+    await scheduleWrite(
+      env.POSTER_R2.put(r2Key, buf, {
+        httpMetadata: {
+          contentType: ct,
+          cacheControl: POSTER_CACHE_CONTROL,
+        },
+        customMetadata: {
+          src: normalizedUrl.slice(0, 300),
+          cachedAt: new Date().toISOString(),
+        },
+      })
+    );
+  }
+  if (edgeCache) {
+    await scheduleWrite(
+      edgeCache.put(
+        edgeKey,
+        new Response(buf, {
+          status: 200,
+          headers: {
+            "Content-Type": ct,
+            "Cache-Control": POSTER_CACHE_CONTROL,
+            ETag: etag,
+            "X-Poster-Cache": "EDGE-HIT",
+          },
+        })
+      )
+    );
+  }
+  return new Response(isHead ? null : buf, {
+    status: 200,
+    headers: {
+      "Content-Type": ct,
+      "Content-Length": String(buf.byteLength),
+      "Cache-Control": POSTER_CACHE_CONTROL,
+      ETag: etag,
+      "X-Poster-Cache": "MISS",
+      ...SECURITY_HEADERS,
+    },
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -11837,6 +12426,7 @@ export default {
         ok: true,
         storage: "kv",
         bound: Boolean(env.ANIME_KV),
+        posterR2Bound: Boolean(env.POSTER_R2),
         aiBound: Boolean(env.AI),
         passwordConfigured: Boolean(env.ACCESS_PASSWORD),
         registrationMode: authCfg.registrationMode,
@@ -11844,6 +12434,10 @@ export default {
         tmdbMode: rt.mode,
         tmdbKeySource: rt.keySource,
       });
+    }
+
+    if (pathname === "/api/img" && (method === "GET" || method === "HEAD")) {
+      return handlePosterProxy(request, url, env, ctx);
     }
 
     if (!env.ACCESS_PASSWORD) {
@@ -12000,49 +12594,6 @@ export default {
 
     if (pathname.startsWith("/api/")) {
       const user = await getAuthenticatedUser(request, env);
-
-      if (pathname === "/api/img" && method === "GET") {
-        const rawUrl = url.searchParams.get("u") || "";
-        let target;
-        try {
-          target = new URL(rawUrl);
-        } catch {
-          return jsonResponse({ error: "无效的图片地址" }, 400);
-        }
-        if (
-          target.protocol !== "https:" ||
-          !/^(img\d+\.doubanio\.com|lain\.bgm\.tv|image\.tmdb\.org)$/i.test(target.hostname)
-        ) {
-          return jsonResponse({ error: "不支持的图片域名" }, 400);
-        }
-        const headers = { "User-Agent": DOUBAN_UA };
-        if (target.hostname.endsWith("doubanio.com")) {
-          headers["Referer"] = "https://movie.douban.com/";
-        }
-        const upstream = await fetch(target.toString(), {
-          headers,
-          redirect: "manual",
-          signal: AbortSignal.timeout(10000),
-        });
-        if (upstream.status >= 300 && upstream.status < 400) {
-          return jsonResponse({ error: "不支持的图片重定向" }, 400);
-        }
-        if (!upstream.ok) {
-          return new Response("Image Fetch Failed", { status: upstream.status, headers: SECURITY_HEADERS });
-        }
-        const ct = upstream.headers.get("Content-Type") || "image/jpeg";
-        if (!ct.toLowerCase().startsWith("image/")) {
-          return jsonResponse({ error: "上游响应不是图片" }, 502);
-        }
-        return new Response(upstream.body, {
-          status: 200,
-          headers: {
-            "Content-Type": ct,
-            "Cache-Control": "public, max-age=86400",
-            ...SECURITY_HEADERS,
-          },
-        });
-      }
 
       if (pathname === "/api/play/search" && method === "GET") {
         // 播放资源仅限登录用户使用

@@ -17,7 +17,7 @@
 ### 2. 多级容错数据源与自动中文翻译
 - **TMDB + Bangumi + Cinemeta 多源协同与容错**：支持接入 TMDB v3 接口（自动识别 v3 API Key 与 v4 Read Access Token），可在管理后台切换 **TMDB 优先 / 混合模式（影视用 TMDB，动漫用 Bangumi）/ 仅 Bangumi**；未配置密钥或上游异常时无缝回退到 Bangumi 与 Cinemeta。
 - **Workers AI 自动翻译**：绑定 `AI`（`@cf/meta/m2m100-1.2b`）将英文/日文外语简介自动译为中文（支持 MyMemory 回退与 KV 30 天缓存）。
-- **图片反盗链代理**：内置 `/api/img` 安全图片代理（仅放行 `lain.bgm.tv`、`img*.doubanio.com` 与 `image.tmdb.org`）。
+- **R2 三级海报缓存**：`/api/img` 统一代理并缓存 **TMDB + Bangumi + 豆瓣** 海报（仅放行 `lain.bgm.tv`、`img*.doubanio.com` 与 `image.tmdb.org`），构成 `浏览器 immutable 30 天 -> Cloudflare Edge Cache -> R2 对象存储 (POSTER_R2) -> 上游回源` 三级缓存链路；未绑定 `POSTER_R2` 时自动降级为 Edge Cache。
 
 ### 3. 个人追番片单管理
 - 支持 **在追 / 想看 / 已看完 / 搁置** 四种状态筛选与一键切换。
@@ -66,8 +66,8 @@ const PLAY_SOURCES = [
 ### 7. 极速加载与多端适配
 - **首屏 SSR 数据水合**：`GET /` 直接注入 `window.__BOOTSTRAP__` 初始数据，消除首屏接口请求瀑布。
 - **多级缓存架构**：Cloudflare Edge Cache (`caches.default`) + KV 缓存 + 客户端内存缓存，配合图片 `preconnect` 与首屏海报高优先级渐进加载。
-- **响应式与主题切换**：内置浅色 / 深色双主题；移动端（`<= 760px`）自动切换为底部悬浮 Dock 导航栏，适配安全区域并自动避让弹窗。
-- **移动端单列横向卡**：`<= 760px` 时发现页与个人片单海报墙都由多列竖排改为**单列横向大卡**（左海报 120×180 + 右信息区），卡片高度从约 392px 压到 182px，一屏能多看 1 倍条目；封面按 `aspect-ratio: 2/3` 定高，配合 `min-height: 180px` 保证不裁切不拉伸（比例恒为 0.667）；分值 / 状态徽章同步收窄到 10.5px 贴合小封面。`> 760px` 仍为 3/6 列竖排，完全不受影响。
+- **响应式与主题切换**：内置浅色 / 深色双主题；移动端（`<= 760px`）自动切换为底部悬浮**毛玻璃胶囊 Dock**（支持点击或**横向滑动手指切换频道**），适配安全区域并自动避让弹窗。
+- **移动端双列海报展示**：`<= 760px` 时发现页与个人片单海报墙保持 **2 列 2:3 竖排海报网格**，紧凑展示标题、年份、评分与收藏按钮，兼顾同屏密度与完整海报观感。`> 760px` 仍为自适应多列网格，完全不受影响。
 - **简介按收藏态显隐**：发现页卡片的剧情简介只在**未收藏**时渲染。已收藏的条目只留标题 + 「✓ 已在清单」按钮，信息密度更高、不再被重复文案占掉两行；因为 `saved` 在渲染时就已经算好，这里只是条件挂载节点，不做二次请求、也不影响卡片高度（同一行内高度仍严格一致）。
 - **视觉细节**：海报卡片错峰入场（`posterIn`，最多延后 12 张）、悬停上浮 6px 并加一圈柔光描边、标题转主色、分值徽章带描边与投影；频道 / 子视图标签改成带边框的分段控件，hover 有底色反馈；筛选 chip 上浮 1px 并带选中投影；品牌 logo 叠一层柔光避免纯色渐变「发平」。全部动效受 `prefers-reduced-motion` 约束。
 
@@ -91,6 +91,7 @@ anime-tracker/
 | `ANIME_KV` | KV Namespace | 必选 | 存储用户账号、邀请码、个人片单、TMDB 配置、榜单/详情/翻译缓存与站内排行缓存 |
 | `ACCESS_PASSWORD` | Worker Secret | 必选 | 管理员 `admin` 登录密码，同时作为会话 Cookie 的 HMAC 签名密钥 |
 | `TMDB_API_KEY` | Worker Secret | 可选 | TMDB v3 API Key 或 v4 Read Access Token（优先级高于管理后台保存的密钥） |
+| `POSTER_R2` | R2 Bucket | 可选 | 持久化缓存 TMDB / Bangumi / 豆瓣海报图片（30 天强缓存 + 边缘回源兜底） |
 | `AI` | Workers AI | 可选 | 使用 `@cf/meta/m2m100-1.2b` 自动将外文简介翻译为中文 |
 
 ---
@@ -115,6 +116,8 @@ cp wrangler.example.toml wrangler.toml
 ### 3. 创建 KV 命名空间并填入 ID
 ```bash
 wrangler kv namespace create ANIME_KV
+# 可选：创建 R2 海报缓存桶，并取消注释 wrangler.toml 中的 [[r2_buckets]]
+wrangler r2 bucket create anime-tracker-posters
 ```
 将命令行返回的 `id` 填入 `wrangler.toml` 中的 `YOUR_KV_NAMESPACE_ID`。如需绑定自定义域名，可取消注释 `wrangler.toml` 中的 `[[routes]]` 配置。
 
@@ -135,7 +138,7 @@ wrangler deploy
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /` | 返回 SSR 水合后的完整看板页面 |
-| `GET /api/health` | 返回 KV、AI 绑定状态与当前注册模式 |
+| `GET /api/health` | 返回 KV、R2、AI、TMDB 绑定与当前注册模式状态 |
 | `GET /api/me` | 获取当前登录态与系统注册模式 |
 | `POST /api/login` | 登录（支持 `admin` 或普通用户名）并下发会话 Cookie |
 | `POST /api/register` | 新用户注册（按后台配置校验开放/邀请码/关闭模式） |
@@ -143,7 +146,7 @@ wrangler deploy
 | `GET /api/discover/list` | 获取指定频道与子榜单列表（Edge Cache + KV 缓存） |
 | `GET /api/discover/detail` | 获取 TMDB / Bangumi / Cinemeta 条目详情（自动翻译中文简介） |
 | `GET /api/series` | 获取 Bangumi 系列关联或 TMDB 电影合集/剧集分季 |
-| `GET /api/img` | 受信海报图片反盗链代理 |
+| `GET /api/img` | 受信海报图片反盗链代理与 R2 三级缓存（支持 `GET`/`HEAD`、`ETag` 304） |
 
 ### 受限功能（需登录，游客返回 `401`）
 | 方法与路径 | 说明 |
