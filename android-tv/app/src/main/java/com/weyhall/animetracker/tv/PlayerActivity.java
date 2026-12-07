@@ -14,6 +14,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.google.android.exoplayer2.DefaultLoadControl;
+import com.google.android.exoplayer2.DefaultRenderersFactory;
 import com.google.android.exoplayer2.ExoPlayer;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.PlaybackException;
@@ -110,10 +111,12 @@ public class PlayerActivity extends Activity {
     }
 
     private void initExoPlayer() {
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true);
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(8000, 25000, 1500, 3000)
                 .build();
-        player = new ExoPlayer.Builder(this)
+        player = new ExoPlayer.Builder(this, renderersFactory)
                 .setLoadControl(loadControl)
                 .build();
         playerView.setPlayer(player);
@@ -161,7 +164,7 @@ public class PlayerActivity extends Activity {
         MediaSource mediaSource;
         if (ep.url.toLowerCase().contains(".m3u8")) {
             mediaSource = new HlsMediaSource.Factory(dsFactory)
-                    .setAllowChunklessPreparation(true)
+                    .setAllowChunklessPreparation(false)
                     .createMediaSource(exoItem);
         } else {
             mediaSource = new ProgressiveMediaSource.Factory(dsFactory)

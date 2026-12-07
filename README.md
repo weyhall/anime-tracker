@@ -228,7 +228,7 @@ wrangler deploy
 
 - **绕过系统老化内核限制**：原生渲染网格海报墙（非 WebView 套壳），内置 **OkHttp 3.12 LTS + BouncyCastle TLS 1.2 + 现代 CA 根证书包**，可正常连接 Cloudflare HTTPS；
 - **原生 TV 遥控器界面（非 WebView 套壳）**：横屏适配方向键焦点高亮、确定键打开/播放、上/下键唤出选集侧边栏、左/右键快退/快进；支持**热门番剧 / 最新电影 / 热播剧集全部分类芯片与多页加载（最多 300 部）**；
-- **内置自定义 IPTV 直播**：支持自行添加 M3U / M3U8 或中文 `#genre#` TXT 直播源，自动合并多线路、按分组/收藏筛选，播放时支持遥控器上下换台、左右切换备用线路与自动故障切换；
-- **HLS 原生播放与续播同步**：集成兼容 API 18 的 ExoPlayer 2.18.7，支持 `.m3u8` / `.ts` 播放与云端续播进度同步；
-- **云端自动打包**：通过 GitHub Actions（[`.github/workflows/build-android-tv.yml`](.github/workflows/build-android-tv.yml)）自动测试、v1+v2 签名并发布安装包至 Releases（`tv-android43-latest`）。
+- **内置自定义 IPTV 直播**：支持自行添加 M3U / M3U8 或中文 `#genre#` TXT 直播源，自动合并多线路、按分组/收藏筛选；内置「自动 / 系统内核 / Exo软解 / Exo硬解」多解码切换，避免老机顶盒硬件解码绿屏；播放时支持遥控器上下换台、左右切换备用线路与自动故障切换；
+- **HLS 原生播放与续播同步**：集成兼容 API 18 的 ExoPlayer 2.18.7（`TextureView` 渲染防绿屏），支持 `.m3u8` / `.ts` 播放与云端续播进度同步；
+- **云端自动打包（按版本号保留归档）**：通过 GitHub Actions（[`.github/workflows/build-android-tv.yml`](.github/workflows/build-android-tv.yml)）自动测试、v1+v2 签名并按 `tv-v<版本号>` 标签发布至 Releases（保留历史版本不覆盖删除）。
 

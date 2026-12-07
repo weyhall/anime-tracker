@@ -6,11 +6,19 @@
     android:background="#000000"
     android:keepScreenOn="true">
 
+    <SurfaceView
+        android:id="@+id/iptvSystemSurface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:focusable="false"
+        android:visibility="gone" />
+
     <com.google.android.exoplayer2.ui.StyledPlayerView
         android:id="@+id/iptvPlayerView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:focusable="false"
+        app:surface_type="texture_view"
         app:use_controller="false" />
 
     <LinearLayout
@@ -38,6 +46,21 @@
                 android:layout_weight="1"
                 android:textColor="#FFFFFF"
                 android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/iptvDecoderBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginRight="8dp"
+                android:background="@drawable/bg_badge_score"
+                android:paddingLeft="8dp"
+                android:paddingTop="3dp"
+                android:paddingRight="8dp"
+                android:paddingBottom="3dp"
+                android:text="系统内核"
+                android:textColor="@color/tv_accent_light"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -89,14 +112,34 @@
         android:padding="14dp"
         android:visibility="gone">
 
-        <TextView
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="8dp"
-            android:text="频道列表（返回键关闭）"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="频道列表（返回关闭）"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/iptvDrawerDecoderBtn"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="解码：自动"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp" />
+        </LinearLayout>
 
         <HorizontalScrollView
             android:layout_width="match_parent"

@@ -149,6 +149,19 @@ public class IptvStore {
         return added;
     }
 
+    public String getDecoderMode() {
+        String m = prefs.getString("decoder_mode", "auto");
+        if ("system".equals(m) || "exo_sw".equals(m) || "exo_hw".equals(m)) return m;
+        return "auto";
+    }
+
+    public void setDecoderMode(String mode) {
+        if (!"system".equals(mode) && !"exo_sw".equals(mode) && !"exo_hw".equals(mode)) {
+            mode = "auto";
+        }
+        prefs.edit().putString("decoder_mode", mode).apply();
+    }
+
     public void fetchPlaylist(final IptvModels.IptvSource source, final boolean forceRefresh, final ApiClient.Callback<List<IptvModels.IptvChannel>> cb) {
         if (source == null || source.url == null || source.url.trim().isEmpty()) {
             mainHandler.post(new Runnable() {

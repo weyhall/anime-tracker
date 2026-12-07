@@ -29,7 +29,6 @@ public class MainActivity extends Activity {
     private static final String NAV_MY_ANIME = "my_anime";
     private static final String NAV_MY_MOVIE = "my_movie";
     private static final String NAV_MY_TV = "my_tv";
-    private static final String NAV_DISC_ANIME_SEASON = "anime_season";
     private static final String NAV_DISC_ANIME_HOT = "anime_hot";
     private static final String NAV_DISC_MOVIE = "movie_latest";
     private static final String NAV_DISC_TV = "tv_hot";
@@ -57,9 +56,9 @@ public class MainActivity extends Activity {
     private LinearLayout filterBar;
     private RecyclerView posterGrid;
 
-    private String currentNav = NAV_DISC_ANIME_SEASON;
-    private String activeDiscoverCollection = "anime_season";
-    private String activeDiscoverLabel = "当季新番";
+    private String currentNav = NAV_DISC_ANIME_HOT;
+    private String activeDiscoverCollection = "anime_hot";
+    private String activeDiscoverLabel = "年度热门";
     private int discoverLoadedCount = 0;
     private int discoverNextStart = 0;
     private int discoverTotal = 0;
@@ -162,10 +161,10 @@ public class MainActivity extends Activity {
             }
         });
 
-        currentNav = api.isLoggedInHint() ? NAV_MY_ANIME : NAV_DISC_ANIME_SEASON;
-        if (NAV_DISC_ANIME_SEASON.equals(currentNav)) {
-            activeDiscoverCollection = "anime_season";
-            activeDiscoverLabel = "当季新番";
+        currentNav = api.isLoggedInHint() ? NAV_MY_ANIME : NAV_DISC_ANIME_HOT;
+        if (NAV_DISC_ANIME_HOT.equals(currentNav)) {
+            activeDiscoverCollection = "anime_hot";
+            activeDiscoverLabel = "年度热门";
         }
         buildNavRail();
         updateUserLabel();
@@ -210,8 +209,7 @@ public class MainActivity extends Activity {
     }
 
     private static boolean isDiscoverNav(String nav) {
-        return NAV_DISC_ANIME_SEASON.equals(nav)
-                || NAV_DISC_ANIME_HOT.equals(nav)
+        return NAV_DISC_ANIME_HOT.equals(nav)
                 || NAV_DISC_MOVIE.equals(nav)
                 || NAV_DISC_TV.equals(nav);
     }
@@ -250,7 +248,6 @@ public class MainActivity extends Activity {
                 new NavEntry(NAV_MY_ANIME, "我的追番"),
                 new NavEntry(NAV_MY_MOVIE, "我的电影"),
                 new NavEntry(NAV_MY_TV, "我的剧集"),
-                new NavEntry(NAV_DISC_ANIME_SEASON, "当季新番"),
                 new NavEntry(NAV_DISC_ANIME_HOT, "热门番剧"),
                 new NavEntry(NAV_DISC_MOVIE, "最新电影"),
                 new NavEntry(NAV_DISC_TV, "热播剧集"),
@@ -307,18 +304,15 @@ public class MainActivity extends Activity {
         }
         currentNav = key;
         if (isDiscoverNav(key)) {
-            if (NAV_DISC_ANIME_HOT.equals(key)) {
-                activeDiscoverCollection = "anime_hot";
-                activeDiscoverLabel = "年度热门";
-            } else if (NAV_DISC_MOVIE.equals(key)) {
+            if (NAV_DISC_MOVIE.equals(key)) {
                 activeDiscoverCollection = "movie_latest";
                 activeDiscoverLabel = "最新热映";
             } else if (NAV_DISC_TV.equals(key)) {
                 activeDiscoverCollection = "tv_hot";
                 activeDiscoverLabel = "综合热播";
             } else {
-                activeDiscoverCollection = "anime_season";
-                activeDiscoverLabel = "当季新番";
+                activeDiscoverCollection = "anime_hot";
+                activeDiscoverLabel = "年度热门";
             }
         }
         tvPageTitle.setText(label);
@@ -923,9 +917,9 @@ public class MainActivity extends Activity {
                         @Override
                         public void onSuccess(Boolean result) {
                             updateUserLabel();
-                            currentNav = NAV_DISC_ANIME_SEASON;
-                            activeDiscoverCollection = "anime_season";
-                            activeDiscoverLabel = "当季新番";
+                            currentNav = NAV_DISC_ANIME_HOT;
+                            activeDiscoverCollection = "anime_hot";
+                            activeDiscoverLabel = "年度热门";
                             buildNavRail();
                             loadCurrentNav();
                             Toast.makeText(MainActivity.this, "已退出登录", Toast.LENGTH_SHORT).show();

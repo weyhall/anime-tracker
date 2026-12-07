@@ -70,6 +70,8 @@ jobs:
 
       - name: Verify APK signature, minSdk 18 & armeabi-v7a ABI
         run: |
+          APP_VERSION=$(grep -m1 'versionName' android-tv/app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           APK="android-tv/app/build/outputs/apk/release/app-release.apk"
           ls -lh "$APK"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
@@ -82,26 +84,26 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp "$APK" dist/anime-tracker-tv-android4.3-armeabi-v7a.apk
+          cp "$APK" "dist/anime-tracker-tv-v${APP_VERSION}-android4.3-armeabi-v7a.apk"
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: anime-tracker-tv-android4.3-armeabi-v7a
-          path: dist/anime-tracker-tv-android4.3-armeabi-v7a.apk
+          name: anime-tracker-tv-v${{ env.APP_VERSION }}-android4.3-armeabi-v7a
+          path: dist/anime-tracker-tv-v${{ env.APP_VERSION }}-android4.3-armeabi-v7a.apk
           if-no-files-found: error
 
-      - name: Publish APK to GitHub Release
+      - name: Publish versioned APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: tv-android43-latest
-          name: "追番看板 Android 4.3 TV 版 (armeabi-v7a)"
+          tag_name: tv-v${{ env.APP_VERSION }}
+          name: "追番看板 Android 4.3 TV 版 v${{ env.APP_VERSION }} (armeabi-v7a)"
           body: |
-            专为 Android 4.3+ (API 18, ARM 32-bit `armeabi-v7a`) 电视及老式机顶盒打造的原生客户端 (v1.1.0)：
-            - 内置 BouncyCastle TLS 1.2 + 现代 CA 根证书包，解决老系统访问 Cloudflare HTTPS (`https://tv.1007.us.ci`) 握手失败问题
-            - 新增自定义 IPTV 直播（支持 M3U/M3U8/中文 #genre# TXT 源、自动多线路合并、上下键换台、左右键换源与自动容错切换）
-            - 发现页新增 15 个全量榜单子分类并支持自动/手动多页加载更多（默认 60 部起，上限 300 部）
-            - 适配遥控器方向键 / 确定 / 返回操作（网格海报墙、详情选集、ExoPlayer HLS 播放器）
-            - 自动同步个人片单、放送日历与续播进度
-          files: dist/anime-tracker-tv-android4.3-armeabi-v7a.apk
+            专为 Android 4.3+ (API 18, ARM 32-bit `armeabi-v7a`) 电视及老式机顶盒打造的原生客户端 (v${{ env.APP_VERSION }})：
+            - 修复 Android 4.3 老电视盒 IPTV 播放发绿但有声音问题（默认 http 直播自动优先使用系统原生硬解内核，并支持在频道表顶部一键切换「自动 / 系统内核 / Exo软解 / Exo硬解」，ExoPlayer 全程切换 TextureView 渲染防绿屏）
+            - 精简左侧重复的「当季新番 / 热门番剧」导航入口，保留「热门番剧」并保留全量子榜单筛选标签
+            - 内置 BouncyCastle TLS 1.2 + 现代 CA 根证书包，解决老系统访问 Cloudflare HTTPS 握手失败问题
+            - 自定义 IPTV 直播（支持 M3U/M3U8/中文 #genre# TXT 源、自动多线路合并、上下换台、左右换源与自动容错切换）
+            - 发现页支持 15 个全量榜单子分类及自动/手动多页加载更多（默认 60 部起，上限 300 部）
+          files: dist/anime-tracker-tv-v${{ env.APP_VERSION }}-android4.3-armeabi-v7a.apk
           fail_on_unmatched_files: true

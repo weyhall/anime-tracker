@@ -1,22 +1,33 @@
 package com.weyhall.animetracker.tv;
 
 import android.app.Activity;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.google.android.exoplayer2.DefaultLoadControl;
+import com.google.android.exoplayer2.DefaultRenderersFactory;
 import com.google.android.exoplayer2.ExoPlayer;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.Player;
+import com.google.android.exoplayer2.mediacodec.MediaCodecInfo;
+import com.google.android.exoplayer2.mediacodec.MediaCodecSelector;
+import com.google.android.exoplayer2.mediacodec.MediaCodecUtil;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
@@ -30,19 +41,28 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-public class IptvPlayerActivity extends Activity {
+public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callback {
     public static final String EXTRA_CHANNELS = "iptv_channels";
     public static final String EXTRA_CHANNEL_INDEX = "iptv_channel_index";
 
     private ApiClient api;
     private IptvStore iptvStore;
-    private ExoPlayer player;
+
+    private SurfaceView systemSurface;
+    private boolean surfaceReady = false;
+    private MediaPlayer systemPlayer;
+
     private StyledPlayerView playerView;
+    private ExoPlayer exoPlayer;
+    private String activeExoFlavor = "";
+
     private View hudBottom;
     private TextView tvChannelTitle;
+    private TextView tvDecoderBadge;
     private TextView tvLineBadge;
     private TextView tvStatusText;
     private View drawer;
+    private Button btnDrawerDecoder;
     private LinearLayout drawerGroups;
     private LinearLayout drawerChannels;
 
@@ -51,16 +71,49 @@ public class IptvPlayerActivity extends Activity {
     private int currentUrlIdx = 0;
     private int failedUrlsInChannel = 0;
     private boolean triedAltFormat = false;
+    private boolean triedSystemFallbackToExo = false;
+    private boolean systemIsPlaying = false;
     private String selectedDrawerGroup = "全部";
     private long lastBackPressMs = 0L;
+
+    private IptvModels.IptvChannel pendingSystemChannel = null;
+    private String pendingSystemUrl = null;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hideHudTask = new Runnable() {
         @Override
         public void run() {
-            if (player != null && player.isPlaying()) {
+            boolean playing = (exoPlayer != null && exoPlayer.isPlaying()) || systemIsPlaying;
+            if (playing) {
                 hudBottom.setVisibility(View.GONE);
             }
+        }
+    };
+
+    private static final MediaCodecSelector SOFTWARE_PREFERRED_SELECTOR = new MediaCodecSelector() {
+        @Override
+        public List<MediaCodecInfo> getDecoderInfos(
+                String mimeType,
+                boolean requiresSecureDecoder,
+                boolean requiresTunnelingDecoder
+        ) throws MediaCodecUtil.DecoderQueryException {
+            List<MediaCodecInfo> all = MediaCodecUtil.getDecoderInfos(
+                    mimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+            List<MediaCodecInfo> sw = new ArrayList<>();
+            List<MediaCodecInfo> hw = new ArrayList<>();
+            for (MediaCodecInfo info : all) {
+                String n = info.name != null ? info.name.toLowerCase() : "";
+                if (info.softwareOnly || n.startsWith("omx.google.") || n.startsWith("c2.android.")) {
+                    sw.add(info);
+                } else {
+                    hw.add(info);
+                }
+            }
+            if (sw.isEmpty()) return all;
+            List<MediaCodecInfo> ordered = new ArrayList<>(sw.size() + hw.size());
+            ordered.addAll(sw);
+            ordered.addAll(hw);
+            return ordered;
         }
     };
 
@@ -85,29 +138,96 @@ public class IptvPlayerActivity extends Activity {
             currentChannelIdx = 0;
         }
 
+        systemSurface = findViewById(R.id.iptvSystemSurface);
+        systemSurface.getHolder().addCallback(this);
         playerView = findViewById(R.id.iptvPlayerView);
         hudBottom = findViewById(R.id.iptvHudBottom);
         tvChannelTitle = findViewById(R.id.iptvChannelTitle);
+        tvDecoderBadge = findViewById(R.id.iptvDecoderBadge);
         tvLineBadge = findViewById(R.id.iptvLineBadge);
         tvStatusText = findViewById(R.id.iptvStatusText);
         drawer = findViewById(R.id.iptvChannelDrawer);
+        btnDrawerDecoder = findViewById(R.id.iptvDrawerDecoderBtn);
         drawerGroups = findViewById(R.id.iptvDrawerGroups);
         drawerChannels = findViewById(R.id.iptvDrawerChannels);
 
-        initPlayer();
+        btnDrawerDecoder.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cycleDecoderMode();
+            }
+        });
+
+        updateDecoderButtonLabel();
         playChannel(currentChannelIdx, 0);
     }
 
-    private void initPlayer() {
+    private String resolveEffectiveEngine(String streamUrl) {
+        String mode = iptvStore.getDecoderMode();
+        if ("system".equals(mode) || "exo_sw".equals(mode) || "exo_hw".equals(mode)) {
+            return mode;
+        }
+        // "auto": On Android <= 4.4 (API <= 19) http streams use vendor MediaPlayer to avoid green YUV overlay
+        if (Build.VERSION.SDK_INT <= 19 && streamUrl != null && streamUrl.toLowerCase().startsWith("http://")) {
+            return "system";
+        }
+        return "exo_sw";
+    }
+
+    private static String engineShortLabel(String engine) {
+        if ("system".equals(engine)) return "系统内核";
+        if ("exo_hw".equals(engine)) return "Exo硬解";
+        return "Exo软解";
+    }
+
+    private static String modeLabel(String mode) {
+        if ("system".equals(mode)) return "系统内核";
+        if ("exo_sw".equals(mode)) return "Exo软解";
+        if ("exo_hw".equals(mode)) return "Exo硬解";
+        return "自动";
+    }
+
+    private void updateDecoderButtonLabel() {
+        if (btnDrawerDecoder != null) {
+            btnDrawerDecoder.setText("解码：" + modeLabel(iptvStore.getDecoderMode()));
+        }
+    }
+
+    private void cycleDecoderMode() {
+        String cur = iptvStore.getDecoderMode();
+        String next;
+        if ("auto".equals(cur)) next = "system";
+        else if ("system".equals(cur)) next = "exo_sw";
+        else if ("exo_sw".equals(cur)) next = "exo_hw";
+        else next = "auto";
+        iptvStore.setDecoderMode(next);
+        updateDecoderButtonLabel();
+        Toast.makeText(this, "已切换解码模式：" + modeLabel(next), Toast.LENGTH_SHORT).show();
+        playLine(currentUrlIdx);
+    }
+
+    private void ensureExoPlayer(String flavor) {
+        boolean wantSw = "exo_sw".equals(flavor);
+        if (exoPlayer != null && flavor.equals(activeExoFlavor)) {
+            return;
+        }
+        releaseExoPlayer();
+        activeExoFlavor = flavor;
+
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true);
+        if (wantSw) {
+            renderersFactory.setMediaCodecSelector(SOFTWARE_PREFERRED_SELECTOR);
+        }
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(4000, 18000, 1000, 2000)
                 .build();
-        player = new ExoPlayer.Builder(this)
+        exoPlayer = new ExoPlayer.Builder(this, renderersFactory)
                 .setLoadControl(loadControl)
                 .build();
-        playerView.setPlayer(player);
+        playerView.setPlayer(exoPlayer);
 
-        player.addListener(new Player.Listener() {
+        exoPlayer.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int playbackState) {
                 if (playbackState == Player.STATE_BUFFERING) {
@@ -129,21 +249,41 @@ public class IptvPlayerActivity extends Activity {
                 String activeUrl = getActiveUrl(ch);
                 if (!triedAltFormat && activeUrl != null && !activeUrl.toLowerCase().contains(".m3u8")) {
                     triedAltFormat = true;
-                    playUrlWithMode(ch, activeUrl, true);
+                    playUrlWithExo(ch, activeUrl, true, activeExoFlavor);
                     return;
                 }
-                int lineTotal = ch.urls != null ? ch.urls.size() : 0;
-                failedUrlsInChannel++;
-                if (lineTotal > 1 && failedUrlsInChannel < lineTotal) {
-                    int nextUrl = (currentUrlIdx + 1) % lineTotal;
-                    Toast.makeText(IptvPlayerActivity.this, "当前线路失败，自动切换线路 " + (nextUrl + 1), Toast.LENGTH_SHORT).show();
-                    playLine(nextUrl);
-                } else {
-                    tvStatusText.setText("播放失败：" + error.getMessage());
-                    showHudBrief(false);
-                }
+                advanceOrFailover("Exo 播放失败：" + error.getMessage());
             }
         });
+    }
+
+    private void releaseExoPlayer() {
+        if (exoPlayer != null) {
+            try {
+                playerView.setPlayer(null);
+                exoPlayer.release();
+            } catch (Exception ignored) {
+            }
+            exoPlayer = null;
+        }
+        activeExoFlavor = "";
+    }
+
+    private void releaseSystemPlayer() {
+        pendingSystemChannel = null;
+        pendingSystemUrl = null;
+        systemIsPlaying = false;
+        if (systemPlayer != null) {
+            try {
+                systemPlayer.reset();
+            } catch (Exception ignored) {
+            }
+            try {
+                systemPlayer.release();
+            } catch (Exception ignored) {
+            }
+            systemPlayer = null;
+        }
     }
 
     private void playChannel(int idx, int urlIdx) {
@@ -162,18 +302,150 @@ public class IptvPlayerActivity extends Activity {
         int totalLines = ch.urls.size();
         currentUrlIdx = ((urlIdx % totalLines) + totalLines) % totalLines;
         triedAltFormat = false;
+        triedSystemFallbackToExo = false;
 
+        String streamUrl = ch.urls.get(currentUrlIdx);
+        String engine = resolveEffectiveEngine(streamUrl);
+        startPlaybackWithEngine(ch, streamUrl, engine);
+        if (drawer.getVisibility() == View.VISIBLE) {
+            renderDrawer();
+        }
+    }
+
+    private void startPlaybackWithEngine(IptvModels.IptvChannel ch, String streamUrl, String engine) {
+        int totalLines = ch.urls != null ? ch.urls.size() : 1;
         boolean fav = iptvStore.isFavorite(ch);
         tvChannelTitle.setText((fav ? "★ " : "") + (currentChannelIdx + 1) + ". " + ch.name + "  (" + ch.group + ")");
+        tvDecoderBadge.setText(engineShortLabel(engine));
         tvLineBadge.setText("线路 " + (currentUrlIdx + 1) + "/" + totalLines);
         tvStatusText.setText("正在连接直播流...");
         showHudBrief(false);
 
-        String streamUrl = ch.urls.get(currentUrlIdx);
-        boolean useHls = isLikelyHls(streamUrl);
-        playUrlWithMode(ch, streamUrl, useHls);
-        if (drawer.getVisibility() == View.VISIBLE) {
-            renderDrawer();
+        if ("system".equals(engine)) {
+            releaseExoPlayer();
+            playerView.setVisibility(View.GONE);
+            systemSurface.setVisibility(View.VISIBLE);
+            if (surfaceReady) {
+                startSystemMediaPlayer(ch, streamUrl);
+            } else {
+                pendingSystemChannel = ch;
+                pendingSystemUrl = streamUrl;
+            }
+        } else {
+            releaseSystemPlayer();
+            systemSurface.setVisibility(View.GONE);
+            playerView.setVisibility(View.VISIBLE);
+            boolean useHls = isLikelyHls(streamUrl);
+            playUrlWithExo(ch, streamUrl, useHls, engine);
+        }
+    }
+
+    private void startSystemMediaPlayer(final IptvModels.IptvChannel ch, final String url) {
+        releaseSystemPlayer();
+        systemPlayer = new MediaPlayer();
+        systemPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
+        try {
+            systemPlayer.setDisplay(systemSurface.getHolder());
+        } catch (Exception e) {
+            handleSystemPlayerError(ch, url, e.getMessage());
+            return;
+        }
+
+        systemPlayer.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+            @Override
+            public void onPrepared(MediaPlayer mp) {
+                failedUrlsInChannel = 0;
+                systemIsPlaying = true;
+                try {
+                    mp.start();
+                } catch (Exception ignored) {
+                }
+                tvStatusText.setText("直播中");
+                showHudBrief(true);
+            }
+        });
+
+        systemPlayer.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+            @Override
+            public void onVideoSizeChanged(MediaPlayer mp, int width, int height) {
+                if (width <= 0 || height <= 0) return;
+                View parent = (View) systemSurface.getParent();
+                int pw = parent != null ? parent.getWidth() : 0;
+                int ph = parent != null ? parent.getHeight() : 0;
+                if (pw <= 0 || ph <= 0) return;
+                float videoRatio = (float) width / (float) height;
+                float boxRatio = (float) pw / (float) ph;
+                int targetW = pw;
+                int targetH = ph;
+                if (videoRatio > boxRatio) {
+                    targetH = Math.round(pw / videoRatio);
+                } else {
+                    targetW = Math.round(ph * videoRatio);
+                }
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER);
+                systemSurface.setLayoutParams(lp);
+            }
+        });
+
+        systemPlayer.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+            @Override
+            public boolean onInfo(MediaPlayer mp, int what, int extra) {
+                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                    tvStatusText.setText("正在缓冲直播流...");
+                    showHudBrief(false);
+                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                    tvStatusText.setText("直播中");
+                    showHudBrief(true);
+                }
+                return false;
+            }
+        });
+
+        systemPlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+            @Override
+            public boolean onError(MediaPlayer mp, int what, int extra) {
+                handleSystemPlayerError(ch, url, "what=" + what + ", extra=" + extra);
+                return true;
+            }
+        });
+
+        try {
+            Map<String, String> headers = new HashMap<>();
+            if (ch.userAgent != null && !ch.userAgent.isEmpty()) headers.put("User-Agent", ch.userAgent);
+            if (ch.referer != null && !ch.referer.isEmpty()) headers.put("Referer", ch.referer);
+            if (headers.isEmpty()) {
+                systemPlayer.setDataSource(this, Uri.parse(url));
+            } else {
+                systemPlayer.setDataSource(this, Uri.parse(url), headers);
+            }
+            systemPlayer.prepareAsync();
+        } catch (Exception e) {
+            handleSystemPlayerError(ch, url, e.getMessage());
+        }
+    }
+
+    private void handleSystemPlayerError(IptvModels.IptvChannel ch, String url, String errMsg) {
+        systemIsPlaying = false;
+        if (!triedSystemFallbackToExo) {
+            triedSystemFallbackToExo = true;
+            Toast.makeText(this, "系统内核暂不支持此流，自动切换 Exo软解", Toast.LENGTH_SHORT).show();
+            startPlaybackWithEngine(ch, url, "exo_sw");
+            return;
+        }
+        advanceOrFailover("播放失败：" + (errMsg == null ? "未知错误" : errMsg));
+    }
+
+    private void advanceOrFailover(String errText) {
+        IptvModels.IptvChannel ch = channels.get(currentChannelIdx);
+        int lineTotal = ch.urls != null ? ch.urls.size() : 0;
+        failedUrlsInChannel++;
+        if (lineTotal > 1 && failedUrlsInChannel < lineTotal) {
+            int nextUrl = (currentUrlIdx + 1) % lineTotal;
+            Toast.makeText(IptvPlayerActivity.this, "当前线路失败，自动切换线路 " + (nextUrl + 1), Toast.LENGTH_SHORT).show();
+            playLine(nextUrl);
+        } else {
+            tvStatusText.setText(errText);
+            showHudBrief(false);
         }
     }
 
@@ -187,7 +459,8 @@ public class IptvPlayerActivity extends Activity {
         return low.contains(".m3u8") || low.contains("m3u8?") || low.contains("/hls/");
     }
 
-    private void playUrlWithMode(IptvModels.IptvChannel ch, String url, boolean useHls) {
+    private void playUrlWithExo(IptvModels.IptvChannel ch, String url, boolean useHls, String flavor) {
+        ensureExoPlayer(flavor);
         HttpDataSource.Factory dsFactory = new OkHttp3DataSource.Factory(api.getPlayHttpClient());
         Map<String, String> headers = new HashMap<>();
         if (ch.userAgent != null && !ch.userAgent.isEmpty()) {
@@ -202,11 +475,37 @@ public class IptvPlayerActivity extends Activity {
 
         MediaItem exoItem = MediaItem.fromUri(Uri.parse(url));
         MediaSource ms = useHls
-                ? new HlsMediaSource.Factory(dsFactory).setAllowChunklessPreparation(true).createMediaSource(exoItem)
+                ? new HlsMediaSource.Factory(dsFactory).setAllowChunklessPreparation(false).createMediaSource(exoItem)
                 : new ProgressiveMediaSource.Factory(dsFactory).createMediaSource(exoItem);
-        player.setMediaSource(ms);
-        player.prepare();
-        player.setPlayWhenReady(true);
+        exoPlayer.setMediaSource(ms);
+        exoPlayer.prepare();
+        exoPlayer.setPlayWhenReady(true);
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        surfaceReady = true;
+        if (pendingSystemChannel != null && pendingSystemUrl != null) {
+            IptvModels.IptvChannel ch = pendingSystemChannel;
+            String u = pendingSystemUrl;
+            pendingSystemChannel = null;
+            pendingSystemUrl = null;
+            startSystemMediaPlayer(ch, u);
+        } else if (systemPlayer != null) {
+            try {
+                systemPlayer.setDisplay(holder);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
     }
 
     private void showHudBrief(boolean autoHide) {
@@ -218,6 +517,7 @@ public class IptvPlayerActivity extends Activity {
     }
 
     private void renderDrawer() {
+        updateDecoderButtonLabel();
         drawerGroups.removeAllViews();
         drawerChannels.removeAllViews();
 
@@ -293,7 +593,7 @@ public class IptvPlayerActivity extends Activity {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
             if (drawer.getVisibility() == View.VISIBLE) {
-                if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU) {
+                if (code == KeyEvent.KEYCODE_BACK) {
                     drawer.setVisibility(View.GONE);
                     return true;
                 }
@@ -319,6 +619,10 @@ public class IptvPlayerActivity extends Activity {
             if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
                 drawer.setVisibility(View.VISIBLE);
                 renderDrawer();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_0 || code == KeyEvent.KEYCODE_INFO) {
+                cycleDecoderMode();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_MENU) {
@@ -347,22 +651,32 @@ public class IptvPlayerActivity extends Activity {
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(hideHudTask);
-        if (player != null) player.setPlayWhenReady(false);
+        if (exoPlayer != null) exoPlayer.setPlayWhenReady(false);
+        if (systemPlayer != null && systemIsPlaying) {
+            try {
+                systemPlayer.pause();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (player != null) player.setPlayWhenReady(true);
+        if (exoPlayer != null) exoPlayer.setPlayWhenReady(true);
+        if (systemPlayer != null && systemIsPlaying) {
+            try {
+                systemPlayer.start();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (player != null) {
-            player.release();
-            player = null;
-        }
+        releaseExoPlayer();
+        releaseSystemPlayer();
     }
 
     private int dp(int v) {
