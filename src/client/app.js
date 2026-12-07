@@ -5090,7 +5090,7 @@ export const APP_JS = `
         const mineText = x.inMyList
           ? escapeHtml(x.myStatus + (x.myTotal > 0 ? " " + x.myWatched + "/" + x.myTotal : ""))
           : "";
-        return '<article class="cal-card" data-bgm-id="' + x.bgmId + '" data-my-id="' + escapeHtml(x.myItemId || "") + '">' +
+        return '<article class="cal-card" data-bgm-id="' + (x.bgmId || "") + '" data-my-id="' + escapeHtml(x.myItemId || "") + '">' +
           '<div class="cal-cover">' +
           (coverSrc ? '<img src="' + escapeHtml(coverSrc) + '" alt="" loading="lazy" />' : "") +
           (mineText ? '<span class="cal-badge-mine">' + mineText + "</span>" : "") +
@@ -5098,7 +5098,7 @@ export const APP_JS = `
           "</div>" +
           '<div class="cal-body">' +
           '<div class="cal-title">' + escapeHtml(x.title) + "</div>" +
-          '<div class="cal-meta">' + escapeHtml(x.airDate || dayObj.label) + "</div>" +
+          '<div class="cal-meta">' + escapeHtml(x.scheduleText || x.airDate || dayObj.label) + "</div>" +
           "</div></article>";
       }).join("");
       gridEl.querySelectorAll(".cal-card").forEach((card, idx) => {

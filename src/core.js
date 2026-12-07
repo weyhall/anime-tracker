@@ -2314,8 +2314,16 @@ export async function fetchBgmCalendarRaw(env) {
   return normalized;
 }
 
+function weekdayFromYmd(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ""));
+  if (!m) return 0;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const wd = dt.getUTCDay();
+  return wd === 0 ? 7 : wd;
+}
+
 export async function fetchTmdbNextEpisode(env, rt, tmdbId) {
-  if (!rt?.hasKey || !tmdbId) return null;
+  if (!rt?.configured || !tmdbId) return null;
   const cacheKey = `${TMDB_NEXT_EP_CACHE_PREFIX}${tmdbId}`;
   if (env.ANIME_KV) {
     const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
@@ -2324,17 +2332,34 @@ export async function fetchTmdbNextEpisode(env, rt, tmdbId) {
   try {
     const d = await tmdbFetch(env, `/tv/${tmdbId}`, { language: "zh-CN" });
     const next = d?.next_episode_to_air;
-    if (!next || !next.air_date) {
+    const last = d?.last_episode_to_air;
+    const inProduction = Boolean(
+      d?.in_production ||
+      d?.status === "Returning Series" ||
+      d?.status === "In Production"
+    );
+    if ((!next || !next.air_date) && !inProduction) {
       if (env.ANIME_KV) {
         await env.ANIME_KV.put(cacheKey, JSON.stringify({ empty: true }), { expirationTtl: 21600 }).catch(() => {});
       }
       return null;
     }
+    const weekday =
+      weekdayFromYmd(next?.air_date) ||
+      weekdayFromYmd(last?.air_date) ||
+      weekdayFromYmd(d?.first_air_date);
     const val = {
-      nextAirDate: String(next.air_date).slice(0, 10),
-      nextSeason: Number(next.season_number) || 1,
-      nextEpisode: Number(next.episode_number) || 1,
-      nextName: sanitizeText(next.name || "", 120),
+      hasUpcoming: Boolean(next && next.air_date),
+      inProduction,
+      tmdbStatus: sanitizeText(d?.status || "", 40),
+      weekday,
+      nextAirDate: next?.air_date ? String(next.air_date).slice(0, 10) : "",
+      nextSeason: next ? Number(next.season_number) || 1 : 0,
+      nextEpisode: next ? Number(next.episode_number) || 1 : 0,
+      nextName: next ? sanitizeText(next.name || "", 120) : "",
+      lastAirDate: last?.air_date ? String(last.air_date).slice(0, 10) : "",
+      lastSeason: last ? Number(last.season_number) || 1 : 0,
+      lastEpisode: last ? Number(last.episode_number) || 1 : 0,
     };
     if (env.ANIME_KV) {
       await env.ANIME_KV.put(cacheKey, JSON.stringify(val), { expirationTtl: 21600 }).catch(() => {});
@@ -2373,12 +2398,20 @@ export async function buildUserBroadcastCalendar(env, user = null) {
   }));
 
   const rt = await resolveTmdbRuntime(env);
-  const tmdbCandidates = myItems.filter((x) => x.status === "在追" && x.mediaType !== "movie" && x.tmdbId).slice(0, 8);
+  const tmdbCandidates = myItems.filter((x) => x.status === "在追" && x.mediaType !== "movie" && x.tmdbId).slice(0, 12);
   const tmdbRes = await Promise.all(
     tmdbCandidates.map(async (x) => {
-      const next = await fetchTmdbNextEpisode(env, rt, x.tmdbId);
-      if (!next) return null;
-      return {
+      const info = await fetchTmdbNextEpisode(env, rt, x.tmdbId);
+      if (!info) return null;
+      return { item: x, info };
+    })
+  );
+  const upcomingTmdb = [];
+  for (const entry of tmdbRes) {
+    if (!entry) continue;
+    const { item: x, info } = entry;
+    if (info.hasUpcoming) {
+      upcomingTmdb.push({
         itemId: x.id,
         tmdbId: x.tmdbId,
         title: x.title,
@@ -2386,11 +2419,58 @@ export async function buildUserBroadcastCalendar(env, user = null) {
         cover: x.cover || "",
         watched: Number(x.watched) || 0,
         total: Number(x.total) || 0,
-        ...next,
-      };
-    })
-  );
-  const upcomingTmdb = tmdbRes.filter(Boolean).sort((a, b) => a.nextAirDate.localeCompare(b.nextAirDate));
+        nextAirDate: info.nextAirDate,
+        nextSeason: info.nextSeason,
+        nextEpisode: info.nextEpisode,
+        nextName: info.nextName,
+      });
+    }
+    const wd = info.weekday || weekdayFromYmd(x.airDate);
+    if (wd >= 1 && wd <= 7 && weekdays[wd - 1]) {
+      const dayBucket = weekdays[wd - 1];
+      const normXTitle = normalizeSyncTitle(x.title);
+      const alreadyInDay = dayBucket.items.some(
+        (existing) => existing.myItemId === x.id || (normXTitle && normalizeSyncTitle(existing.title) === normXTitle)
+      );
+      if (!alreadyInDay) {
+        const epTag = info.hasUpcoming
+          ? `S${String(info.nextSeason || 1).padStart(2, "0")}E${String(info.nextEpisode || 1).padStart(2, "0")}`
+          : "";
+        const scheduleText = info.hasUpcoming
+          ? `下集 ${info.nextAirDate} · ${epTag}`
+          : info.lastAirDate
+            ? `连载中 · 最近 ${info.lastAirDate}`
+            : `连载中 · 每${dayBucket.label}更新`;
+        dayBucket.items.unshift({
+          source: "tmdb",
+          bgmId: null,
+          tmdbId: x.tmdbId,
+          mediaType: x.mediaType || "anime",
+          title: x.title,
+          originalTitle: x.originalTitle || "",
+          cover: x.cover || "",
+          score: x.tmdbScore || x.bgmScore || null,
+          rank: null,
+          airDate: info.nextAirDate || info.lastAirDate || x.airDate || "",
+          scheduleText,
+          hasUpcoming: info.hasUpcoming,
+          inMyList: true,
+          myItemId: x.id,
+          myStatus: x.status,
+          myWatched: Number(x.watched) || 0,
+          myTotal: Number(x.total) || 0,
+        });
+      }
+    }
+  }
+  for (const day of weekdays) {
+    day.items.sort((a, b) => {
+      const aMine = a.inMyList ? (a.myStatus === "在追" ? 2 : 1) : 0;
+      const bMine = b.inMyList ? (b.myStatus === "在追" ? 2 : 1) : 0;
+      return bMine - aMine;
+    });
+  }
+  upcomingTmdb.sort((a, b) => a.nextAirDate.localeCompare(b.nextAirDate));
   return {
     todayWeekday,
     weekdays,
@@ -2430,7 +2510,10 @@ export function buildIcsCalendar(calendarData, opts = {}) {
     const ymd = dt.toISOString().slice(0, 10).replace(/-/g, "");
     for (const item of day.items || []) {
       if (!item.inMyList || (item.myStatus !== "在追" && item.myStatus !== "想看")) continue;
-      const uid = `bgm-${item.bgmId}@anime-tracker`;
+      if (item.source === "tmdb" && item.hasUpcoming) continue;
+      const uid = item.source === "tmdb"
+        ? `tmdb-weekly-${item.tmdbId}@anime-tracker`
+        : `bgm-${item.bgmId}@anime-tracker`;
       if (seenUid.has(uid)) continue;
       seenUid.add(uid);
       const prog = item.myTotal > 0 ? `当前进度 ${item.myWatched}/${item.myTotal}` : `当前已看 ${item.myWatched} 集`;
