@@ -22,7 +22,12 @@
 ### 3. 个人追番片单管理
 - 支持 **在追 / 想看 / 已看完 / 搁置** 四种状态筛选与一键切换。
 - 支持集数进度追踪（`已看集数 / 总集数`）、1-10 分个人评分、自定义标签与个人短评。
-- 支持 Bangumi 关键词搜索新增、单条/批量一键元数据补全，以及片单 JSON 导入与导出（单账号最多保存 500 条记录）。
+- 支持 Bangumi 关键词搜索新增、单条/批量一键元数据补全，以及 **Bangumi 用户名一键同步收藏**（智能合并或覆盖进度，可选 Token 读取私密收藏，不保存凭证）。
+- 支持 **Markdown / CSV / JSON** 导出，以及 **CSV（兼容本看板导出、Yamtrack 与豆瓣字段）合并导入** 与 JSON 备份恢复（单账号最多保存 500 条记录）。
+- **追番放送日历与 `.ics` 订阅**：结合 Bangumi 周放送表与 TMDB `next_episode_to_air` 展示每日新番与剧集更新时间表，登录用户可生成个人专属 iCalendar（`.ics`）订阅链接。
+- **媒体服 Webhook 自动打卡**：内置 Emby / Jellyfin / Plex Webhook 接收端点，播放完成自动按 TMDB ID / IMDb ID / 剧名匹配并推进集数与观看历程（可选自动新增入库）。
+- **深度统计、AI 口味画像与 4×3 年度海报**：整合评分直方图、高频标签、估算观影时长、四象限口味定位与 Workers AI（Llama 3.1）品味分析，支持前端 Canvas 直接生成并下载 4×3 高清年度海报图鉴。
+- **REST API v1 & MCP Server 开放接口**：提供个人 Bearer `apiToken`、`GET/POST /api/v1/*` 标准化接口，以及轻量 Streamable HTTP MCP 端点（`/mcp`），支持 AI 助手直接查询片单、读取统计/日历与记录追番进度。
 
 ### 4. 多用户账号与管理员后台
 - **安全认证**：普通用户采用 `PBKDF2-SHA256`（10 万次迭代 + 随机盐）加密存储密码；会话使用 `HMAC-SHA256` 签名的 `HttpOnly` Cookie（30 天有效期）。
@@ -63,7 +68,8 @@ const PLAY_SOURCES = [
 ];
 ```
 
-### 7. 极速加载与多端适配
+### 7. 极速加载、PWA 与多端适配
+- **PWA 桌面安装支持**：提供 `/manifest.webmanifest`、192/512 PNG 应用图标与 `/sw.js` 离线兜底缓存，手机/桌面浏览器可直接「添加到主屏幕」作为独立 App 运行。
 - **首屏 SSR 数据水合**：`GET /` 直接注入 `window.__BOOTSTRAP__` 初始数据，消除首屏接口请求瀑布。
 - **多级缓存架构**：Cloudflare Edge Cache (`caches.default`) + KV 缓存 + 客户端内存缓存，配合图片 `preconnect` 与首屏海报高优先级渐进加载。
 - **响应式与主题切换**：内置浅色 / 深色双主题；移动端（`<= 760px`）自动切换为底部悬浮**毛玻璃胶囊 Dock**（支持点击或**横向滑动手指切换频道**），适配安全区域并自动避让弹窗。
@@ -75,12 +81,22 @@ const PLAY_SOURCES = [
 
 ## 技术架构与目录结构
 
-全项目采用单文件 Worker 架构，无需打包工具与第三方运行时依赖：
+全项目采用模块化源码结构（由 Wrangler 内置 esbuild 打包部署，依然零构建步骤、零第三方运行时依赖）：
 
 ```text
 anime-tracker/
-├── _worker.js            # Cloudflare Worker 主程序（API 路由、SSR HTML/CSS/JS、鉴权、缓存与榜单聚合）
-├── wrangler.example.toml # Wrangler 部署配置模板（已脱敏，部署前复制为 wrangler.toml）
+├── _worker.js            # Worker 入口（导出 src/index.js）
+├── src/
+│   ├── index.js          # HTTP 路由分发（UI / REST / Webhook / .ics / MCP）
+│   ├── storage.js        # Cloudflare D1 主存储（5000 条/人）+ KV 自动回退
+│   ├── core.js           # TMDB/Bangumi/Cinemeta、R2 海报代理、播放搜索、日历与 Webhook
+│   ├── stats-ai.js       # 深度统计引擎与 Workers AI 口味画像
+│   ├── mcp.js            # REST API v1 与 Streamable HTTP MCP Server
+│   ├── pwa.js            # PWA Manifest、PNG 图标与 Service Worker
+│   ├── sanitize.js       # 数据清洗、密码哈希与 Token 鉴权
+│   ├── constants.js      # 常量与默认片源注册表
+│   └── client/           # SSR HTML、主题样式与前端脚本
+├── wrangler.example.toml # Wrangler 部署配置模板（含可选 D1/R2 注释）
 ├── .gitignore            # 忽略本地 wrangler.toml、.wrangler/ 及环境变量文件
 └── README.md             # 项目与看板介绍
 ```
@@ -88,11 +104,12 @@ anime-tracker/
 ### Cloudflare 资源绑定
 | 绑定名 | 类型 | 是否必选 | 用途 |
 | --- | --- | --- | --- |
-| `ANIME_KV` | KV Namespace | 必选 | 存储用户账号、邀请码、个人片单、TMDB 配置、榜单/详情/翻译缓存与站内排行缓存 |
+| `DB` | D1 Database | 强烈推荐 | 主关系型存储（用户、片单、观看历程、播放进度、集成 Token，突破 KV 500 条限制至 5000 条） |
+| `ANIME_KV` | KV Namespace | 必选 | 热缓存（榜单、翻译、播放搜索、日历）及未绑定 D1 时的回退存储 |
 | `ACCESS_PASSWORD` | Worker Secret | 必选 | 管理员 `admin` 登录密码，同时作为会话 Cookie 的 HMAC 签名密钥 |
 | `TMDB_API_KEY` | Worker Secret | 可选 | TMDB v3 API Key 或 v4 Read Access Token（优先级高于管理后台保存的密钥） |
 | `POSTER_R2` | R2 Bucket | 可选 | 持久化缓存 TMDB / Bangumi / 豆瓣海报图片（30 天强缓存 + 边缘回源兜底） |
-| `AI` | Workers AI | 可选 | 使用 `@cf/meta/m2m100-1.2b` 自动将外文简介翻译为中文 |
+| `AI` | Workers AI | 可选 | 自动将外文简介翻译为中文（`@cf/meta/m2m100-1.2b`）与 AI 口味画像（`@cf/meta/llama-3.1-8b-instruct`） |
 
 ---
 
@@ -147,6 +164,11 @@ wrangler deploy
 | `GET /api/discover/detail` | 获取 TMDB / Bangumi / Cinemeta 条目详情（自动翻译中文简介） |
 | `GET /api/series` | 获取 Bangumi 系列关联或 TMDB 电影合集/剧集分季 |
 | `GET /api/img` | 受信海报图片反盗链代理与 R2 三级缓存（支持 `GET`/`HEAD`、`ETag` 304） |
+| `GET /manifest.webmanifest` | PWA 应用清单（图标、独立窗口模式与主题色） |
+| `GET /api/calendar` | 获取 Bangumi 当季周放送日历（登录用户附带在追进度、TMDB 下集预报与个人 `.ics` 订阅地址） |
+| `GET /api/calendar/:token.ics` | 按个人 Token 导出标准 iCalendar (`.ics`) 追番订阅日程 |
+| `POST /api/webhooks/:provider/:token` | 接收 Emby / Jellyfin / Plex / Generic 播放完成 Webhook 并自动打卡推进进度 |
+| `GET /sw.js` | PWA Service Worker（静态资源缓存与导航离线兜底） |
 
 ### 受限功能（需登录，游客返回 `401`）
 | 方法与路径 | 说明 |
@@ -165,7 +187,14 @@ wrangler deploy
 | `DELETE /api/anime/:id` | 删除指定条目 |
 | `POST /api/anime/:id/enrich` | 从 TMDB 或 Bangumi 拉取并补全单条元数据 |
 | `POST /api/anime/enrich-all` | 批量补全片单内缺失的封面与简介等元数据 |
-| `POST /api/anime/import` | 导入片单 JSON 数据 |
+| `POST /api/anime/import` | 导入片单 JSON/CSV 数据（支持 `mode=replace\|merge\|overwrite`） |
+| `POST /api/anime/sync-bangumi` | 按 Bangumi 用户名一键拉取并合并公开/私密收藏（不保存 Token） |
+| `GET /api/stats` | 获取个人深度观影统计（时长、评分直方图、标签、四象限、4×3 海报清单） |
+| `POST /api/ai/portrait` | 基于 Workers AI 生成个人口味画像与推荐 |
+| `GET/PATCH /api/integrations` | 读取或更新个人 Webhook、日历订阅与 API/MCP Token 配置 |
+| `POST /api/integrations/rotate` | 重置个人 `.ics`、Webhook 或 API/MCP Token |
+| `GET/POST /api/v1/*` | 开放 REST API v1（支持 `Authorization: Bearer <apiToken>`） |
+| `GET/POST /mcp` | Streamable HTTP MCP Server 接入点（支持片单、统计、日历、进度更新工具） |
 | `GET /api/bgm/search` | 搜索 TMDB / Bangumi 条目并返回中文简介（支持 `source=auto\|tmdb\|bgm`） |
 | `POST /api/account/password` | 普通用户修改个人登录密码 |
 

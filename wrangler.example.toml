@@ -23,5 +23,12 @@ binding = "AI"
 # binding = "POSTER_R2"
 # bucket_name = "anime-tracker-posters"
 
+# 可选：绑定 Cloudflare D1 数据库（Serverless SQLite），突破 KV 500 条限制并解锁统计分析与原生 SQL 查询
+# 先执行：wrangler d1 create anime-tracker
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "anime-tracker"
+# database_id = "YOUR_D1_DATABASE_ID"
+
 # 可选：在命令行配置 TMDB 密钥 Secret（支持 v3 API Key 与 v4 Read Access Token），也可以部署后在管理后台保存
 # wrangler secret put TMDB_API_KEY

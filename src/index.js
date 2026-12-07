@@ -1,0 +1,1528 @@
+import {
+  DISCOVER_COLLECTIONS,
+  SECURITY_HEADERS,
+  TOKEN_CALENDAR_PREFIX,
+  TOKEN_WEBHOOK_PREFIX,
+  VALID_MEDIA_TYPES,
+  VALID_REG_MODES,
+  VALID_TMDB_MODES,
+} from "./constants.js";
+import {
+  buildSessionCookie,
+  createSessionToken,
+  fnv1aHex,
+  generateInviteCode,
+  hashUserPassword,
+  jsonResponse,
+  maskSecretKey,
+  sanitizeInt,
+  sanitizeItem,
+  sanitizePositiveIntOrNull,
+  sanitizeProgressRecord,
+  sanitizeText,
+  todayString,
+  validatePassword,
+  validateUsername,
+  verifyPassword,
+  verifyUserPassword,
+} from "./sanitize.js";
+import {
+  applyHistoryCommand,
+  buildAnnualReview,
+  computeCommunityRankings,
+  deleteAnimeItem,
+  deleteUserAndData,
+  getAuthenticatedUser,
+  getMaxUserItems,
+  getOrCreateUserIntegrations,
+  hasStorageBound,
+  readAllUsersWithCounts,
+  readAllWatchHistoriesForUser,
+  readAnimeList,
+  readAuthConfig,
+  readInvites,
+  readMetaConfig,
+  readPlayProgress,
+  readUserByUsername,
+  readWatchHistory,
+  recordTransitionEvent,
+  resolveUserByToken,
+  rotateUserIntegrationToken,
+  saveUserIntegrations,
+  upsertAnimeItem,
+  upsertPlayProgressRecord,
+  writeAnimeList,
+  writeAuthConfig,
+  writeInvites,
+  writeMetaConfig,
+  writeUserRecord,
+} from "./storage.js";
+import {
+  applyWebhookCheckin,
+  buildIcsCalendar,
+  buildInitialBootstrap,
+  buildUserBroadcastCalendar,
+  ensureChineseSummary,
+  fetchBangumiUserCollections,
+  fetchBgmDiscoverDetail,
+  fetchBgmDiscoverList,
+  fetchCinemetaDetail,
+  fetchTmdbDetail,
+  fetchTmdbDiscoverList,
+  fetchTmdbSeries,
+  handlePosterProxy,
+  mapBangumiCollectionToItem,
+  mergeBgmMetadata,
+  mergeSyncedItems,
+  parseJsonBody,
+  parseMediaWebhookPayload,
+  resolveItemMeta,
+  resolveTmdbRuntime,
+  safeJsonForScript,
+  searchBgm,
+  searchPlaySources,
+  searchTmdb,
+  tmdbFetch,
+} from "./core.js";
+import {
+  buildServiceWorkerJs,
+  decodeBase64ToBytes,
+  PWA_ICON_192_B64,
+  PWA_ICON_512_B64,
+  PWA_ICON_SVG,
+  PWA_MANIFEST_JSON,
+} from "./pwa.js";
+import { APP_CSS } from "./client/styles.js";
+import { APP_JS } from "./client/app.js";
+import { renderHtml } from "./client/html.js";
+import { computeDetailedStats, generateAiTastePortrait } from "./stats-ai.js";
+import { authenticateApiToken, handleMcpRequest, handleRestV1 } from "./mcp.js";
+
+const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS);
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const { pathname } = url;
+    const method = request.method.toUpperCase();
+
+    if ((method === "GET" || method === "HEAD") && (pathname === `/assets/app.${ASSET_VER}.css` || pathname === "/assets/app.css")) {
+      return new Response(method === "HEAD" ? null : APP_CSS, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": pathname === `/assets/app.${ASSET_VER}.css` ? "public, max-age=31536000, immutable" : "public, max-age=300",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if ((method === "GET" || method === "HEAD") && (pathname === `/assets/app.${ASSET_VER}.js` || pathname === "/assets/app.js")) {
+      return new Response(method === "HEAD" ? null : APP_JS, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": pathname === `/assets/app.${ASSET_VER}.js` ? "public, max-age=31536000, immutable" : "public, max-age=300",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if ((method === "GET" || method === "HEAD") && pathname === "/manifest.webmanifest") {
+      return new Response(method === "HEAD" ? null : PWA_MANIFEST_JSON, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/manifest+json; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if ((method === "GET" || method === "HEAD") && pathname === "/sw.js") {
+      return new Response(method === "HEAD" ? null : buildServiceWorkerJs(ASSET_VER), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-cache",
+          "Service-Worker-Allowed": "/",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if ((method === "GET" || method === "HEAD") && pathname === "/icons/icon-192.png") {
+      return new Response(method === "HEAD" ? null : decodeBase64ToBytes(PWA_ICON_192_B64), {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=2592000, immutable",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if ((method === "GET" || method === "HEAD") && pathname === "/icons/icon-512.png") {
+      return new Response(method === "HEAD" ? null : decodeBase64ToBytes(PWA_ICON_512_B64), {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=2592000, immutable",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if ((method === "GET" || method === "HEAD") && pathname === "/icons/icon.svg") {
+      return new Response(method === "HEAD" ? null : PWA_ICON_SVG, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=2592000, immutable",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if (pathname === "/" && (method === "GET" || method === "HEAD")) {
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+      const bootstrap = await buildInitialBootstrap(request, env).catch(() => null);
+      return new Response(renderHtml(bootstrap, ASSET_VER, safeJsonForScript), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if (pathname === "/api/health" && (method === "GET" || method === "HEAD")) {
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+      const [authCfg, rt] = await Promise.all([
+        readAuthConfig(env),
+        resolveTmdbRuntime(env),
+      ]);
+      return jsonResponse({
+        ok: true,
+        storage: env.DB ? "d1" : "kv",
+        bound: hasStorageBound(env),
+        d1Bound: Boolean(env.DB),
+        kvBound: Boolean(env.ANIME_KV),
+        maxItems: getMaxUserItems(env),
+        posterR2Bound: Boolean(env.POSTER_R2),
+        aiBound: Boolean(env.AI),
+        passwordConfigured: Boolean(env.ACCESS_PASSWORD),
+        registrationMode: authCfg.registrationMode,
+        tmdbConfigured: rt.configured,
+        tmdbMode: rt.mode,
+        tmdbKeySource: rt.keySource,
+      });
+    }
+
+    if (pathname === "/api/img" && (method === "GET" || method === "HEAD")) {
+      return handlePosterProxy(request, url, env, ctx);
+    }
+
+    if (!env.ACCESS_PASSWORD) {
+      return jsonResponse({ error: "服务未配置 ACCESS_PASSWORD secret" }, 500);
+    }
+
+    if (pathname === "/api/me" && method === "GET") {
+      const [user, authCfg] = await Promise.all([
+        getAuthenticatedUser(request, env),
+        readAuthConfig(env),
+      ]);
+      return jsonResponse({
+        authenticated: Boolean(user),
+        user: user ? { uid: user.uid, username: user.username, role: user.role } : null,
+        registrationMode: authCfg.registrationMode,
+      });
+    }
+
+    if (pathname === "/api/login" && method === "POST") {
+      const body = await parseJsonBody(request);
+      const uname = typeof body?.username === "string" ? body.username.trim() : "";
+      const pwd = typeof body?.password === "string" ? body.password : "";
+      if (!pwd) {
+        return jsonResponse({ error: "请输入密码" }, 400);
+      }
+
+      if (!uname || uname.toLowerCase() === "admin") {
+        if (!(await verifyPassword(pwd, env.ACCESS_PASSWORD))) {
+          return jsonResponse({ error: "用户名或密码错误" }, 401);
+        }
+        const user = { uid: "admin", username: "admin", role: "admin" };
+        const token = await createSessionToken(env.ACCESS_PASSWORD, user);
+        return jsonResponse(
+          { ok: true, user },
+          200,
+          { "Set-Cookie": buildSessionCookie(token, request) }
+        );
+      }
+
+      if (!hasStorageBound(env)) {
+        return jsonResponse({ error: "未绑定 D1 或 ANIME_KV 存储" }, 500);
+      }
+      const record = await readUserByUsername(env, uname);
+      if (!record) {
+        return jsonResponse({ error: "用户名或密码错误" }, 401);
+      }
+      if (record.disabled) {
+        return jsonResponse({ error: "该账号已被管理员禁用" }, 403);
+      }
+      const pwdOk = await verifyUserPassword(pwd, record.salt, record.passwordHash);
+      if (!pwdOk) {
+        return jsonResponse({ error: "用户名或密码错误" }, 401);
+      }
+      const user = { uid: record.uid, username: record.username, role: "user" };
+      const token = await createSessionToken(env.ACCESS_PASSWORD, user);
+      return jsonResponse(
+        { ok: true, user },
+        200,
+        { "Set-Cookie": buildSessionCookie(token, request) }
+      );
+    }
+
+    if (pathname === "/api/register" && method === "POST") {
+      if (!hasStorageBound(env)) {
+        return jsonResponse({ error: "未绑定 D1 或 ANIME_KV 存储" }, 500);
+      }
+      const body = await parseJsonBody(request);
+      if (!body) {
+        return jsonResponse({ error: "无效的请求体" }, 400);
+      }
+      const authCfg = await readAuthConfig(env);
+      if (authCfg.registrationMode === "closed") {
+        return jsonResponse({ error: "当前已关闭新用户注册" }, 403);
+      }
+
+      const uCheck = validateUsername(body.username);
+      if (!uCheck.ok) {
+        return jsonResponse({ error: uCheck.error }, 400);
+      }
+      const pCheck = validatePassword(body.password);
+      if (!pCheck.ok) {
+        return jsonResponse({ error: pCheck.error }, 400);
+      }
+
+      const existing = await readUserByUsername(env, uCheck.usernameLower);
+      if (existing) {
+        return jsonResponse({ error: "该用户名已被注册" }, 409);
+      }
+
+      let matchedInviteIdx = -1;
+      let matchedCode = "";
+      let invites = [];
+      if (authCfg.registrationMode === "invite") {
+        const code = String(body.inviteCode || "").trim().toUpperCase();
+        if (!code) {
+          return jsonResponse({ error: "当前仅限邀请码注册，请填写邀请码" }, 400);
+        }
+        invites = await readInvites(env);
+        matchedInviteIdx = invites.findIndex((inv) => String(inv.code || "").toUpperCase() === code);
+        if (matchedInviteIdx === -1) {
+          return jsonResponse({ error: "邀请码无效或已失效" }, 400);
+        }
+        const inv = invites[matchedInviteIdx];
+        if (inv.maxUses > 0 && Number(inv.usedCount || 0) >= inv.maxUses) {
+          return jsonResponse({ error: "邀请码无效或已达到使用上限" }, 400);
+        }
+        matchedCode = inv.code;
+      }
+
+      const uid = "u_" + toBase64Url(crypto.getRandomValues(new Uint8Array(9)));
+      const { salt, hash } = await hashUserPassword(pCheck.password);
+      const nowIso = new Date().toISOString();
+      const userRecord = {
+        uid,
+        username: uCheck.username,
+        usernameLower: uCheck.usernameLower,
+        role: "user",
+        salt,
+        passwordHash: hash,
+        createdAt: nowIso,
+        disabled: false,
+        invitedByCode: matchedCode,
+      };
+      await writeUserRecord(env, userRecord);
+
+      if (authCfg.registrationMode === "invite" && matchedInviteIdx !== -1) {
+        invites[matchedInviteIdx].usedCount = Number(invites[matchedInviteIdx].usedCount || 0) + 1;
+        invites[matchedInviteIdx].lastUsedAt = nowIso;
+        await writeInvites(env, invites);
+      }
+
+      const user = { uid, username: uCheck.username, role: "user" };
+      const token = await createSessionToken(env.ACCESS_PASSWORD, user);
+      return jsonResponse(
+        { ok: true, user },
+        201,
+        { "Set-Cookie": buildSessionCookie(token, request) }
+      );
+    }
+
+    if (pathname === "/api/logout" && method === "POST") {
+      return jsonResponse(
+        { ok: true },
+        200,
+        { "Set-Cookie": buildSessionCookie("", request, 0) }
+      );
+    }
+
+    const calMatch = /^\/api\/calendar\/([a-f0-9]{16,64})\.ics$/i.exec(pathname);
+    if (calMatch && (method === "GET" || method === "HEAD")) {
+      const resolved = await resolveUserByToken(env, TOKEN_CALENDAR_PREFIX, calMatch[1], "calendarToken");
+      if (!resolved) {
+        return jsonResponse({ error: "无效或已失效的日历订阅链接" }, 401);
+      }
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-cache", ...SECURITY_HEADERS },
+        });
+      }
+      const calData = await buildUserBroadcastCalendar(env, resolved.user);
+      const ics = buildIcsCalendar(calData);
+      return new Response(ics, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "Content-Disposition": 'inline; filename="anime-tracker.ics"',
+          "Cache-Control": "private, max-age=1800",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    const whMatch = /^\/api\/webhooks\/(emby|jellyfin|plex|generic)\/([a-f0-9]{16,64})$/i.exec(pathname);
+    if (whMatch && method === "POST") {
+      const resolved = await resolveUserByToken(env, TOKEN_WEBHOOK_PREFIX, whMatch[2], "webhookToken");
+      if (!resolved) {
+        return jsonResponse({ error: "无效或已失效的 Webhook Token" }, 401);
+      }
+      let payloadObj = null;
+      const ct = (request.headers.get("content-type") || "").toLowerCase();
+      try {
+        if (ct.includes("multipart/form-data") || ct.includes("application/x-www-form-urlencoded")) {
+          const fd = await request.formData();
+          const rawField = fd.get("payload") || fd.get("data");
+          payloadObj = typeof rawField === "string" ? JSON.parse(rawField) : Object.fromEntries(fd.entries());
+        } else {
+          payloadObj = await parseJsonBody(request);
+        }
+      } catch {
+        payloadObj = null;
+      }
+      if (!payloadObj) {
+        return jsonResponse({ error: "无法解析 Webhook 请求体" }, 400);
+      }
+      try {
+        const parsed = parseMediaWebhookPayload(whMatch[1], payloadObj);
+        if (parsed.isTest) {
+          return jsonResponse({ ok: true, test: true, message: `${parsed.provider} Webhook 连通测试通过` });
+        }
+        if (parsed.ignored) {
+          return jsonResponse({ ok: true, ignored: true, reason: parsed.reason });
+        }
+        const res = await applyWebhookCheckin(env, resolved.user, resolved.config, parsed);
+        return jsonResponse(res);
+      } catch (err) {
+        return jsonResponse({ error: err.message || "Webhook 处理失败" }, 400);
+      }
+    }
+
+    const mcpMatch = /^\/mcp(?:\/([a-f0-9]{16,64}))?$/i.exec(pathname);
+    if (mcpMatch) {
+      const resolved = await authenticateApiToken(request, env, mcpMatch[1] || "");
+      if (!resolved) {
+        return jsonResponse({ error: "未授权的 MCP 访问：请在 Authorization: Bearer 或路径中提供有效 API Token" }, 401);
+      }
+      return handleMcpRequest(request, env, resolved.user);
+    }
+
+    if (pathname.startsWith("/api/v1/")) {
+      let resolved = await authenticateApiToken(request, env);
+      let apiUser = resolved ? resolved.user : null;
+      if (!apiUser) {
+        apiUser = await getAuthenticatedUser(request, env);
+      }
+      if (!apiUser) {
+        return jsonResponse({ error: "未授权，请提供 Bearer API Token 或登录会话" }, 401);
+      }
+      return handleRestV1(request, url, env, apiUser);
+    }
+
+    if (pathname.startsWith("/api/")) {
+      const user = await getAuthenticatedUser(request, env);
+
+      if (pathname === "/api/play/search" && method === "GET") {
+        // 播放资源仅限登录用户使用
+        if (!user) {
+          return jsonResponse({ error: "请先登录或注册后再使用播放功能" }, 401);
+        }
+        const kw = (url.searchParams.get("kw") || "").trim();
+        if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
+        if (kw.length > 60) return jsonResponse({ error: "关键词过长" }, 400);
+        const refresh = url.searchParams.get("refresh") === "1";
+        try {
+          const data = await searchPlaySources(env, kw, refresh);
+          return jsonResponse(data, 200, {
+            "Cache-Control": "private, max-age=120",
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/discover/list" && method === "GET") {
+        const collection = (url.searchParams.get("collection") || "").trim();
+        const colMeta = DISCOVER_COLLECTIONS[collection];
+        if (!colMeta) {
+          return jsonResponse({ error: "无效的榜单类型" }, 400);
+        }
+        const start = sanitizeInt(url.searchParams.get("start"), 0, 0, 500);
+        const count = sanitizeInt(url.searchParams.get("count"), 18, 1, 30);
+        const refresh = Boolean(user) && url.searchParams.get("refresh") === "1";
+        const rt = await resolveTmdbRuntime(env);
+        const useTmdb = rt.useTmdbFor(colMeta.mediaType);
+        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeKey = new Request(
+          `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}&src=${useTmdb ? "tmdb" : "bgm"}`
+        );
+        if (!refresh && edgeCache) {
+          const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+          if (edgeHit) return edgeHit;
+        }
+        try {
+          let data = null;
+          if (useTmdb) {
+            try {
+              data = await fetchTmdbDiscoverList(env, collection, colMeta, start, count, refresh);
+            } catch {
+              data = null;
+            }
+          }
+          if (!data) {
+            data = await fetchBgmDiscoverList(env, collection, start, count, refresh);
+          }
+          const bodyStr = JSON.stringify(data);
+          const hasItems = Array.isArray(data?.items) && data.items.length > 0;
+          const cacheHeader = hasItems
+            ? "public, max-age=180, stale-while-revalidate=600"
+            : "no-store";
+          if (hasItems && edgeCache) {
+            const toStore = new Response(bodyStr, {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": cacheHeader,
+                "X-Edge-Cache": "HIT",
+              },
+            });
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+            } else {
+              await edgeCache.put(edgeKey, toStore).catch(() => {});
+            }
+          }
+          return new Response(bodyStr, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": cacheHeader,
+              "X-Edge-Cache": "MISS",
+            },
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/discover/detail" && method === "GET") {
+        const kind = (url.searchParams.get("kind") || "").trim();
+        const id = (url.searchParams.get("id") || "").trim();
+        if (!VALID_MEDIA_TYPES.includes(kind) || !/^(\d+|tt\d+|tmdb:(?:movie|tv):\d+)$/i.test(id)) {
+          return jsonResponse({ error: "无效的影视参数" }, 400);
+        }
+        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeKey = new Request(
+          `${url.origin}/__edge_cache__/discover/detail?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`
+        );
+        if (edgeCache) {
+          const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+          if (edgeHit) return edgeHit;
+        }
+        try {
+          const tmdbMatch = /^tmdb:(movie|tv):(\d+)$/i.exec(id);
+          const detail = tmdbMatch
+            ? await fetchTmdbDetail(env, kind, tmdbMatch[1].toLowerCase(), Number(tmdbMatch[2]))
+            : /^tt\d+$/i.test(id)
+              ? await fetchCinemetaDetail(env, kind, id)
+              : await fetchBgmDiscoverDetail(env, kind, id);
+          const bodyStr = JSON.stringify(detail);
+          const cacheHeader = "public, max-age=600, stale-while-revalidate=3600";
+          if (detail && detail.title && edgeCache) {
+            const toStore = new Response(bodyStr, {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": cacheHeader,
+                "X-Edge-Cache": "HIT",
+              },
+            });
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+            } else {
+              await edgeCache.put(edgeKey, toStore).catch(() => {});
+            }
+          }
+          return new Response(bodyStr, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": cacheHeader,
+              "X-Edge-Cache": "MISS",
+            },
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/series" && method === "GET") {
+        const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
+        const tmdbId = sanitizePositiveIntOrNull(url.searchParams.get("tmdbId"));
+        const rawTmdbType = (url.searchParams.get("tmdbType") || "tv").trim().toLowerCase();
+        const tmdbType = rawTmdbType === "movie" ? "movie" : "tv";
+        if (!bgmId && !tmdbId) return jsonResponse({ error: "缺少 Bangumi 或 TMDB ID" }, 400);
+        const subjectTitle = sanitizeText(url.searchParams.get("title") || "", 120);
+        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+
+        if (!bgmId && tmdbId) {
+          const edgeKey = new Request(`${url.origin}/__edge_cache__/series?tmdbType=${tmdbType}&tmdbId=${tmdbId}`);
+          if (edgeCache) {
+            const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+            if (edgeHit) {
+              const cachedPayload = await edgeHit.json().catch(() => null);
+              if (cachedPayload) {
+                return jsonResponse(
+                  { ...cachedPayload, subjectTitle: subjectTitle || cachedPayload.subjectTitle || "" },
+                  200,
+                  { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "HIT" }
+                );
+              }
+            }
+          }
+          const kvCacheKey = `cache_tmdb_series_v1_${tmdbType}_${tmdbId}`;
+          if (env.ANIME_KV) {
+            const kvCached = await env.ANIME_KV.get(kvCacheKey, "json").catch(() => null);
+            if (kvCached && typeof kvCached === "object" && Array.isArray(kvCached.relations)) {
+              const bodyStr = JSON.stringify(kvCached);
+              if (edgeCache) {
+                const toStore = new Response(bodyStr, {
+                  status: 200,
+                  headers: {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+                  },
+                });
+                if (ctx && typeof ctx.waitUntil === "function") {
+                  ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+                } else {
+                  await edgeCache.put(edgeKey, toStore).catch(() => {});
+                }
+              }
+              return jsonResponse(
+                { ...kvCached, subjectTitle: subjectTitle || kvCached.subjectTitle || "" },
+                200,
+                { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "KV-HIT" }
+              );
+            }
+          }
+          try {
+            const cacheablePayload = await fetchTmdbSeries(env, tmdbType, tmdbId);
+            if (env.ANIME_KV) {
+              const kvWrite = env.ANIME_KV.put(kvCacheKey, JSON.stringify(cacheablePayload), { expirationTtl: 86400 }).catch(() => {});
+              if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(kvWrite);
+              else await kvWrite;
+            }
+            if (edgeCache) {
+              const toStore = new Response(JSON.stringify(cacheablePayload), {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+                },
+              });
+              if (ctx && typeof ctx.waitUntil === "function") {
+                ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+              } else {
+                await edgeCache.put(edgeKey, toStore).catch(() => {});
+              }
+            }
+            return jsonResponse(
+              { ...cacheablePayload, subjectTitle: subjectTitle || cacheablePayload.subjectTitle || "" },
+              200,
+              { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
+            );
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 502);
+          }
+        }
+
+        const edgeKey = new Request(`${url.origin}/__edge_cache__/series?bgmId=${bgmId}`);
+        if (edgeCache) {
+          const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+          if (edgeHit) {
+            const cachedPayload = await edgeHit.json().catch(() => null);
+            if (cachedPayload) {
+              return jsonResponse(
+                { ...cachedPayload, subjectTitle },
+                200,
+                { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "HIT" }
+              );
+            }
+          }
+        }
+        const kvCacheKey = `cache_bgm_series_v1_${bgmId}`;
+        if (env.ANIME_KV) {
+          const kvCached = await env.ANIME_KV.get(kvCacheKey, "json").catch(() => null);
+          if (kvCached && typeof kvCached === "object" && Array.isArray(kvCached.relations)) {
+            const bodyStr = JSON.stringify(kvCached);
+            if (edgeCache) {
+              const toStore = new Response(bodyStr, {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+                },
+              });
+              if (ctx && typeof ctx.waitUntil === "function") {
+                ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+              } else {
+                await edgeCache.put(edgeKey, toStore).catch(() => {});
+              }
+            }
+            return jsonResponse(
+              { ...kvCached, subjectTitle },
+              200,
+              { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "KV-HIT" }
+            );
+          }
+        }
+        try {
+          // Bangumi 的关联条目接口（/subjects/{id} 的 relatedSubjects 已废弃且恒为空）
+          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}/subjects`, {
+            headers: { Accept: "application/json", "User-Agent": BGM_UA },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!res.ok) return jsonResponse({ error: "Bangumi 请求失败" }, 502);
+          const raw = await res.json();
+          const relArr = Array.isArray(raw) ? raw : [];
+          // SUBJECT_TYPE: 1=书籍 2=动画 3=音乐 4=游戏 6=三次元
+          const TYPE_ANIME = 2;
+          const normalize = (r) => ({
+            id: Number(r.id) || 0,
+            title: sanitizeText(r.name_cn || r.name || "", 120),
+            originalTitle: sanitizeText(r.name || "", 150),
+            cover: (r.images && (r.images.grid || r.images.small || r.images.common)) || "",
+            subjectType: Number(r.type) || 0,
+            relation: String(r.relation || "").trim(),
+            score: null,
+            airDate: "",
+            eps: 0,
+          });
+          // 第一层：直接关联（排除自引用）
+          const direct = relArr
+            .filter((r) => r && r.id && Number(r.id) !== bgmId)
+            .map(normalize);
+          const byId = new Map(direct.map((r) => [r.id, r]));
+
+          // 第二层：追溯前传/续集链（上限 4 条种子，避免触发 Workers 50 子请求限制）
+          const chainSeed = direct.filter((r) => r.subjectType === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"));
+          const chainIds = new Set(chainSeed.map((r) => r.id));
+          const secondLayer = await Promise.all(
+            chainSeed.slice(0, 4).map(async (seed) => {
+              try {
+                const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${seed.id}/subjects`, {
+                  headers: { Accept: "application/json", "User-Agent": BGM_UA },
+                  signal: AbortSignal.timeout(8000),
+                });
+                if (!rRes.ok) return [];
+                const arr = await rRes.json();
+                return (Array.isArray(arr) ? arr : [])
+                  .filter((r) => {
+                    const rid = Number(r?.id);
+                    return rid && rid !== bgmId && !byId.has(rid) && !chainIds.has(rid);
+                  })
+                  .filter((r) => Number(r.type) === TYPE_ANIME && (r.relation === "前传" || r.relation === "续集"))
+                  .map(normalize);
+              } catch {
+                return [];
+              }
+            })
+          );
+          for (const list of secondLayer) {
+            for (const r of list) {
+              if (!byId.has(r.id)) {
+                r.indirect = true;
+                byId.set(r.id, r);
+              }
+            }
+          }
+          const all = [...byId.values()];
+
+          // 优先为动画/三次元或核心前后传补充详情，总详情子请求限制在 16 条以内并分批并发
+          const coreRels = new Set(["前传", "续集", "番外篇", "衍生"]);
+          const detailTargets = [...all]
+            .sort((a, b) => {
+              const ap = (a.subjectType === TYPE_ANIME || a.subjectType === 6 ? 2 : 0) + (coreRels.has(a.relation) ? 1 : 0);
+              const bp = (b.subjectType === TYPE_ANIME || b.subjectType === 6 ? 2 : 0) + (coreRels.has(b.relation) ? 1 : 0);
+              return bp - ap;
+            })
+            .slice(0, 16);
+          for (let i = 0; i < detailTargets.length; i += 5) {
+            const batch = detailTargets.slice(i, i + 5);
+            await Promise.all(
+              batch.map(async (r) => {
+                try {
+                  const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${r.id}`, {
+                    headers: { Accept: "application/json", "User-Agent": BGM_UA },
+                    signal: AbortSignal.timeout(8000),
+                  });
+                  if (rRes.ok) {
+                    const d = await rRes.json();
+                    r.score = d.rating && d.rating.score ? Math.round(d.rating.score * 10) / 10 : null;
+                    r.airDate = d.date ? String(d.date).slice(0, 10) : "";
+                    r.eps = Number(d.eps) || 0;
+                    if (!r.cover && d.images) r.cover = d.images.grid || d.images.small || "";
+                  }
+                } catch {}
+              })
+            );
+          }
+
+          const groupOrder = ["前传", "续集", "番外篇", "衍生", "书籍", "片头曲", "片尾曲", "其他"];
+          const groups = {};
+          for (const r of all) {
+            let label = r.relation || "其他";
+            if (!groupOrder.includes(label)) label = "其他";
+            if (!groups[label]) groups[label] = [];
+            groups[label].push(r);
+          }
+          // 组内按首播日期排序，链式关系更直观
+          for (const k of Object.keys(groups)) {
+            groups[k].sort((a, b) => String(a.airDate || "9999").localeCompare(String(b.airDate || "9999")));
+          }
+          const cacheablePayload = {
+            bgmId,
+            relations: all,
+            groups,
+            groupOrder: groupOrder.filter((k) => groups[k] && groups[k].length),
+            hasRelations: all.length > 0,
+            animeCount: all.filter((r) => r.subjectType === TYPE_ANIME).length,
+            indirectCount: all.filter((r) => r.indirect).length,
+          };
+          if (env.ANIME_KV) {
+            const kvWrite = env.ANIME_KV.put(kvCacheKey, JSON.stringify(cacheablePayload), { expirationTtl: 86400 }).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(kvWrite);
+            else await kvWrite;
+          }
+          if (edgeCache) {
+            const toStore = new Response(JSON.stringify(cacheablePayload), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
+              },
+            });
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+            } else {
+              await edgeCache.put(edgeKey, toStore).catch(() => {});
+            }
+          }
+          return jsonResponse(
+            { ...cacheablePayload, subjectTitle },
+            200,
+            { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
+          );
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/calendar" && method === "GET") {
+        try {
+          const data = await buildUserBroadcastCalendar(env, user);
+          let calendarUrl = "";
+          if (user) {
+            const cfg = await getOrCreateUserIntegrations(env, user);
+            calendarUrl = `${url.origin}/api/calendar/${cfg.calendarToken}.ics`;
+          }
+          return jsonResponse(
+            { ...data, calendarUrl },
+            200,
+            user ? { "Cache-Control": "no-store" } : { "Cache-Control": "public, max-age=1800" }
+          );
+        } catch (err) {
+          return jsonResponse({ error: err.message || "放送日历获取失败" }, 502);
+        }
+      }
+
+      if (!user) {
+        return jsonResponse({ error: "未授权，请先登录" }, 401);
+      }
+
+      if (pathname === "/api/rankings" && method === "GET") {
+        const refresh = url.searchParams.get("refresh") === "1";
+        try {
+          const data = await computeCommunityRankings(env, refresh);
+          // 站内排行含其他用户的追番数据，只允许登录用户读取，禁止公共缓存
+          return jsonResponse(data, 200, refresh ? {} : { "Cache-Control": "private, max-age=30" });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 500);
+        }
+      }
+
+      if (pathname === "/api/account/password" && method === "POST") {
+        if (user.role === "admin") {
+          return jsonResponse({ error: "管理员密码由 Cloudflare Secret (ACCESS_PASSWORD) 管理" }, 400);
+        }
+        const body = await parseJsonBody(request);
+        if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+        const pCheck = validatePassword(body.newPassword);
+        if (!pCheck.ok) return jsonResponse({ error: pCheck.error }, 400);
+        const record = await readUserByUsername(env, user.username);
+        if (!record) return jsonResponse({ error: "账号不存在" }, 404);
+        const curOk = await verifyUserPassword(String(body.currentPassword || ""), record.salt, record.passwordHash);
+        if (!curOk) return jsonResponse({ error: "原密码不正确" }, 401);
+        const { salt, hash } = await hashUserPassword(pCheck.password);
+        record.salt = salt;
+        record.passwordHash = hash;
+        await writeUserRecord(env, record);
+        return jsonResponse({ ok: true });
+      }
+
+      if (pathname === "/api/integrations" && method === "GET") {
+        const cfg = await getOrCreateUserIntegrations(env, user);
+        return jsonResponse({
+          calendarToken: cfg.calendarToken,
+          webhookToken: cfg.webhookToken,
+          apiToken: cfg.apiToken,
+          autoAddUnknown: Boolean(cfg.autoAddUnknown),
+          webhookLogs: cfg.webhookLogs || [],
+          origin: url.origin,
+        });
+      }
+
+      if (pathname === "/api/integrations" && method === "PATCH") {
+        const body = await parseJsonBody(request);
+        if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+        const cfg = await getOrCreateUserIntegrations(env, user);
+        if (body.autoAddUnknown !== undefined) {
+          cfg.autoAddUnknown = Boolean(body.autoAddUnknown);
+          await saveUserIntegrations(env, user, cfg);
+        }
+        return jsonResponse({
+          calendarToken: cfg.calendarToken,
+          webhookToken: cfg.webhookToken,
+          apiToken: cfg.apiToken,
+          autoAddUnknown: Boolean(cfg.autoAddUnknown),
+          webhookLogs: cfg.webhookLogs || [],
+          origin: url.origin,
+        });
+      }
+
+      if (pathname === "/api/integrations/rotate" && method === "POST") {
+        const body = (await parseJsonBody(request)) || {};
+        const which = body.target === "calendar" ? "calendar" : body.target === "api" ? "api" : "webhook";
+        const cfg = await rotateUserIntegrationToken(env, user, which);
+        return jsonResponse({
+          calendarToken: cfg.calendarToken,
+          webhookToken: cfg.webhookToken,
+          apiToken: cfg.apiToken,
+          autoAddUnknown: Boolean(cfg.autoAddUnknown),
+          webhookLogs: cfg.webhookLogs || [],
+          origin: url.origin,
+        });
+      }
+
+      if (pathname.startsWith("/api/admin/")) {
+        if (user.role !== "admin") {
+          return jsonResponse({ error: "仅管理员可执行此操作" }, 403);
+        }
+
+        if (pathname === "/api/admin/overview" && method === "GET") {
+          const [authCfg, invites, users, metaCfg, rt] = await Promise.all([
+            readAuthConfig(env),
+            readInvites(env),
+            readAllUsersWithCounts(env),
+            readMetaConfig(env),
+            resolveTmdbRuntime(env),
+          ]);
+          return jsonResponse({
+            registrationMode: authCfg.registrationMode,
+            invites,
+            users,
+            tmdb: {
+              configured: rt.configured,
+              keySource: rt.keySource,
+              mode: rt.mode,
+              keyMask: maskSecretKey(rt.apiKey),
+              hasKvKey: Boolean(metaCfg.tmdbApiKey),
+            },
+          });
+        }
+
+        if (pathname === "/api/admin/tmdb" && method === "PATCH") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const cur = await readMetaConfig(env);
+          let nextMode = cur.tmdbMode;
+          if (body.tmdbMode !== undefined) {
+            if (!VALID_TMDB_MODES.includes(body.tmdbMode)) {
+              return jsonResponse({ error: "无效的元数据源模式" }, 400);
+            }
+            nextMode = body.tmdbMode;
+          }
+          let nextKey = cur.tmdbApiKey;
+          if (body.clearKey === true) {
+            nextKey = "";
+          } else if (typeof body.apiKey === "string") {
+            const trimmed = body.apiKey.trim();
+            if (trimmed) {
+              if (trimmed.length > 512 || /\s/.test(trimmed)) {
+                return jsonResponse({ error: "TMDB 密钥格式无效（不应包含空格或换行）" }, 400);
+              }
+              nextKey = trimmed;
+            }
+          }
+          await writeMetaConfig(env, { tmdbApiKey: nextKey, tmdbMode: nextMode });
+          const rt = await resolveTmdbRuntime(env);
+          return jsonResponse({
+            ok: true,
+            tmdb: {
+              configured: rt.configured,
+              keySource: rt.keySource,
+              mode: rt.mode,
+              keyMask: maskSecretKey(rt.apiKey),
+              hasKvKey: Boolean(nextKey),
+            },
+          });
+        }
+
+        if (pathname === "/api/admin/tmdb/test" && method === "POST") {
+          const body = (await parseJsonBody(request)) || {};
+          const rt = await resolveTmdbRuntime(env);
+          const candidate = typeof body.apiKey === "string" && body.apiKey.trim()
+            ? body.apiKey.trim()
+            : rt.apiKey;
+          if (!candidate) {
+            return jsonResponse({ ok: false, error: "请先输入或保存 TMDB 密钥" }, 400);
+          }
+          if (candidate.length > 512 || /\s/.test(candidate)) {
+            return jsonResponse({ ok: false, error: "TMDB 密钥格式无效（不应包含空格或换行）" }, 400);
+          }
+          try {
+            await tmdbFetch(env, "/configuration", {}, candidate);
+            const isBearer = candidate.includes(".") || candidate.length > 50;
+            return jsonResponse({
+              ok: true,
+              keyType: isBearer ? "v4 Bearer Token" : "v3 API Key",
+            });
+          } catch (err) {
+            return jsonResponse({ ok: false, error: err.message || "TMDB 连通性测试失败" }, 502);
+          }
+        }
+
+        if (pathname === "/api/admin/settings" && method === "PATCH") {
+          const body = await parseJsonBody(request);
+          if (!body || !VALID_REG_MODES.includes(body.registrationMode)) {
+            return jsonResponse({ error: "无效的注册模式" }, 400);
+          }
+          await writeAuthConfig(env, { registrationMode: body.registrationMode });
+          return jsonResponse({ ok: true, registrationMode: body.registrationMode });
+        }
+
+        if (pathname === "/api/admin/invites" && method === "POST") {
+          const body = (await parseJsonBody(request)) || {};
+          const invites = await readInvites(env);
+          let code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+          if (code) {
+            if (!/^[A-Z0-9_-]{4,32}$/.test(code)) {
+              return jsonResponse({ error: "自定义邀请码仅支持 4-32 位字母、数字、_ 或 -" }, 400);
+            }
+          } else {
+            code = generateInviteCode();
+          }
+          if (invites.some((inv) => String(inv.code || "").toUpperCase() === code)) {
+            return jsonResponse({ error: "该邀请码已存在" }, 409);
+          }
+          const maxUses = sanitizeInt(body.maxUses, 1, 0, 999);
+          const note = sanitizeText(body.note, 60);
+          const invite = {
+            code,
+            maxUses,
+            usedCount: 0,
+            note,
+            createdAt: new Date().toISOString(),
+            lastUsedAt: "",
+          };
+          invites.unshift(invite);
+          await writeInvites(env, invites);
+          return jsonResponse({ invite, invites }, 201);
+        }
+
+        if (pathname.startsWith("/api/admin/invites/") && method === "DELETE") {
+          const code = decodeURIComponent(pathname.slice("/api/admin/invites/".length)).trim().toUpperCase();
+          if (!code || code.includes("/")) return jsonResponse({ error: "Not Found" }, 404);
+          const invites = await readInvites(env);
+          const next = invites.filter((inv) => String(inv.code || "").toUpperCase() !== code);
+          if (next.length === invites.length) {
+            return jsonResponse({ error: "未找到该邀请码" }, 404);
+          }
+          await writeInvites(env, next);
+          return jsonResponse({ ok: true, invites: next });
+        }
+
+        if (pathname.startsWith("/api/admin/users/")) {
+          const unameLower = decodeURIComponent(pathname.slice("/api/admin/users/".length))
+            .trim()
+            .toLowerCase();
+          if (!unameLower || unameLower.includes("/")) {
+            return jsonResponse({ error: "Not Found" }, 404);
+          }
+          if (unameLower === "admin") {
+            return jsonResponse({ error: "无法操作内置管理员账号" }, 400);
+          }
+          const rec = await readUserByUsername(env, unameLower);
+          if (!rec) {
+            return jsonResponse({ error: "未找到该用户" }, 404);
+          }
+
+          if (method === "PATCH") {
+            const body = await parseJsonBody(request);
+            if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+            const disabledChanged =
+              typeof body.disabled === "boolean" && Boolean(rec.disabled) !== body.disabled;
+            if (typeof body.disabled === "boolean") {
+              rec.disabled = body.disabled;
+            }
+            if (typeof body.newPassword === "string" && body.newPassword.length > 0) {
+              const pCheck = validatePassword(body.newPassword);
+              if (!pCheck.ok) return jsonResponse({ error: pCheck.error }, 400);
+              const { salt, hash } = await hashUserPassword(pCheck.password);
+              rec.salt = salt;
+              rec.passwordHash = hash;
+            }
+            await writeUserRecord(env, rec);
+            if (disabledChanged) {
+              await invalidateRankingCache(env);
+            }
+            return jsonResponse({
+              ok: true,
+              user: {
+                uid: rec.uid,
+                username: rec.username,
+                disabled: Boolean(rec.disabled),
+                createdAt: rec.createdAt || "",
+              },
+            });
+          }
+
+          if (method === "DELETE") {
+            await deleteUserAndData(env, unameLower, rec.uid);
+            return jsonResponse({ ok: true });
+          }
+        }
+
+        return jsonResponse({ error: "Not Found" }, 404);
+      }
+
+      if ((pathname === "/api/bgm/search" || pathname === "/api/meta/search") && method === "GET") {
+        const q = (url.searchParams.get("q") || "").trim();
+        const mt = (url.searchParams.get("mediaType") || "anime").trim();
+        const source = (url.searchParams.get("source") || "auto").trim();
+        if (!q) return jsonResponse({ results: [], provider: "bgm", tmdbConfigured: false });
+        const rt = await resolveTmdbRuntime(env);
+        if (source === "tmdb" && !rt.configured) {
+          return jsonResponse({ error: "未配置 TMDB 密钥，请先在管理后台或 Worker Secret 中配置" }, 400);
+        }
+        const wantTmdb = source === "tmdb" || (source === "auto" && rt.useTmdbFor(mt));
+        try {
+          if (wantTmdb) {
+            try {
+              const tmdbResults = await searchTmdb(env, q, 6, mt);
+              if (source === "tmdb" || tmdbResults.length > 0) {
+                const translated = await Promise.all(
+                  tmdbResults.map(async (r) => ({
+                    ...r,
+                    summary: await ensureChineseSummary(env, r.summary),
+                  }))
+                );
+                return jsonResponse({
+                  results: translated,
+                  provider: "tmdb",
+                  tmdbConfigured: rt.configured,
+                });
+              }
+            } catch (err) {
+              if (source === "tmdb") throw err;
+            }
+          }
+          const results = await searchBgm(q, 6, mt);
+          const translated = await Promise.all(
+            results.map(async (r) => ({
+              ...r,
+              source: "bgm",
+              summary: await ensureChineseSummary(env, r.summary),
+            }))
+          );
+          return jsonResponse({
+            results: translated,
+            provider: "bgm",
+            tmdbConfigured: rt.configured,
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname === "/api/play/progress" && method === "GET") {
+        try {
+          const map = await readPlayProgress(env, user);
+          return jsonResponse({ items: map }, 200, { "Cache-Control": "no-store" });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 500);
+        }
+      }
+
+      if (pathname === "/api/play/progress" && method === "PUT") {
+        const body = await parseJsonBody(request);
+        if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+        const rec = sanitizeProgressRecord(body);
+        if (!rec) return jsonResponse({ error: "缺少必填字段 key / title" }, 400);
+        try {
+          await upsertPlayProgressRecord(env, user, rec);
+          return jsonResponse({ ok: true, record: rec }, 200, { "Cache-Control": "no-store" });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 500);
+        }
+      }
+
+      if (pathname === "/api/anime" && method === "GET") {
+        const items = await readAnimeList(env, user);
+        return jsonResponse({ items });
+      }
+
+      if (pathname === "/api/anime" && method === "POST") {
+        const body = await parseJsonBody(request);
+        if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+        try {
+          const maxItems = getMaxUserItems(env);
+          const items = await readAnimeList(env, user);
+          if (items.length >= maxItems) {
+            return jsonResponse({ error: `单账号最多保存 ${maxItems} 条记录` }, 400);
+          }
+          const item = sanitizeItem(body);
+          if (item.summary) {
+            item.summary = await ensureChineseSummary(env, item.summary);
+          }
+          await upsertAnimeItem(env, user, item);
+          return jsonResponse({ item }, 201);
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 400);
+        }
+      }
+
+      if (pathname === "/api/anime/import" && method === "POST") {
+        const body = await parseJsonBody(request);
+        if (!body || !Array.isArray(body.items)) {
+          return jsonResponse({ error: "请求体须包含 items 数组" }, 400);
+        }
+        const maxItems = getMaxUserItems(env);
+        const mode = body.mode === "merge" || body.mode === "overwrite" ? body.mode : "replace";
+        if (mode === "replace" && body.items.length > maxItems) {
+          return jsonResponse({ error: `单账号最多导入 ${maxItems} 条记录` }, 400);
+        }
+        try {
+          if (mode !== "replace") {
+            const existing = await readAnimeList(env, user);
+            const merged = mergeSyncedItems(existing, body.items, mode, maxItems);
+            await writeAnimeList(env, user, merged.items);
+            return jsonResponse({ items: merged.items, summary: merged.stats });
+          }
+          const sanitized = body.items.map((x) => sanitizeItem(x));
+          await writeAnimeList(env, user, sanitized);
+          return jsonResponse({ items: sanitized });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 400);
+        }
+      }
+
+      if (pathname === "/api/anime/sync-bangumi" && method === "POST") {
+        const body = await parseJsonBody(request);
+        if (!body || typeof body.username !== "string" || !body.username.trim()) {
+          return jsonResponse({ error: "请填写 Bangumi 用户名 ID" }, 400);
+        }
+        const syncMode = body.mode === "overwrite" ? "overwrite" : "merge";
+        try {
+          const remote = await fetchBangumiUserCollections(body.username, {
+            token: body.token,
+            subjectTypes: body.subjectTypes,
+            maxRequests: 12,
+          });
+          const drafts = remote.entries
+            .map((entry) => mapBangumiCollectionToItem(entry, Boolean(body.includeDropped)))
+            .filter(Boolean);
+          const maxItems = getMaxUserItems(env);
+          const existing = await readAnimeList(env, user);
+          const merged = mergeSyncedItems(existing, drafts, syncMode, maxItems);
+          await writeAnimeList(env, user, merged.items);
+          return jsonResponse({
+            items: merged.items,
+            summary: {
+              username: body.username.trim(),
+              fetched: remote.fetched,
+              totalRemote: remote.totalRemote,
+              truncated: remote.truncated,
+              ...merged.stats,
+            },
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message || "Bangumi 同步失败" }, 400);
+        }
+      }
+
+      if (pathname === "/api/anime/enrich-all" && method === "POST") {
+        const body = (await parseJsonBody(request)) || {};
+        const force = Boolean(body.force);
+        const [items, rt] = await Promise.all([
+          readAnimeList(env, user),
+          resolveTmdbRuntime(env),
+        ]);
+        const pendingIndexes = [];
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const mt = item.mediaType || "anime";
+          if (mt !== "anime" && !rt.useTmdbFor(mt)) continue;
+          if (!force && item.cover && item.summary && (item.studio || item.directors) && item.airDate) continue;
+          pendingIndexes.push(i);
+        }
+        const batchIndexes = pendingIndexes.slice(0, 12);
+        const remaining = Math.max(0, pendingIndexes.length - batchIndexes.length);
+        let updatedCount = 0;
+        const nextItems = items.slice();
+
+        for (let offset = 0; offset < batchIndexes.length; offset += 3) {
+          const slice = batchIndexes.slice(offset, offset + 3);
+          await Promise.all(
+            slice.map(async (idx) => {
+              const item = nextItems[idx];
+              try {
+                const meta = await resolveItemMeta(env, rt, item);
+                if (!meta) return;
+                const merged = mergeBgmMetadata(item, meta, force);
+                if (merged.summary) {
+                  merged.summary = await ensureChineseSummary(env, merged.summary);
+                }
+                if (
+                  merged.cover !== item.cover ||
+                  merged.summary !== item.summary ||
+                  merged.studio !== item.studio ||
+                  merged.airDate !== item.airDate ||
+                  merged.directors !== item.directors ||
+                  merged.actors !== item.actors ||
+                  merged.bgmId !== item.bgmId ||
+                  merged.tmdbId !== item.tmdbId ||
+                  merged.tmdbScore !== item.tmdbScore ||
+                  merged.imdbId !== item.imdbId
+                ) {
+                  nextItems[idx] = merged;
+                  updatedCount++;
+                }
+              } catch {}
+            })
+          );
+        }
+
+        if (updatedCount > 0) {
+          await writeAnimeList(env, user, nextItems);
+        }
+        return jsonResponse({ updated: updatedCount, remaining, items: nextItems });
+      }
+
+      if (pathname === "/api/watch-review" && method === "GET") {
+        if (!user) return jsonResponse({ error: "请先登录" }, 401);
+        const year = (url.searchParams.get("year") || "").trim();
+        if (!/^\d{4}$/.test(year)) return jsonResponse({ error: "年份须为四位数字" }, 400);
+        const items = await readAnimeList(env, user);
+        const yearNum = Number(year);
+        const allMonths = Array.from({ length: 12 }, (_, i) => ({ month: `${year}-${String(i + 1).padStart(2, "0")}`, facts: 0, works: 0 }));
+        let totalFacts = 0, totalNotes = 0, totalCompleted = 0, totalWorks = 0, ratingSum = 0, ratingCount = 0;
+        const monthUnknown = { facts: 0, works: 0 };
+        const histMap = await readAllWatchHistoriesForUser(env, user.uid, items);
+        {
+          for (const item of items) {
+            const history = histMap.get(item.id);
+            if (!history || (!history.events.length && !history.rounds.length)) continue;
+            const review = buildAnnualReview(history, item, yearNum);
+            if (!review) continue;
+            for (let m = 0; m < 12; m++) {
+              allMonths[m].facts += review.months[m].facts;
+              allMonths[m].works += review.months[m].works;
+            }
+            monthUnknown.facts += review.monthUnknown.facts;
+            monthUnknown.works += review.monthUnknown.works;
+            totalFacts += review.summary.activityFacts;
+            totalNotes += review.summary.notes;
+            totalCompleted += review.summary.completedRounds;
+            totalWorks += review.summary.works;
+            if (review.summary.avgRating) {
+              ratingSum += review.summary.avgRating * (review.summary.ratingCount || 0);
+              ratingCount += review.summary.ratingCount || 0;
+            }
+          }
+        }
+        return jsonResponse({
+          year, months: allMonths,
+          summary: { activityFacts: totalFacts, notes: totalNotes, works: totalWorks, completedRounds: totalCompleted, avgRating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null, ratingCount },
+          monthUnknown: { facts: monthUnknown.facts, works: monthUnknown.works },
+        });
+      }
+
+      if (pathname === "/api/stats" && method === "GET") {
+        const yearParam = (url.searchParams.get("year") || "").trim();
+        const year = /^\d{4}$/.test(yearParam) ? Number(yearParam) : new Date().getFullYear();
+        const items = await readAnimeList(env, user);
+        const histMap = await readAllWatchHistoriesForUser(env, user.uid, items);
+        return jsonResponse({ year, ...computeDetailedStats(items, histMap, year) });
+      }
+
+      if (pathname === "/api/ai/portrait" && method === "POST") {
+        const body = (await parseJsonBody(request)) || {};
+        const year = /^\d{4}$/.test(String(body.year || "")) ? Number(body.year) : new Date().getFullYear();
+        const items = await readAnimeList(env, user);
+        const histMap = await readAllWatchHistoriesForUser(env, user.uid, items);
+        const stats = computeDetailedStats(items, histMap, year);
+        const portrait = await generateAiTastePortrait(env, user, items, stats, Boolean(body.force));
+        return jsonResponse({ portrait, stats: stats.overview });
+      }
+
+      if (pathname.startsWith("/api/anime/")) {
+        const rest = pathname.slice("/api/anime/".length);
+        const isEnrich = rest.endsWith("/enrich");
+        const isHistory = rest.endsWith("/history");
+        const isAnimeSub = isEnrich || isHistory;
+        const idRaw = isEnrich ? rest.slice(0, -"/enrich".length) : (isHistory ? rest.slice(0, -"/history".length) : rest);
+        const id = decodeURIComponent(idRaw);
+        if (!id || id.includes("/")) {
+          return jsonResponse({ error: "Not Found" }, 404);
+        }
+
+        const items = await readAnimeList(env, user);
+        const idx = items.findIndex((x) => x.id === id);
+        if (idx === -1) {
+          return jsonResponse({ error: "未找到该条目记录" }, 404);
+        }
+
+        if (isEnrich && method === "POST") {
+          const body = (await parseJsonBody(request)) || {};
+          try {
+            const rt = await resolveTmdbRuntime(env);
+            const explicitTmdb = body.tmdbId ? { tmdbId: body.tmdbId, tmdbType: body.tmdbType } : null;
+            const meta = await resolveItemMeta(env, rt, items[idx], body.bgmId, explicitTmdb);
+            if (!meta) {
+              return jsonResponse({ error: "未匹配到元数据条目" }, 404);
+            }
+            const merged = mergeBgmMetadata(items[idx], meta, Boolean(body.force));
+            if (merged.summary) {
+              merged.summary = await ensureChineseSummary(env, merged.summary);
+            }
+            await upsertAnimeItem(env, user, merged);
+            return jsonResponse({ item: merged });
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 502);
+          }
+        }
+
+        // 观看历程：读取
+        if (isHistory && method === "GET") {
+          const history = await readWatchHistory(env, user.uid, id);
+          return jsonResponse({ history });
+        }
+
+        // 观看历程：手动操作
+        if (isHistory && method === "POST") {
+          const body = await parseJsonBody(request);
+          if (!body || !body.action) return jsonResponse({ error: "缺少操作类型" }, 400);
+          try {
+            const result = await applyHistoryCommand(env, user.uid, id, items[idx], body);
+            if (body.action === "start-rewatch") {
+              const nextItem = {
+                ...items[idx],
+                status: "在追",
+                watched: 0,
+                updatedAt: todayString(),
+              };
+              await upsertAnimeItem(env, user, nextItem);
+              return jsonResponse({ ...result, item: nextItem });
+            }
+            return jsonResponse(result);
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 400);
+          }
+        }
+
+        if (!isAnimeSub && method === "PATCH") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          try {
+            const prev = items[idx];
+            const updated = sanitizeItem(body, prev);
+            if (body.summary !== undefined && updated.summary) {
+              updated.summary = await ensureChineseSummary(env, updated.summary);
+            }
+            await upsertAnimeItem(env, user, updated);
+            if (prev.status !== updated.status || prev.watched !== updated.watched || prev.total !== updated.total) {
+              try { await recordTransitionEvent(env, user.uid, id, updated, prev); } catch {}
+            }
+            return jsonResponse({ item: updated });
+          } catch (err) {
+            return jsonResponse({ error: err.message }, 400);
+          }
+        }
+
+        if (!isAnimeSub && method === "DELETE") {
+          await deleteAnimeItem(env, user, id);
+          return jsonResponse({ ok: true });
+        }
+      }
+
+      return jsonResponse({ error: "Not Found" }, 404);
+    }
+
+    return new Response("Not Found", { status: 404 });
+  },
+};
+
