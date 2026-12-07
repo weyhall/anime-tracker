@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tv_bg">#0B1020</color>
+    <color name="tv_sidebar">#0E1528</color>
+    <color name="tv_card">#151D30</color>
+    <color name="tv_card_focus">#1E2942</color>
+    <color name="tv_border">#26324B</color>
+    <color name="tv_accent">#6366F1</color>
+    <color name="tv_accent_light">#818CF8</color>
+    <color name="tv_text">#F1F5F9</color>
+    <color name="tv_muted">#94A3B8</color>
+    <color name="tv_gold">#F59E0B</color>
+    <color name="tv_green">#10B981</color>
+</resources>

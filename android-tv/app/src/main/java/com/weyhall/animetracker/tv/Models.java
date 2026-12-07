@@ -1,0 +1,276 @@
+package com.weyhall.animetracker.tv;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class Models {
+    private Models() {
+    }
+
+    public static class UserInfo implements Serializable {
+        public String uid = "";
+        public String username = "";
+        public String role = "";
+
+        public static UserInfo fromJson(JSONObject o) {
+            if (o == null) return null;
+            UserInfo u = new UserInfo();
+            u.uid = o.optString("uid", "");
+            u.username = o.optString("username", "");
+            u.role = o.optString("role", "");
+            return u.username.isEmpty() ? null : u;
+        }
+    }
+
+    public static class MediaItem implements Serializable {
+        public String id = "";
+        public boolean isSaved = false;
+        public String source = "bgm";
+        public String sourceId = "";
+        public String mediaType = "anime";
+        public String title = "";
+        public String originalTitle = "";
+        public String cover = "";
+        public String status = "想看";
+        public int watched = 0;
+        public int total = 0;
+        public Double rating = null;
+        public Double score = null;
+        public String airDate = "";
+        public String studio = "";
+        public String directors = "";
+        public String actors = "";
+        public String summary = "";
+        public long bgmId = 0L;
+        public long tmdbId = 0L;
+        public String tmdbType = "";
+        public int subjectType = 0;
+        public int volumes = 0;
+        public String platform = "";
+        public String author = "";
+        public String scheduleText = "";
+        public boolean inMyList = false;
+        public String myItemId = "";
+        public String myStatus = "";
+        public int myWatched = 0;
+        public int myTotal = 0;
+
+        public String discoverKey() {
+            if (sourceId != null && !sourceId.isEmpty()) return sourceId;
+            if (tmdbId > 0) {
+                String k = "movie".equals(tmdbType) || "movie".equals(mediaType) ? "movie" : "tv";
+                return "tmdb:" + k + ":" + tmdbId;
+            }
+            if (bgmId > 0) return String.valueOf(bgmId);
+            return id;
+        }
+
+        public String progressKey() {
+            if (isSaved && !id.isEmpty()) return id;
+            String dk = discoverKey();
+            return (dk != null && !dk.isEmpty()) ? dk : title;
+        }
+
+        public static MediaItem fromSavedJson(JSONObject o) {
+            MediaItem m = new MediaItem();
+            m.isSaved = true;
+            m.id = o.optString("id", "");
+            m.mediaType = o.optString("mediaType", "anime");
+            m.title = o.optString("title", "");
+            m.originalTitle = o.optString("originalTitle", "");
+            m.cover = o.optString("cover", "");
+            m.status = o.optString("status", "想看");
+            m.watched = o.optInt("watched", 0);
+            m.total = o.optInt("total", 0);
+            if (!o.isNull("rating")) m.rating = o.optDouble("rating");
+            double bScore = o.isNull("bgmScore") ? 0 : o.optDouble("bgmScore", 0);
+            double tScore = o.isNull("tmdbScore") ? 0 : o.optDouble("tmdbScore", 0);
+            double dScore = o.isNull("doubanScore") ? 0 : o.optDouble("doubanScore", 0);
+            double best = Math.max(bScore, Math.max(tScore, dScore));
+            if (best > 0) m.score = best;
+            m.airDate = o.optString("airDate", "");
+            m.studio = o.optString("studio", "");
+            m.directors = o.optString("directors", "");
+            m.actors = o.optString("actors", "");
+            m.summary = o.optString("summary", "");
+            m.bgmId = o.optLong("bgmId", 0L);
+            m.tmdbId = o.optLong("tmdbId", 0L);
+            m.tmdbType = o.optString("tmdbType", "");
+            m.source = m.tmdbId > 0 ? "tmdb" : "bgm";
+            return m;
+        }
+
+        public static MediaItem fromDiscoverJson(JSONObject o, String fallbackMediaType) {
+            MediaItem m = new MediaItem();
+            m.isSaved = false;
+            m.source = o.optString("source", "bgm");
+            m.sourceId = o.optString("sourceId", "");
+            m.mediaType = o.optString("mediaType", fallbackMediaType != null ? fallbackMediaType : "anime");
+            m.title = o.optString("title", "");
+            m.originalTitle = o.optString("originalTitle", "");
+            m.cover = o.optString("cover", "");
+            m.bgmId = o.optLong("bgmId", 0L);
+            m.tmdbId = o.optLong("tmdbId", 0L);
+            m.tmdbType = o.optString("tmdbType", "");
+            if (m.sourceId.isEmpty() && m.tmdbId > 0) {
+                String k = "movie".equals(m.tmdbType) || "movie".equals(m.mediaType) ? "movie" : "tv";
+                m.sourceId = "tmdb:" + k + ":" + m.tmdbId;
+            } else if (m.sourceId.isEmpty() && m.bgmId > 0) {
+                m.sourceId = String.valueOf(m.bgmId);
+            }
+            m.id = m.sourceId;
+            if (!o.isNull("score")) m.score = o.optDouble("score");
+            else if (!o.isNull("bgmScore")) m.score = o.optDouble("bgmScore");
+            else if (!o.isNull("tmdbScore")) m.score = o.optDouble("tmdbScore");
+            m.airDate = o.optString("airDate", "");
+            m.total = o.optInt("episodesCount", o.optInt("eps", 0));
+            m.studio = o.optString("studio", "");
+            m.directors = o.optString("directors", "");
+            m.actors = o.optString("actors", "");
+            m.summary = o.optString("summary", "");
+            m.subjectType = o.optInt("subjectType", 0);
+            m.volumes = o.optInt("volumes", 0);
+            m.platform = o.optString("platform", "");
+            m.author = o.optString("author", "");
+            m.scheduleText = o.optString("scheduleText", "");
+            m.inMyList = o.optBoolean("inMyList", false);
+            m.myItemId = o.optString("myItemId", "");
+            m.myStatus = o.optString("myStatus", "");
+            m.myWatched = o.optInt("myWatched", 0);
+            m.myTotal = o.optInt("myTotal", 0);
+            return m;
+        }
+    }
+
+    public static class CalendarDay implements Serializable {
+        public int weekday = 1;
+        public String label = "";
+        public List<MediaItem> items = new ArrayList<>();
+    }
+
+    public static class CalendarPayload implements Serializable {
+        public int todayWeekday = 1;
+        public List<CalendarDay> weekdays = new ArrayList<>();
+        public List<MediaItem> upcomingTmdb = new ArrayList<>();
+    }
+
+    public static class SeriesRelation implements Serializable {
+        public long id = 0L;
+        public long tmdbId = 0L;
+        public String tmdbType = "";
+        public String source = "bgm";
+        public String title = "";
+        public String originalTitle = "";
+        public String cover = "";
+        public int subjectType = 0;
+        public String relation = "";
+        public Double score = null;
+        public String airDate = "";
+        public int eps = 0;
+        public boolean isSeason = false;
+
+        public MediaItem toMediaItem() {
+            MediaItem m = new MediaItem();
+            if ("tmdb".equals(source)) {
+                m.source = "tmdb";
+                m.tmdbId = tmdbId;
+                m.tmdbType = tmdbType;
+                m.mediaType = "movie".equals(tmdbType) ? "movie" : "tv";
+                m.sourceId = "tmdb:" + (m.tmdbType.isEmpty() ? "tv" : m.tmdbType) + ":" + tmdbId;
+            } else {
+                m.source = "bgm";
+                m.bgmId = id;
+                m.sourceId = String.valueOf(id);
+                m.mediaType = subjectType == 6 ? "movie" : "anime";
+                m.subjectType = subjectType;
+            }
+            m.id = m.sourceId;
+            m.title = title;
+            m.originalTitle = originalTitle;
+            m.cover = cover;
+            m.score = score;
+            m.airDate = airDate;
+            m.total = eps;
+            return m;
+        }
+    }
+
+    public static class PlayEpisode implements Serializable {
+        public String label = "";
+        public String url = "";
+    }
+
+    public static class PlaySourceResult implements Serializable {
+        public String source = "";
+        public String sourceName = "";
+        public String title = "";
+        public String remarks = "";
+        public String typeName = "";
+        public List<PlayEpisode> episodes = new ArrayList<>();
+
+        public static PlaySourceResult fromJson(JSONObject o) {
+            PlaySourceResult r = new PlaySourceResult();
+            r.source = o.optString("source", "");
+            r.sourceName = o.optString("sourceName", "");
+            r.title = o.optString("title", "");
+            r.remarks = o.optString("remarks", "");
+            r.typeName = o.optString("typeName", "");
+            JSONArray groups = o.optJSONArray("groups");
+            List<PlayEpisode> best = new ArrayList<>();
+            if (groups != null) {
+                for (int i = 0; i < groups.length(); i++) {
+                    JSONArray arr = groups.optJSONArray(i);
+                    if (arr == null || arr.length() == 0) continue;
+                    List<PlayEpisode> parsed = new ArrayList<>();
+                    int m3u8Count = 0;
+                    for (int j = 0; j < arr.length(); j++) {
+                        JSONObject epObj = arr.optJSONObject(j);
+                        if (epObj == null) continue;
+                        String url = epObj.optString("url", "");
+                        if (url.isEmpty()) continue;
+                        PlayEpisode ep = new PlayEpisode();
+                        ep.label = epObj.optString("label", "第" + (j + 1) + "集");
+                        ep.url = url;
+                        if (url.toLowerCase().contains(".m3u8")) m3u8Count++;
+                        parsed.add(ep);
+                    }
+                    if (!parsed.isEmpty()) {
+                        if (best.isEmpty() || m3u8Count > 0) {
+                            best = parsed;
+                            if (m3u8Count > 0) break;
+                        }
+                    }
+                }
+            }
+            r.episodes = best;
+            return r;
+        }
+    }
+
+    public static class PlayProgress implements Serializable {
+        public String key = "";
+        public String source = "";
+        public String sourceTitle = "";
+        public int epIndex = 0;
+        public String epLabel = "";
+        public double position = 0;
+        public double duration = 0;
+
+        public static PlayProgress fromJson(JSONObject o) {
+            if (o == null) return null;
+            PlayProgress p = new PlayProgress();
+            p.key = o.optString("key", "");
+            p.source = o.optString("source", "");
+            p.sourceTitle = o.optString("sourceTitle", "");
+            p.epIndex = o.optInt("epIndex", 0);
+            p.epLabel = o.optString("epLabel", "");
+            p.position = o.optDouble("position", 0);
+            p.duration = o.optDouble("duration", 0);
+            return p;
+        }
+    }
+}

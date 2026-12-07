@@ -1,0 +1,518 @@
+package com.weyhall.animetracker.tv;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+
+public class ApiClient {
+    public interface Callback<T> {
+        void onSuccess(T result);
+        void onError(String message);
+    }
+
+    private static final String PREF_NAME = "tv_api_prefs_v1";
+    private static final String DEFAULT_BASE_URL = "https://tv.1007.us.ci";
+    private static final MediaType JSON_MEDIA = MediaType.parse("application/json; charset=utf-8");
+
+    private final SharedPreferences prefs;
+    private final PersistentCookieJar cookieJar;
+    private final OkHttpClient apiHttpClient;
+    private final OkHttpClient playHttpClient;
+    private final ExecutorService executor = Executors.newFixedThreadPool(4);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    public ApiClient(Context context) {
+        this.prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        this.cookieJar = new PersistentCookieJar(context);
+        this.apiHttpClient = TlsHelper.createApiOkHttpClient(context, cookieJar);
+        this.playHttpClient = TlsHelper.createPlaybackOkHttpClient(context);
+    }
+
+    public OkHttpClient getApiHttpClient() {
+        return apiHttpClient;
+    }
+
+    public OkHttpClient getPlayHttpClient() {
+        return playHttpClient;
+    }
+
+    public String getBaseUrl() {
+        String u = prefs.getString("baseUrl", DEFAULT_BASE_URL);
+        if (u == null || u.trim().isEmpty()) return DEFAULT_BASE_URL;
+        u = u.trim();
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        return u;
+    }
+
+    public void setBaseUrl(String baseUrl) {
+        String u = baseUrl == null ? "" : baseUrl.trim();
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        if (!u.isEmpty()) {
+            prefs.edit().putString("baseUrl", u).apply();
+        }
+    }
+
+    public String getSavedUsername() {
+        return prefs.getString("username", "");
+    }
+
+    public boolean isLoggedInHint() {
+        return !getSavedUsername().isEmpty();
+    }
+
+    public void clearSession() {
+        cookieJar.clearCookies();
+        prefs.edit().remove("username").remove("role").apply();
+    }
+
+    public String resolveImageUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return "";
+        String u = rawUrl.trim();
+        if (u.startsWith("http://")) u = "https://" + u.substring(7);
+        String base = getBaseUrl();
+        if (u.startsWith(base + "/api/img")) return u;
+        if (u.startsWith("/")) return base + u;
+        return base + "/api/img?u=" + encode(u);
+    }
+
+    private static String encode(String val) {
+        try {
+            return URLEncoder.encode(val == null ? "" : val, StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            return val == null ? "" : val;
+        }
+    }
+
+    private <T> void postSuccess(Callback<T> cb, T value) {
+        if (cb == null) return;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                cb.onSuccess(value);
+            }
+        });
+    }
+
+    private <T> void postError(Callback<T> cb, String message) {
+        if (cb == null) return;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                cb.onError(message == null ? "请求失败" : message);
+            }
+        });
+    }
+
+    private JSONObject executeJson(String method, String path, JSONObject body) throws Exception {
+        Request.Builder rb = new Request.Builder()
+                .url(getBaseUrl() + path)
+                .header("Accept", "application/json");
+        if ("POST".equals(method)) {
+            rb.post(RequestBody.create(JSON_MEDIA, body != null ? body.toString() : "{}"));
+        } else if ("PATCH".equals(method)) {
+            rb.patch(RequestBody.create(JSON_MEDIA, body != null ? body.toString() : "{}"));
+        } else if ("PUT".equals(method)) {
+            rb.put(RequestBody.create(JSON_MEDIA, body != null ? body.toString() : "{}"));
+        } else {
+            rb.get();
+        }
+        Response res = apiHttpClient.newCall(rb.build()).execute();
+        try {
+            String text = res.body() != null ? res.body().string() : "{}";
+            JSONObject json = text.trim().startsWith("{") ? new JSONObject(text) : new JSONObject();
+            if (!res.isSuccessful()) {
+                if (res.code() == 401 && !"/api/login".equals(path)) {
+                    clearSession();
+                }
+                String err = json.optString("error", "请求失败 (" + res.code() + ")");
+                throw new IllegalStateException(err);
+            }
+            return json;
+        } finally {
+            res.close();
+        }
+    }
+
+    public void login(final String serverUrl, final String username, final String password, final Callback<Models.UserInfo> cb) {
+        if (serverUrl != null && !serverUrl.trim().isEmpty()) {
+            setBaseUrl(serverUrl);
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("username", username == null ? "" : username.trim());
+                    body.put("password", password == null ? "" : password);
+                    JSONObject res = executeJson("POST", "/api/login", body);
+                    Models.UserInfo user = Models.UserInfo.fromJson(res.optJSONObject("user"));
+                    if (user == null) throw new IllegalStateException("登录响应异常");
+                    prefs.edit().putString("username", user.username).putString("role", user.role).apply();
+                    postSuccess(cb, user);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void logout(final Callback<Boolean> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    executeJson("POST", "/api/logout", new JSONObject());
+                } catch (Exception ignored) {
+                }
+                clearSession();
+                postSuccess(cb, true);
+            }
+        });
+    }
+
+    public void fetchMyItems(final String mediaType, final Callback<List<Models.MediaItem>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("GET", "/api/anime", null);
+                    JSONArray arr = res.optJSONArray("items");
+                    List<Models.MediaItem> list = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o == null) continue;
+                            Models.MediaItem m = Models.MediaItem.fromSavedJson(o);
+                            if (mediaType == null || mediaType.isEmpty() || mediaType.equals(m.mediaType)) {
+                                list.add(m);
+                            }
+                        }
+                    }
+                    postSuccess(cb, list);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void fetchDiscoverList(final String collection, final int start, final int count, final boolean refresh, final Callback<List<Models.MediaItem>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String path = "/api/discover/list?collection=" + encode(collection)
+                            + "&start=" + start + "&count=" + count + (refresh ? "&refresh=1" : "");
+                    JSONObject res = executeJson("GET", path, null);
+                    String mt = res.optString("mediaType", "anime");
+                    JSONArray arr = res.optJSONArray("items");
+                    List<Models.MediaItem> list = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o != null) list.add(Models.MediaItem.fromDiscoverJson(o, mt));
+                        }
+                    }
+                    postSuccess(cb, list);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void fetchDiscoverDetail(final String kind, final String discoverKey, final Callback<Models.MediaItem> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String path = "/api/discover/detail?kind=" + encode(kind) + "&id=" + encode(discoverKey);
+                    JSONObject res = executeJson("GET", path, null);
+                    postSuccess(cb, Models.MediaItem.fromDiscoverJson(res, kind));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void fetchSeries(final Models.MediaItem item, final Callback<List<Models.SeriesRelation>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String qs;
+                    if (item.bgmId > 0) {
+                        qs = "bgmId=" + item.bgmId + "&title=" + encode(item.title);
+                    } else if (item.tmdbId > 0) {
+                        String tt = (item.tmdbType != null && !item.tmdbType.isEmpty())
+                                ? item.tmdbType
+                                : ("movie".equals(item.mediaType) ? "movie" : "tv");
+                        qs = "tmdbId=" + item.tmdbId + "&tmdbType=" + encode(tt) + "&title=" + encode(item.title);
+                    } else {
+                        postSuccess(cb, new ArrayList<>());
+                        return;
+                    }
+                    JSONObject res = executeJson("GET", "/api/series?" + qs, null);
+                    JSONArray arr = res.optJSONArray("relations");
+                    List<Models.SeriesRelation> out = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o == null || o.optBoolean("isSeason", false)) continue;
+                            Models.SeriesRelation sr = new Models.SeriesRelation();
+                            sr.id = o.optLong("id", 0L);
+                            sr.tmdbId = o.optLong("tmdbId", 0L);
+                            sr.tmdbType = o.optString("tmdbType", "");
+                            sr.source = o.optString("source", "bgm");
+                            sr.title = o.optString("title", "");
+                            sr.originalTitle = o.optString("originalTitle", "");
+                            sr.cover = o.optString("cover", "");
+                            sr.subjectType = o.optInt("subjectType", 0);
+                            sr.relation = o.optString("relation", "");
+                            if (!o.isNull("score")) sr.score = o.optDouble("score");
+                            sr.airDate = o.optString("airDate", "");
+                            sr.eps = o.optInt("eps", 0);
+                            out.add(sr);
+                        }
+                    }
+                    postSuccess(cb, out);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void fetchCalendar(final Callback<Models.CalendarPayload> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("GET", "/api/calendar", null);
+                    Models.CalendarPayload payload = new Models.CalendarPayload();
+                    payload.todayWeekday = res.optInt("todayWeekday", 1);
+                    JSONArray days = res.optJSONArray("weekdays");
+                    if (days != null) {
+                        for (int i = 0; i < days.length(); i++) {
+                            JSONObject d = days.optJSONObject(i);
+                            if (d == null) continue;
+                            Models.CalendarDay cd = new Models.CalendarDay();
+                            cd.weekday = d.optInt("weekday", i + 1);
+                            cd.label = d.optString("label", "");
+                            JSONArray items = d.optJSONArray("items");
+                            if (items != null) {
+                                for (int j = 0; j < items.length(); j++) {
+                                    JSONObject it = items.optJSONObject(j);
+                                    if (it != null) cd.items.add(Models.MediaItem.fromDiscoverJson(it, "anime"));
+                                }
+                            }
+                            payload.weekdays.add(cd);
+                        }
+                    }
+                    JSONArray tmdbArr = res.optJSONArray("upcomingTmdb");
+                    if (tmdbArr != null) {
+                        for (int i = 0; i < tmdbArr.length(); i++) {
+                            JSONObject t = tmdbArr.optJSONObject(i);
+                            if (t == null) continue;
+                            Models.MediaItem m = new Models.MediaItem();
+                            m.isSaved = true;
+                            m.id = t.optString("itemId", "");
+                            m.myItemId = m.id;
+                            m.inMyList = true;
+                            m.source = "tmdb";
+                            m.tmdbId = t.optLong("tmdbId", 0L);
+                            m.tmdbType = "tv";
+                            m.mediaType = t.optString("mediaType", "anime");
+                            m.title = t.optString("title", "");
+                            m.cover = t.optString("cover", "");
+                            m.watched = t.optInt("watched", 0);
+                            m.total = t.optInt("total", 0);
+                            m.airDate = t.optString("nextAirDate", "");
+                            int ns = t.optInt("nextSeason", 1);
+                            int ne = t.optInt("nextEpisode", 1);
+                            String epTag = String.format("S%02dE%02d", ns, ne);
+                            String epName = t.optString("nextName", "");
+                            m.scheduleText = m.airDate + " · " + epTag + (epName.isEmpty() ? "" : " " + epName);
+                            m.myStatus = epTag;
+                            payload.upcomingTmdb.add(m);
+                        }
+                    }
+                    postSuccess(cb, payload);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void searchMedia(final String keyword, final String mediaType, final Callback<List<Models.MediaItem>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String path = "/api/bgm/search?q=" + encode(keyword) + "&mediaType=" + encode(mediaType);
+                    JSONObject res = executeJson("GET", path, null);
+                    JSONArray arr = res.optJSONArray("results");
+                    List<Models.MediaItem> list = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o != null) list.add(Models.MediaItem.fromDiscoverJson(o, mediaType));
+                        }
+                    }
+                    postSuccess(cb, list);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void updateSavedItem(final String id, final JSONObject patch, final Callback<Models.MediaItem> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("PATCH", "/api/anime/" + encode(id), patch);
+                    postSuccess(cb, Models.MediaItem.fromSavedJson(res.getJSONObject("item")));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void collectItem(final Models.MediaItem base, final String status, final Callback<Models.MediaItem> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("mediaType", base.mediaType);
+                    body.put("title", base.title);
+                    body.put("originalTitle", base.originalTitle);
+                    body.put("status", status);
+                    body.put("watched", 0);
+                    body.put("total", base.total > 0 ? base.total : ("movie".equals(base.mediaType) ? 1 : 12));
+                    body.put("cover", base.cover);
+                    body.put("airDate", base.airDate);
+                    body.put("studio", base.studio);
+                    body.put("directors", base.directors);
+                    body.put("actors", base.actors);
+                    body.put("summary", base.summary);
+                    if (base.bgmId > 0) body.put("bgmId", base.bgmId);
+                    if (base.tmdbId > 0) {
+                        body.put("tmdbId", base.tmdbId);
+                        body.put("tmdbType", base.tmdbType.isEmpty() ? ("movie".equals(base.mediaType) ? "movie" : "tv") : base.tmdbType);
+                    }
+                    if (base.score != null) {
+                        body.put("tmdb".equals(base.source) ? "tmdbScore" : "bgmScore", base.score);
+                    }
+                    JSONObject res = executeJson("POST", "/api/anime", body);
+                    postSuccess(cb, Models.MediaItem.fromSavedJson(res.getJSONObject("item")));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void searchPlaySources(final String kw, final Callback<List<Models.PlaySourceResult>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("GET", "/api/play/search?kw=" + encode(kw), null);
+                    JSONArray arr = res.optJSONArray("results");
+                    List<Models.PlaySourceResult> out = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o == null) continue;
+                            Models.PlaySourceResult sr = Models.PlaySourceResult.fromJson(o);
+                            if (!sr.episodes.isEmpty()) out.add(sr);
+                        }
+                    }
+                    postSuccess(cb, out);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void fetchPlayProgress(final String progressKey, final Callback<Models.PlayProgress> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("GET", "/api/play/progress", null);
+                    JSONObject map = res.optJSONObject("items");
+                    if (map == null || progressKey == null || progressKey.isEmpty()) {
+                        postSuccess(cb, null);
+                        return;
+                    }
+                    JSONObject hit = map.optJSONObject(progressKey);
+                    if (hit == null) {
+                        Iterator<String> keys = map.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            if (k.equals(progressKey)) {
+                                hit = map.optJSONObject(k);
+                                break;
+                            }
+                        }
+                    }
+                    postSuccess(cb, Models.PlayProgress.fromJson(hit));
+                } catch (Exception e) {
+                    postSuccess(cb, null);
+                }
+            }
+        });
+    }
+
+    public void savePlayProgress(final Models.PlayProgress progress) {
+        if (progress == null || progress.key == null || progress.key.isEmpty()) return;
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("key", progress.key);
+                    body.put("title", progress.sourceTitle != null && !progress.sourceTitle.isEmpty() ? progress.sourceTitle : progress.key);
+                    body.put("source", progress.source);
+                    body.put("sourceTitle", progress.sourceTitle);
+                    body.put("epIndex", progress.epIndex);
+                    body.put("epLabel", progress.epLabel);
+                    body.put("position", progress.position);
+                    body.put("duration", progress.duration);
+                    executeJson("PUT", "/api/play/progress", body);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+}

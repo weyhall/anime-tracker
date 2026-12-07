@@ -12,3 +12,8 @@ Thumbs.db
 .tmpcheck_extract.js
 .client_check.js
 .playcore.js
+android-tv/.gradle/
+android-tv/build/
+android-tv/app/build/
+android-tv/local.properties
+dist/

@@ -1,0 +1,101 @@
+name: Build Android 4.3 TV APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android-tv/**'
+      - '.github/workflows/build-android-tv.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Bundle modern CA root certificates for Android 4.3
+        run: |
+          cp /etc/ssl/certs/ca-certificates.crt android-tv/app/src/main/res/raw/ca_roots.pem
+          grep -c "BEGIN CERTIFICATE" android-tv/app/src/main/res/raw/ca_roots.pem
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.2.1'
+
+      - name: Prepare signing keystore
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > /tmp/release.jks
+            echo "KEYSTORE_PATH=/tmp/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=${{ secrets.ANDROID_KEYSTORE_PASS }}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "KEY_PASS=${{ secrets.ANDROID_KEY_PASS }}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore /tmp/release.jks \
+              -storepass animetracker43 \
+              -alias animetracker \
+              -keypass animetracker43 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=AnimeTrackerTV, O=weyhall, C=CN"
+            echo "KEYSTORE_PATH=/tmp/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=animetracker43" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=animetracker" >> "$GITHUB_ENV"
+            echo "KEY_PASS=animetracker43" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run unit tests & build release APK
+        working-directory: android-tv
+        run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+
+      - name: Verify APK signature, minSdk 18 & armeabi-v7a ABI
+        run: |
+          APK="android-tv/app/build/outputs/apk/release/app-release.apk"
+          ls -lh "$APK"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          echo "Using apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --min-sdk-version 18 --verbose "$APK"
+          echo "Native libraries in APK:"
+          unzip -l "$APK" | grep "lib/" || true
+          if unzip -l "$APK" | grep -E "lib/(arm64-v8a|x86|x86_64)/"; then
+            echo "Unexpected non-armeabi-v7a ABI found!"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK" dist/anime-tracker-tv-android4.3-armeabi-v7a.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: anime-tracker-tv-android4.3-armeabi-v7a
+          path: dist/anime-tracker-tv-android4.3-armeabi-v7a.apk
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tv-android43-latest
+          name: "追番看板 Android 4.3 TV 版 (armeabi-v7a)"
+          body: |
+            专为 Android 4.3+ (API 18, ARM 32-bit `armeabi-v7a`) 电视及老式机顶盒打造的原生客户端：
+            - 内置 BouncyCastle TLS 1.2 + 现代 CA 根证书包，解决老系统访问 Cloudflare HTTPS (`https://tv.1007.us.ci`) 握手失败问题
+            - 适配遥控器方向键 / 确定 / 返回操作（网格海报墙、详情选集、ExoPlayer HLS 播放器）
+            - 自动同步个人片单、放送日历与续播进度
+          files: dist/anime-tracker-tv-android4.3-armeabi-v7a.apk
+          fail_on_unmatched_files: true

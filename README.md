@@ -219,3 +219,15 @@ wrangler deploy
 - **排行数据隔离**：`/api/rankings` 仅对外聚合公开片单字段（标题、状态、集数进度、评分、短评与用户名），不读取也不返回任何密码哈希、盐值或邀请码信息。
 - **访问边界**：站内排行、个人片单与在线播放均要求登录态。排行接口对游客直接返回 `401`，SSR `window.__BOOTSTRAP__` 也不再向游客下发排行快照；前端在游客进入这些区域时只渲染登录引导页，不请求也不展示任何受限数据。
 - **播放源说明**：播放资源来自第三方公开采集站，站点仅提供索引与播放能力，不存储、不转存任何视频文件。
+
+---
+
+## Android 4.3 TV 版客户端（`android-tv/`）
+
+针对 Android 4.3+（API 18，ARM 32-bit `armeabi-v7a`）老式电视与机顶盒的原生 TV 客户端：
+
+- **绕过系统老化内核限制**：原生渲染网格海报墙（非 WebView 套壳），内置 **OkHttp 3.12 LTS + BouncyCastle TLS 1.2 + 现代 CA 根证书包**，可正常连接 Cloudflare HTTPS；
+- **遥控器全键盘交互**：横屏适配方向键焦点高亮、确定键打开/播放、上/下键唤出选集侧边栏、左/右键快退/快进；
+- **HLS 原生播放与续播同步**：集成兼容 API 18 的 ExoPlayer 2.18.7，支持 `.m3u8` 播放与云端续播进度同步；
+- **云端自动打包**：通过 GitHub Actions（[`.github/workflows/build-android-tv.yml`](.github/workflows/build-android-tv.yml)）自动测试、v1+v2 签名并发布安装包至 Releases（`tv-android43-latest`）。
+
