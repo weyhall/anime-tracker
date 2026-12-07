@@ -5940,14 +5940,36 @@ export const APP_JS = `
         '<span class="tag">四象限：' + escapeHtml(qLabel) + "</span>" +
         '<button type="button" id="genPortraitBtn" class="primary">' + (p ? "刷新 AI 画像" : "生成 AI 口味画像") + "</button></div>";
       if (p) {
+        const recs = Array.isArray(p.recommendations) ? p.recommendations : [];
+        const recsHtml = recs.length
+          ? recs.map((r, idx) => {
+              const mtLabel = r.mediaType === "movie" ? "电影" : r.mediaType === "tv" ? "剧集" : "番剧";
+              const fallbackIcon = r.mediaType === "movie" ? "🎬" : r.mediaType === "tv" ? "🎞️" : "📺";
+              const coverSrc = isSafeHttpUrl(r.cover) ? toDisplayCover(r.cover) : "";
+              const coverHtml = coverSrc
+                ? '<div class="portrait-rec-cover"><img src="' + escapeHtml(coverSrc) + '" alt="" loading="lazy" referrerpolicy="no-referrer"></div>'
+                : '<div class="portrait-rec-cover">' + fallbackIcon + "</div>";
+              const metaParts = ['<span class="portrait-rec-kind">' + mtLabel + "</span>"];
+              if (r.score) metaParts.push('<span class="portrait-rec-score">★ ' + escapeHtml(r.score) + "</span>");
+              if (r.airDate) metaParts.push("<span>" + escapeHtml(String(r.airDate).slice(0, 4)) + "</span>");
+              return '<button type="button" class="portrait-rec-item" data-rec-idx="' + idx + '">' +
+                coverHtml +
+                '<div class="portrait-rec-body">' +
+                '<div class="portrait-rec-head"><div class="portrait-rec-title">' + escapeHtml(r.title) + "</div></div>" +
+                '<div class="portrait-rec-meta">' + metaParts.join("") + "</div>" +
+                (r.reason ? '<div class="portrait-rec-reason">' + escapeHtml(r.reason) + "</div>" : "") +
+                "</div></button>";
+            }).join("")
+          : '<div class="review-empty" style="padding:14px 8px;">暂无匹配的推荐作品，请点击右上角刷新试试</div>';
+
         html += '<div class="portrait-card"><div class="portrait-head"><div class="portrait-title">' + escapeHtml(p.personaTitle) +
           '</div><span class="portrait-badge">' + escapeHtml(p.personaBadge) + (p.source === "workers-ai" ? " · Workers AI" : " · 本地分析") + "</span></div>" +
           '<div class="portrait-summary">' + escapeHtml(p.summary) + "</div>" +
           '<div style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--muted);">' +
           (p.highlights || []).map((h) => "<div>• " + escapeHtml(h) + "</div>").join("") +
           "</div>" +
-          '<div class="field-label" style="margin-top:4px;">个性化推荐（点击直接搜索）</div><div class="portrait-recs">' +
-          (p.recommendations || []).map((r) => '<button type="button" class="portrait-rec-item" data-rec-q="' + escapeHtml(r.query || r.title) + '"><div style="font-weight:700;font-size:13px;color:var(--text);">' + escapeHtml(r.title) + '</div><div style="font-size:11.5px;color:var(--muted);margin-top:3px;">' + escapeHtml(r.reason) + "</div></button>").join("") +
+          '<div class="field-label" style="margin-top:4px;">为你推荐的影视与番剧（点击查看详情）</div><div class="portrait-recs">' +
+          recsHtml +
           "</div></div>";
       } else {
         html += '<div class="review-empty">点击上方「生成 AI 口味画像」，基于你的高分片单与标签生成专属二次元/影视品味报告。</div>';
@@ -5972,13 +5994,41 @@ export const APP_JS = `
       });
       body.querySelectorAll(".portrait-rec-item").forEach((el) => {
         el.addEventListener("click", () => {
-          const q = el.dataset.recQ;
-          if (!q) return;
+          const recs = Array.isArray(p?.recommendations) ? p.recommendations : [];
+          const r = recs[Number(el.dataset.recIdx)];
+          if (!r) return;
           closeAnnualReview();
+          if (r.tmdbId || r.bgmId) {
+            const mt = r.mediaType === "movie" || r.mediaType === "tv" ? r.mediaType : "anime";
+            const saved = currentUser ? findSavedMatch(r.bgmId || null, r.title, mt, r.tmdbId || null) : null;
+            if (saved) {
+              openDetail(saved.id);
+              return;
+            }
+            const tType = r.tmdbId ? (r.tmdbType === "movie" ? "movie" : "tv") : undefined;
+            openDiscoverDetail({
+              source: r.source || (r.tmdbId ? "tmdb" : "bgm"),
+              sourceId: r.sourceId || (r.tmdbId ? "tmdb:" + tType + ":" + r.tmdbId : String(r.bgmId)),
+              tmdbId: r.tmdbId || undefined,
+              tmdbType: tType,
+              bgmId: r.bgmId || undefined,
+              mediaType: mt,
+              title: r.title,
+              originalTitle: r.originalTitle || "",
+              cover: r.cover || "",
+              score: r.score || null,
+              airDate: r.airDate || "",
+            });
+            return;
+          }
           openModal(null);
-          const bgmSearchInp = document.getElementById("bgmSearchInput");
-          if (bgmSearchInp) {
-            bgmSearchInp.value = q;
+          const mtSel = document.getElementById("fMediaType");
+          if (mtSel && (r.mediaType === "anime" || r.mediaType === "movie" || r.mediaType === "tv")) {
+            mtSel.value = r.mediaType;
+          }
+          const titleInp = document.getElementById("fTitle");
+          if (titleInp) {
+            titleInp.value = r.query || r.title || "";
             document.getElementById("bgmSearchBtn")?.click();
           }
         });

@@ -3195,18 +3195,93 @@ export const APP_CSS = `
     .portrait-summary { font-size: 13.5px; line-height: 1.7; color: var(--text-secondary); }
     .portrait-recs {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 8px;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
     }
     .portrait-rec-item {
-      padding: 10px 12px;
-      border-radius: 10px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 9px 10px;
+      border-radius: 12px;
       background: var(--surface);
       border: 1px solid var(--border);
       cursor: pointer;
       text-align: left;
+      transition: border-color 0.15s ease, transform 0.15s ease;
     }
-    .portrait-rec-item:hover { border-color: var(--accent); }
+    .portrait-rec-item:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+    .portrait-rec-cover {
+      width: 46px;
+      height: 64px;
+      border-radius: 7px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: var(--surface-soft);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+    }
+    .portrait-rec-cover img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .portrait-rec-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .portrait-rec-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .portrait-rec-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .portrait-rec-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .portrait-rec-kind {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: rgba(91, 108, 249, 0.12);
+      color: var(--accent);
+    }
+    .portrait-rec-score {
+      color: #f59e0b;
+      font-weight: 650;
+    }
+    .portrait-rec-reason {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
     .collage-wrap {
       display: flex;
       flex-direction: column;
