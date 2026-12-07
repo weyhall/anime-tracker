@@ -568,7 +568,7 @@ export default {
         }
         const edgeCache = typeof caches !== "undefined" ? caches.default : null;
         const edgeKey = new Request(
-          `${url.origin}/__edge_cache__/discover/detail?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`
+          `${url.origin}/__edge_cache__/discover/detail?v=2&kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`
         );
         if (edgeCache) {
           const edgeHit = await edgeCache.match(edgeKey).catch(() => null);

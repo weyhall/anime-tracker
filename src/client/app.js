@@ -2306,13 +2306,21 @@ export const APP_JS = `
       origEl.textContent = merged.originalTitle || (detail ? "" : merged.subtitle || "");
       origEl.classList.toggle("hidden", !origEl.textContent);
 
+      const bgmSubjType = Number((detail && detail.subjectType) || baseItem.subjectType) || 0;
+      const isBook = bgmSubjType === 1;
+      const isMusic = bgmSubjType === 3;
+      const isGame = bgmSubjType === 4;
+      const isNonVideo = isBook || isMusic || isGame;
+
       const creditsEl = document.getElementById("detailCredits");
-      const credits = [
-        merged.directors ? "导演：" + merged.directors : "",
-        merged.actors ? "主演：" + merged.actors : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      const credits = isNonVideo
+        ? (merged.author ? (isBook ? "作者：" : isMusic ? "艺术家：" : "开发：") + merged.author : "")
+        : [
+            merged.directors ? "导演：" + merged.directors : "",
+            merged.actors ? "主演：" + merged.actors : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
       creditsEl.textContent = credits;
       creditsEl.classList.toggle("hidden", !credits);
 
@@ -2321,16 +2329,43 @@ export const APP_JS = `
 
       const typePill = document.createElement("span");
       typePill.className = "meta-pill";
-      typePill.textContent = merged.mediaType === "anime" ? "动漫" : merged.mediaType === "tv" ? "电视剧" : "电影";
+      const nonVideoLabels = { 1: "📖 书籍", 3: "🎵 音乐", 4: "🎮 游戏" };
+      if (nonVideoLabels[bgmSubjType]) {
+        const plat = merged.platform && !["书籍", "音乐", "游戏"].includes(merged.platform) ? " · " + merged.platform : "";
+        typePill.textContent = nonVideoLabels[bgmSubjType] + plat;
+      } else {
+        typePill.textContent = merged.mediaType === "anime" ? "动漫" : merged.mediaType === "tv" ? "电视剧" : "电影";
+      }
       badges.appendChild(typePill);
 
       if (merged.airDate) {
         const b = document.createElement("span");
         b.className = "meta-pill";
-        b.textContent = (merged.mediaType === "movie" ? "上映 " : "首播 ") + merged.airDate;
+        const datePrefix = isBook
+          ? "出版 "
+          : isMusic || isGame
+            ? "发售 "
+            : merged.mediaType === "movie"
+              ? "上映 "
+              : "首播 ";
+        b.textContent = datePrefix + merged.airDate;
         badges.appendChild(b);
       }
-      if ((merged.episodesCount || merged.eps) && merged.mediaType !== "movie") {
+      if (isBook) {
+        if (merged.volumes > 0) {
+          const b = document.createElement("span");
+          b.className = "meta-pill";
+          b.textContent = "共 " + merged.volumes + " 卷";
+          badges.appendChild(b);
+        }
+      } else if (isMusic) {
+        if (merged.episodesCount || merged.eps) {
+          const b = document.createElement("span");
+          b.className = "meta-pill";
+          b.textContent = "共 " + (merged.episodesCount || merged.eps) + " 首";
+          badges.appendChild(b);
+        }
+      } else if (!isGame && (merged.episodesCount || merged.eps) && merged.mediaType !== "movie") {
         const b = document.createElement("span");
         b.className = "meta-pill";
         b.textContent = "共 " + (merged.episodesCount || merged.eps) + " 集";
@@ -2358,8 +2393,13 @@ export const APP_JS = `
       document.getElementById("detailProgress").classList.add("hidden");
       document.getElementById("detailNoteSection").classList.add("hidden");
       document.getElementById("detailEnrichBtn").classList.add("hidden");
-      document.getElementById("detailPlayNowBtn").classList.remove("hidden");
-      refreshDetailPlayBtn(getDiscoverKey(merged) || merged.title, merged.title);
+      const playNowBtn = document.getElementById("detailPlayNowBtn");
+      if (isNonVideo) {
+        playNowBtn.classList.add("hidden");
+      } else {
+        playNowBtn.classList.remove("hidden");
+        refreshDetailPlayBtn(getDiscoverKey(merged) || merged.title, merged.title);
+      }
       document.getElementById("detailEditBtn").classList.add("hidden");
 
       const tagsWrap = document.getElementById("detailTags");
@@ -2377,17 +2417,29 @@ export const APP_JS = `
         summaryEl.textContent = merged.summary;
         summaryEl.classList.remove("empty");
       } else {
-        summaryEl.textContent = loading ? "正在加载中文剧情简介与演职员信息..." : "暂无剧情简介";
+        summaryEl.textContent = loading
+          ? isNonVideo
+            ? "正在加载条目简介..."
+            : "正在加载中文剧情简介与演职员信息..."
+          : isNonVideo
+            ? "暂无简介"
+            : "暂无剧情简介";
         summaryEl.classList.add("empty");
       }
 
-      const saved = findSavedMatch(merged.bgmId, merged.title, merged.mediaType, merged.tmdbId);
-      document.getElementById("detailCollectWantBtn").classList.toggle("hidden", Boolean(saved));
-      document.getElementById("detailCollectWatchBtn").classList.toggle("hidden", Boolean(saved) || merged.mediaType === "movie");
-      const goBtn = document.getElementById("detailGoSavedBtn");
-      goBtn.classList.toggle("hidden", !saved);
-      if (saved) {
-        goBtn.textContent = "✓ 已在清单（" + saved.status + "）· 去查看";
+      if (isNonVideo) {
+        document.getElementById("detailCollectWantBtn").classList.add("hidden");
+        document.getElementById("detailCollectWatchBtn").classList.add("hidden");
+        document.getElementById("detailGoSavedBtn").classList.add("hidden");
+      } else {
+        const saved = findSavedMatch(merged.bgmId, merged.title, merged.mediaType, merged.tmdbId);
+        document.getElementById("detailCollectWantBtn").classList.toggle("hidden", Boolean(saved));
+        document.getElementById("detailCollectWatchBtn").classList.toggle("hidden", Boolean(saved) || merged.mediaType === "movie");
+        const goBtn = document.getElementById("detailGoSavedBtn");
+        goBtn.classList.toggle("hidden", !saved);
+        if (saved) {
+          goBtn.textContent = "✓ 已在清单（" + saved.status + "）· 去查看";
+        }
       }
 
       const extLink = document.getElementById("detailExtLink");
@@ -3329,17 +3381,21 @@ export const APP_JS = `
       teardownPlayer();
       hideDetailPlayer();
 
+      const isNonVideo = [1, 3, 4].includes(Number(item.subjectType) || 0);
+
       // 发现详情同样要显示续播状态：远程记录回来后刷新按钮文案
       const syncBtn = () => {
         if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           refreshDetailPlayBtn(key || item.title, item.title);
         }
       };
-      loadRemoteProgress().then(syncBtn).catch(() => {});
+      if (!isNonVideo) {
+        loadRemoteProgress().then(syncBtn).catch(() => {});
+      }
 
       // 观看历程（仅当已登录且已在个人清单时加载） + 系列关系（公开元数据，无论走缓存还是网络分支都要加载）
       resetDetailSidePanels();
-      const savedForHistory = currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId) : null;
+      const savedForHistory = !isNonVideo && currentUser ? findSavedMatch(item.bgmId, item.title, item.mediaType, item.tmdbId) : null;
       if (savedForHistory) {
         loadDetailHistory(savedForHistory.id);
       }
@@ -5583,14 +5639,17 @@ export const APP_JS = `
     function openDiscoverByBgmId(bgmId, relItem = null) {
       const numId = Number(bgmId);
       if (!numId || numId <= 0) return;
+      const subjectType = Number(relItem && relItem.subjectType) || 0;
+      const isNonVideo = subjectType === 1 || subjectType === 3 || subjectType === 4;
       const mediaType = relItem && relItem.subjectType === 6 ? "movie" : "anime";
-      const saved = currentUser ? findSavedMatch(numId, relItem?.title || "", mediaType) : null;
+      const saved = !isNonVideo && currentUser ? findSavedMatch(numId, relItem?.title || "", mediaType) : null;
       if (saved) {
         openDetail(saved.id);
         return;
       }
       openDiscoverDetail({
         bgmId: numId,
+        subjectType,
         source: "bgm",
         sourceId: String(numId),
         mediaType,

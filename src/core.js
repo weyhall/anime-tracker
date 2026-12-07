@@ -210,19 +210,39 @@ export function normalizeBgmSubject(subj) {
   if (!subj || !subj.id) return null;
   const rawScore = subj.rating?.score;
   const rawRank = subj.rating?.rank;
+  const subjectType = Number(subj.type) || 0;
+  const studioKeys =
+    subjectType === 1
+      ? ["出版社", "连载杂志", "出品"]
+      : subjectType === 3
+        ? ["厂牌", "发售商", "制作"]
+        : subjectType === 4
+          ? ["开发", "发行", "制作"]
+          : ["动画制作", "制作", "出品"];
+  const author =
+    subjectType === 1
+      ? extractInfoboxField(subj.infobox, ["作者", "原作", "作画"], 3, 120)
+      : subjectType === 3
+        ? extractInfoboxField(subj.infobox, ["艺术家", "歌手", "作曲", "编曲"], 3, 120)
+        : subjectType === 4
+          ? extractInfoboxField(subj.infobox, ["开发", "原作"], 3, 120)
+          : "";
   return {
     bgmId: Number(subj.id),
+    subjectType,
     title: sanitizeText(subj.name_cn || subj.name || "", 120),
     originalTitle: sanitizeText(subj.name || "", 150),
     cover: sanitizeCover(subj.images?.common || subj.images?.medium || subj.images?.large || ""),
     airDate: sanitizeText(subj.date || "", 30),
     eps: sanitizeInt(subj.eps || subj.total_episodes || 0, 0, 0, 9999),
+    volumes: sanitizeInt(subj.volumes || 0, 0, 0, 9999),
     bgmScore:
       typeof rawScore === "number" && rawScore > 0
         ? Math.round(rawScore * 10) / 10
         : null,
     bgmRank: typeof rawRank === "number" && rawRank > 0 ? rawRank : null,
-    studio: extractInfoboxField(subj.infobox, ["动画制作", "制作", "出品"], 2, 100),
+    studio: extractInfoboxField(subj.infobox, studioKeys, 2, 100),
+    author,
     directors: extractInfoboxField(subj.infobox, ["导演", "监督"], 3, 120),
     actors: extractInfoboxField(subj.infobox, ["主演", "演员"], 5, 200),
     summary: sanitizeText(subj.summary || "", 2000),
@@ -1624,7 +1644,7 @@ export async function fetchBgmDiscoverDetail(env, kind, id) {
   if (!bgmId) {
     throw new Error("无效的条目 ID");
   }
-  const cacheKey = `cache_bgm_detail_v2_${bgmId}`;
+  const cacheKey = `cache_bgm_detail_v3_${bgmId}`;
   if (env.ANIME_KV) {
     const cached = await env.ANIME_KV.get(cacheKey, "json");
     if (cached && cached.bgmId) {
@@ -1649,8 +1669,12 @@ export async function fetchBgmDiscoverDetail(env, kind, id) {
   }
   const filteredTags = norm.metaTags.filter((t) => !DISCOVER_GENERIC_TAGS.has(t));
   const translatedSummary = await ensureChineseSummary(env, norm.summary);
+  const isNonVideo = norm.subjectType === 1 || norm.subjectType === 3 || norm.subjectType === 4;
   const detail = {
     bgmId: norm.bgmId,
+    subjectType: norm.subjectType,
+    volumes: norm.volumes,
+    platform: norm.platform,
     mediaType: kind,
     title: norm.title,
     originalTitle: norm.originalTitle,
@@ -1659,8 +1683,9 @@ export async function fetchBgmDiscoverDetail(env, kind, id) {
     score: norm.bgmScore,
     rank: norm.bgmRank,
     genres: (filteredTags.length > 0 ? filteredTags : norm.metaTags).slice(0, 6),
-    episodesCount: kind === "movie" ? norm.eps || 1 : norm.eps,
+    episodesCount: isNonVideo ? norm.eps : kind === "movie" ? norm.eps || 1 : norm.eps,
     studio: norm.studio,
+    author: norm.author,
     directors: norm.directors,
     actors: norm.actors,
     summary: translatedSummary,
