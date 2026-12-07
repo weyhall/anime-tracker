@@ -13,6 +13,7 @@ import {
   POSTER_MAX_BYTES,
   RANKING_CACHE_KEY,
   SECURITY_HEADERS,
+  SEED_BGM_MAP,
   TMDB_API_BASE,
   TMDB_GENRE_ZH,
   TMDB_IMG_BASE,
@@ -31,6 +32,8 @@ import {
   sanitizeRating,
   sanitizeTags,
   sanitizeText,
+  sha256Bytes,
+  todayString,
 } from "./sanitize.js";
 import {
   getAuthenticatedUser,

@@ -1,4 +1,5 @@
 import {
+  BGM_UA,
   DISCOVER_COLLECTIONS,
   SECURITY_HEADERS,
   TOKEN_CALENDAR_PREFIX,
@@ -20,6 +21,7 @@ import {
   sanitizePositiveIntOrNull,
   sanitizeProgressRecord,
   sanitizeText,
+  toBase64Url,
   todayString,
   validatePassword,
   validateUsername,
@@ -36,6 +38,7 @@ import {
   getMaxUserItems,
   getOrCreateUserIntegrations,
   hasStorageBound,
+  invalidateRankingCache,
   readAllUsersWithCounts,
   readAllWatchHistoriesForUser,
   readAnimeList,
