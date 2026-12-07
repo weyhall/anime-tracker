@@ -44,5 +44,12 @@
             android:exported="false"
             android:screenOrientation="landscape"
             android:theme="@style/PlayerTheme" />
+
+        <activity
+            android:name=".IptvPlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:theme="@style/PlayerTheme" />
     </application>
 </manifest>

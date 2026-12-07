@@ -218,7 +218,7 @@ public class ApiClient {
         });
     }
 
-    public void fetchDiscoverList(final String collection, final int start, final int count, final boolean refresh, final Callback<List<Models.MediaItem>> cb) {
+    public void fetchDiscoverList(final String collection, final int start, final int count, final boolean refresh, final Callback<Models.DiscoverPage> cb) {
         executor.execute(new Runnable() {
             @Override
             public void run() {
@@ -228,14 +228,17 @@ public class ApiClient {
                     JSONObject res = executeJson("GET", path, null);
                     String mt = res.optString("mediaType", "anime");
                     JSONArray arr = res.optJSONArray("items");
-                    List<Models.MediaItem> list = new ArrayList<>();
+                    Models.DiscoverPage page = new Models.DiscoverPage();
+                    page.start = res.optInt("start", start);
+                    page.count = res.optInt("count", count);
                     if (arr != null) {
                         for (int i = 0; i < arr.length(); i++) {
                             JSONObject o = arr.optJSONObject(i);
-                            if (o != null) list.add(Models.MediaItem.fromDiscoverJson(o, mt));
+                            if (o != null) page.items.add(Models.MediaItem.fromDiscoverJson(o, mt));
                         }
                     }
-                    postSuccess(cb, list);
+                    page.total = res.optInt("total", page.items.size());
+                    postSuccess(cb, page);
                 } catch (Exception e) {
                     postError(cb, e.getMessage());
                 }

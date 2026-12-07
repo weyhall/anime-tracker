@@ -32,6 +32,33 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.CardVH> {
         notifyDataSetChanged();
     }
 
+    public int appendList(List<Models.MediaItem> more) {
+        if (more == null || more.isEmpty()) return 0;
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (Models.MediaItem m : items) {
+            String k = m.discoverKey();
+            if (k != null && !k.isEmpty()) seen.add(k);
+            if (m.title != null && !m.title.isEmpty()) seen.add("t:" + m.title);
+        }
+        int startPos = items.size();
+        int added = 0;
+        for (Models.MediaItem m : more) {
+            String k = m.discoverKey();
+            String tk = (m.title != null && !m.title.isEmpty()) ? "t:" + m.title : "";
+            if ((k != null && !k.isEmpty() && seen.contains(k)) || (!tk.isEmpty() && seen.contains(tk))) {
+                continue;
+            }
+            if (k != null && !k.isEmpty()) seen.add(k);
+            if (!tk.isEmpty()) seen.add(tk);
+            items.add(m);
+            added++;
+        }
+        if (added > 0) {
+            notifyItemRangeInserted(startPos, added);
+        }
+        return added;
+    }
+
     @NonNull
     @Override
     public CardVH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {

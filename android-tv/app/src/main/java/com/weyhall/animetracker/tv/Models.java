@@ -158,6 +158,13 @@ public final class Models {
         public List<MediaItem> upcomingTmdb = new ArrayList<>();
     }
 
+    public static class DiscoverPage implements Serializable {
+        public List<MediaItem> items = new ArrayList<>();
+        public int total = 0;
+        public int start = 0;
+        public int count = 0;
+    }
+
     public static class SeriesRelation implements Serializable {
         public long id = 0L;
         public long tmdbId = 0L;

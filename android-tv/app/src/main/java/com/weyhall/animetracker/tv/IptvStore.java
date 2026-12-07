@@ -1,0 +1,232 @@
+package com.weyhall.animetracker.tv;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
+public class IptvStore {
+    private static final String PREF_NAME = "tv_iptv_prefs_v1";
+    private final SharedPreferences prefs;
+    private final OkHttpClient httpClient;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    public IptvStore(Context context, ApiClient apiClient) {
+        this.prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        this.httpClient = apiClient.getPlayHttpClient();
+    }
+
+    public List<IptvModels.IptvSource> getSources() {
+        List<IptvModels.IptvSource> list = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("sources", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                IptvModels.IptvSource s = IptvModels.IptvSource.fromJson(arr.optJSONObject(i));
+                if (s != null) list.add(s);
+            }
+        } catch (Exception ignored) {
+        }
+        return list;
+    }
+
+    public void saveSources(List<IptvModels.IptvSource> sources) {
+        JSONArray arr = new JSONArray();
+        if (sources != null) {
+            for (IptvModels.IptvSource s : sources) {
+                arr.put(s.toJson());
+            }
+        }
+        prefs.edit().putString("sources", arr.toString()).apply();
+    }
+
+    public IptvModels.IptvSource addOrUpdateSource(String id, String name, String url) {
+        List<IptvModels.IptvSource> list = getSources();
+        String cleanUrl = url == null ? "" : url.trim();
+        String cleanName = (name == null || name.trim().isEmpty()) ? "自定义直播源" : name.trim();
+        IptvModels.IptvSource target = null;
+        if (id != null && !id.isEmpty()) {
+            for (IptvModels.IptvSource s : list) {
+                if (id.equals(s.id)) {
+                    s.name = cleanName;
+                    s.url = cleanUrl;
+                    target = s;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            target = new IptvModels.IptvSource();
+            target.id = UUID.randomUUID().toString().substring(0, 8);
+            target.name = cleanName;
+            target.url = cleanUrl;
+            list.add(target);
+        }
+        saveSources(list);
+        setActiveSourceId(target.id);
+        return target;
+    }
+
+    public void deleteSource(String id) {
+        List<IptvModels.IptvSource> list = getSources();
+        List<IptvModels.IptvSource> next = new ArrayList<>();
+        for (IptvModels.IptvSource s : list) {
+            if (!s.id.equals(id)) next.add(s);
+        }
+        saveSources(next);
+        prefs.edit().remove("cache_" + id).apply();
+        if (id.equals(getActiveSourceId())) {
+            setActiveSourceId(next.isEmpty() ? "" : next.get(0).id);
+        }
+    }
+
+    public String getActiveSourceId() {
+        return prefs.getString("active_source_id", "");
+    }
+
+    public void setActiveSourceId(String id) {
+        prefs.edit().putString("active_source_id", id == null ? "" : id).apply();
+    }
+
+    public IptvModels.IptvSource getActiveSource() {
+        List<IptvModels.IptvSource> list = getSources();
+        if (list.isEmpty()) return null;
+        String activeId = getActiveSourceId();
+        for (IptvModels.IptvSource s : list) {
+            if (s.id.equals(activeId)) return s;
+        }
+        setActiveSourceId(list.get(0).id);
+        return list.get(0);
+    }
+
+    public Set<String> getFavorites() {
+        Set<String> set = new HashSet<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("favorites", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String k = arr.optString(i, "");
+                if (!k.isEmpty()) set.add(k);
+            }
+        } catch (Exception ignored) {
+        }
+        return set;
+    }
+
+    public boolean isFavorite(IptvModels.IptvChannel ch) {
+        return ch != null && getFavorites().contains(ch.favKey());
+    }
+
+    public boolean toggleFavorite(IptvModels.IptvChannel ch) {
+        if (ch == null) return false;
+        Set<String> set = getFavorites();
+        String key = ch.favKey();
+        boolean added;
+        if (set.contains(key)) {
+            set.remove(key);
+            added = false;
+        } else {
+            set.add(key);
+            added = true;
+        }
+        JSONArray arr = new JSONArray();
+        for (String s : set) arr.put(s);
+        prefs.edit().putString("favorites", arr.toString()).apply();
+        return added;
+    }
+
+    public void fetchPlaylist(final IptvModels.IptvSource source, final boolean forceRefresh, final ApiClient.Callback<List<IptvModels.IptvChannel>> cb) {
+        if (source == null || source.url == null || source.url.trim().isEmpty()) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    cb.onError("请先添加 IPTV 直播源");
+                }
+            });
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                String cacheKey = "cache_" + source.id;
+                String cachedRaw = prefs.getString(cacheKey, "");
+                if (!forceRefresh && !cachedRaw.isEmpty()) {
+                    final List<IptvModels.IptvChannel> parsed = IptvParser.parse(cachedRaw);
+                    if (!parsed.isEmpty()) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                cb.onSuccess(parsed);
+                            }
+                        });
+                        return;
+                    }
+                }
+                Response res = null;
+                try {
+                    Request req = new Request.Builder()
+                            .url(source.url.trim())
+                            .header("User-Agent", "AnimeTrackerTV/1.1")
+                            .get()
+                            .build();
+                    res = httpClient.newCall(req).execute();
+                    if (!res.isSuccessful() || res.body() == null) {
+                        throw new IllegalStateException("请求失败 (" + res.code() + ")");
+                    }
+                    String body = res.body().string();
+                    final List<IptvModels.IptvChannel> parsed = IptvParser.parse(body);
+                    if (parsed.isEmpty()) {
+                        throw new IllegalStateException("未解析到有效的直播频道");
+                    }
+                    prefs.edit().putString(cacheKey, body).apply();
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            cb.onSuccess(parsed);
+                        }
+                    });
+                } catch (final Exception e) {
+                    if (!cachedRaw.isEmpty()) {
+                        final List<IptvModels.IptvChannel> fallback = IptvParser.parse(cachedRaw);
+                        if (!fallback.isEmpty()) {
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    cb.onSuccess(fallback);
+                                }
+                            });
+                            return;
+                        }
+                    }
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            cb.onError(e.getMessage() == null ? "直播源加载失败" : e.getMessage());
+                        }
+                    });
+                } finally {
+                    if (res != null) {
+                        try {
+                            res.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+        });
+    }
+}

@@ -1,0 +1,235 @@
+package com.weyhall.animetracker.tv;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public final class IptvParser {
+    private static final Pattern ATTR_PATTERN = Pattern.compile("([a-zA-Z0-9_-]+)=\"([^\"]*)\"");
+
+    private IptvParser() {
+    }
+
+    public static List<IptvModels.IptvChannel> parse(String rawContent) {
+        if (rawContent == null || rawContent.trim().isEmpty()) {
+            return new ArrayList<>();
+        }
+        String text = rawContent;
+        if (text.startsWith("\uFEFF")) {
+            text = text.substring(1);
+        }
+        String[] lines = text.split("\\r?\\n");
+        Map<String, IptvModels.IptvChannel> merged = new LinkedHashMap<>();
+
+        boolean hasExtM3u = false;
+        for (int i = 0; i < Math.min(lines.length, 30); i++) {
+            String t = lines[i].trim();
+            if (t.startsWith("#EXTM3U") || t.startsWith("#EXTINF")) {
+                hasExtM3u = true;
+                break;
+            }
+        }
+
+        if (hasExtM3u) {
+            parseM3uLines(lines, merged);
+        } else {
+            parseTxtLines(lines, merged);
+        }
+
+        return new ArrayList<>(merged.values());
+    }
+
+    private static void parseM3uLines(String[] lines, Map<String, IptvModels.IptvChannel> merged) {
+        String pendingTitle = "";
+        String pendingGroup = "默认频道";
+        String pendingLogo = "";
+        String pendingUa = "";
+        String pendingReferer = "";
+
+        for (String rawLine : lines) {
+            if (rawLine == null) continue;
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("#EXTM3U")) continue;
+
+            if (line.startsWith("#EXTINF")) {
+                pendingTitle = "";
+                pendingGroup = "默认频道";
+                pendingLogo = "";
+
+                int commaIdx = findExtinfComma(line);
+                String attrsPart = commaIdx >= 0 ? line.substring(0, commaIdx) : line;
+                if (commaIdx >= 0 && commaIdx + 1 < line.length()) {
+                    pendingTitle = line.substring(commaIdx + 1).trim();
+                }
+                Matcher m = ATTR_PATTERN.matcher(attrsPart);
+                String tvgName = "";
+                while (m.find()) {
+                    String k = m.group(1).toLowerCase();
+                    String v = m.group(2).trim();
+                    if ("group-title".equals(k) && !v.isEmpty()) {
+                        pendingGroup = v;
+                    } else if ("tvg-logo".equals(k) && !v.isEmpty()) {
+                        pendingLogo = v;
+                    } else if ("tvg-name".equals(k) && !v.isEmpty()) {
+                        tvgName = v;
+                    }
+                }
+                if (pendingTitle.isEmpty() && !tvgName.isEmpty()) {
+                    pendingTitle = tvgName;
+                }
+                continue;
+            }
+
+            if (line.startsWith("#EXTGRP:")) {
+                String grp = line.substring(8).trim();
+                if (!grp.isEmpty()) pendingGroup = grp;
+                continue;
+            }
+
+            if (line.startsWith("#EXTVLCOPT:")) {
+                String opt = line.substring(11).trim();
+                int eq = opt.indexOf('=');
+                if (eq > 0) {
+                    String ok = opt.substring(0, eq).trim().toLowerCase();
+                    String ov = opt.substring(eq + 1).trim();
+                    if ("http-user-agent".equals(ok)) pendingUa = ov;
+                    else if ("http-referrer".equals(ok) || "http-referer".equals(ok)) pendingReferer = ov;
+                }
+                continue;
+            }
+
+            if (line.startsWith("#")) continue;
+
+            if (isStreamUrl(line)) {
+                String name = pendingTitle.isEmpty() ? extractFallbackName(line) : pendingTitle;
+                addChannelUrl(merged, name, pendingGroup, pendingLogo, line, pendingUa, pendingReferer);
+                pendingTitle = "";
+                pendingUa = "";
+                pendingReferer = "";
+            } else if (line.contains(",#genre#") || line.contains(",")) {
+                // Fallback if a playlist mixes TXT lines
+                parseTxtSingleLine(line, new String[]{pendingGroup}, merged);
+            }
+        }
+    }
+
+    private static void parseTxtLines(String[] lines, Map<String, IptvModels.IptvChannel> merged) {
+        String[] currentGroup = new String[]{"默认频道"};
+        for (String rawLine : lines) {
+            if (rawLine == null) continue;
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            parseTxtSingleLine(line, currentGroup, merged);
+        }
+    }
+
+    private static void parseTxtSingleLine(String line, String[] currentGroup, Map<String, IptvModels.IptvChannel> merged) {
+        int commaIdx = line.indexOf(',');
+        if (commaIdx <= 0) return;
+        String left = line.substring(0, commaIdx).trim();
+        String right = line.substring(commaIdx + 1).trim();
+        if (right.equalsIgnoreCase("#genre#")) {
+            if (!left.isEmpty()) currentGroup[0] = left;
+            return;
+        }
+        if (left.isEmpty() || right.isEmpty()) return;
+        String[] parts = right.split("#");
+        for (String rawUrl : parts) {
+            String u = rawUrl.trim();
+            if (u.isEmpty()) continue;
+            int dollarIdx = u.indexOf('$');
+            if (dollarIdx > 8 && dollarIdx + 1 < u.length() && u.charAt(dollarIdx + 1) != '{') {
+                u = u.substring(0, dollarIdx).trim();
+            }
+            if (isStreamUrl(u)) {
+                addChannelUrl(merged, left, currentGroup[0], "", u, "", "");
+            }
+        }
+    }
+
+    private static void addChannelUrl(
+            Map<String, IptvModels.IptvChannel> merged,
+            String name,
+            String group,
+            String logo,
+            String rawStreamUrl,
+            String ua,
+            String referer
+    ) {
+        String cleanUrl = rawStreamUrl.trim();
+        String parsedUa = ua;
+        String parsedRef = referer;
+        int pipeIdx = cleanUrl.indexOf('|');
+        if (pipeIdx > 0) {
+            String headerPart = cleanUrl.substring(pipeIdx + 1);
+            cleanUrl = cleanUrl.substring(0, pipeIdx).trim();
+            for (String kv : headerPart.split("&")) {
+                int eq = kv.indexOf('=');
+                if (eq > 0) {
+                    String k = kv.substring(0, eq).trim().toLowerCase();
+                    String v = kv.substring(eq + 1).trim();
+                    if ("user-agent".equals(k) && parsedUa.isEmpty()) parsedUa = v;
+                    else if (("referer".equals(k) || "referrer".equals(k)) && parsedRef.isEmpty()) parsedRef = v;
+                }
+            }
+        }
+        if (!isStreamUrl(cleanUrl)) return;
+
+        String g = (group == null || group.trim().isEmpty()) ? "默认频道" : group.trim();
+        String n = (name == null || name.trim().isEmpty()) ? "未命名频道" : name.trim();
+        String normName = n.toLowerCase().replaceAll("\\s+", "");
+        String key = g + "|" + normName;
+
+        IptvModels.IptvChannel ch = merged.get(key);
+        if (ch == null) {
+            ch = new IptvModels.IptvChannel();
+            ch.name = n;
+            ch.group = g;
+            ch.logo = logo == null ? "" : logo.trim();
+            ch.userAgent = parsedUa == null ? "" : parsedUa;
+            ch.referer = parsedRef == null ? "" : parsedRef;
+            merged.put(key, ch);
+        } else {
+            if (ch.logo.isEmpty() && logo != null && !logo.trim().isEmpty()) ch.logo = logo.trim();
+            if (ch.userAgent.isEmpty() && parsedUa != null && !parsedUa.isEmpty()) ch.userAgent = parsedUa;
+            if (ch.referer.isEmpty() && parsedRef != null && !parsedRef.isEmpty()) ch.referer = parsedRef;
+        }
+        if (!ch.urls.contains(cleanUrl)) {
+            ch.urls.add(cleanUrl);
+        }
+    }
+
+    private static int findExtinfComma(String line) {
+        boolean inQuotes = false;
+        int lastOutsideComma = -1;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '"') inQuotes = !inQuotes;
+            else if (c == ',' && !inQuotes) lastOutsideComma = i;
+        }
+        return lastOutsideComma;
+    }
+
+    private static boolean isStreamUrl(String line) {
+        String low = line.toLowerCase();
+        return low.startsWith("http://")
+                || low.startsWith("https://")
+                || low.startsWith("rtmp://")
+                || low.startsWith("rtsp://")
+                || low.startsWith("rtp://");
+    }
+
+    private static String extractFallbackName(String url) {
+        int slash = url.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < url.length()) {
+            String tail = url.substring(slash + 1);
+            int q = tail.indexOf('?');
+            if (q > 0) tail = tail.substring(0, q);
+            if (!tail.isEmpty()) return tail;
+        }
+        return "直播频道";
+    }
+}

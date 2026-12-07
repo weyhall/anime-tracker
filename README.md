@@ -227,7 +227,8 @@ wrangler deploy
 针对 Android 4.3+（API 18，ARM 32-bit `armeabi-v7a`）老式电视与机顶盒的原生 TV 客户端：
 
 - **绕过系统老化内核限制**：原生渲染网格海报墙（非 WebView 套壳），内置 **OkHttp 3.12 LTS + BouncyCastle TLS 1.2 + 现代 CA 根证书包**，可正常连接 Cloudflare HTTPS；
-- **遥控器全键盘交互**：横屏适配方向键焦点高亮、确定键打开/播放、上/下键唤出选集侧边栏、左/右键快退/快进；
-- **HLS 原生播放与续播同步**：集成兼容 API 18 的 ExoPlayer 2.18.7，支持 `.m3u8` 播放与云端续播进度同步；
+- **原生 TV 遥控器界面（非 WebView 套壳）**：横屏适配方向键焦点高亮、确定键打开/播放、上/下键唤出选集侧边栏、左/右键快退/快进；支持**热门番剧 / 最新电影 / 热播剧集全部分类芯片与多页加载（最多 300 部）**；
+- **内置自定义 IPTV 直播**：支持自行添加 M3U / M3U8 或中文 `#genre#` TXT 直播源，自动合并多线路、按分组/收藏筛选，播放时支持遥控器上下换台、左右切换备用线路与自动故障切换；
+- **HLS 原生播放与续播同步**：集成兼容 API 18 的 ExoPlayer 2.18.7，支持 `.m3u8` / `.ts` 播放与云端续播进度同步；
 - **云端自动打包**：通过 GitHub Actions（[`.github/workflows/build-android-tv.yml`](.github/workflows/build-android-tv.yml)）自动测试、v1+v2 签名并发布安装包至 Releases（`tv-android43-latest`）。
 
