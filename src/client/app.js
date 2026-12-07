@@ -5713,7 +5713,13 @@ export const APP_JS = `
         renderSeriesRelations(data);
       } catch (err) {
         if (seq !== detailSeriesSeq) return;
-        body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">系列关系加载失败：' + escapeHtml(err.message || "未知错误") + "</div>";
+        const errMsg = escapeHtml(err.message || "未知错误");
+        body.innerHTML =
+          '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">' +
+          '<div>系列关系加载失败：' + errMsg + "</div>" +
+          '<button type="button" class="btn-ghost series-retry-btn" style="margin-top:8px;padding:4px 12px;font-size:12px;">重新加载</button>' +
+          "</div>";
+        body.querySelector(".series-retry-btn")?.addEventListener("click", () => loadSeriesRelations(ref));
       }
     }
 

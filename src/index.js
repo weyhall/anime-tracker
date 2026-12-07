@@ -688,7 +688,10 @@ export default {
               { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
             );
           } catch (err) {
-            return jsonResponse({ error: err.message }, 502);
+            const msg = err?.name === "TimeoutError" || /timeout|aborted/i.test(String(err?.message || ""))
+              ? "TMDB 响应超时，请稍后重试"
+              : (err?.message || "TMDB 请求失败");
+            return jsonResponse({ error: msg }, 502);
           }
         }
 
@@ -734,10 +737,21 @@ export default {
         }
         try {
           // Bangumi 的关联条目接口（/subjects/{id} 的 relatedSubjects 已废弃且恒为空）
-          const res = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}/subjects`, {
-            headers: { Accept: "application/json", "User-Agent": BGM_UA },
-            signal: AbortSignal.timeout(10000),
-          });
+          let res = null;
+          let lastFetchErr = null;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const r = await fetch(`https://api.bgm.tv/v0/subjects/${bgmId}/subjects`, {
+                headers: { Accept: "application/json", "User-Agent": BGM_UA },
+                signal: AbortSignal.timeout(7000),
+              });
+              res = r;
+              if (r.ok || (r.status < 500 && r.status !== 429)) break;
+            } catch (e) {
+              lastFetchErr = e;
+            }
+          }
+          if (!res) throw lastFetchErr || new Error("Bangumi 请求失败");
           if (!res.ok) return jsonResponse({ error: "Bangumi 请求失败" }, 502);
           const raw = await res.json();
           const relArr = Array.isArray(raw) ? raw : [];
@@ -768,7 +782,7 @@ export default {
               try {
                 const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${seed.id}/subjects`, {
                   headers: { Accept: "application/json", "User-Agent": BGM_UA },
-                  signal: AbortSignal.timeout(8000),
+                  signal: AbortSignal.timeout(5000),
                 });
                 if (!rRes.ok) return [];
                 const arr = await rRes.json();
@@ -794,7 +808,7 @@ export default {
           }
           const all = [...byId.values()];
 
-          // 优先为动画/三次元或核心前后传补充详情，总详情子请求限制在 16 条以内并分批并发
+          // 优先为动画/三次元或核心前后传补充详情，总详情子请求限制在 12 条以内并受总耗时预算控制
           const coreRels = new Set(["前传", "续集", "番外篇", "衍生"]);
           const detailTargets = [...all]
             .sort((a, b) => {
@@ -802,15 +816,17 @@ export default {
               const bp = (b.subjectType === TYPE_ANIME || b.subjectType === 6 ? 2 : 0) + (coreRels.has(b.relation) ? 1 : 0);
               return bp - ap;
             })
-            .slice(0, 16);
-          for (let i = 0; i < detailTargets.length; i += 5) {
-            const batch = detailTargets.slice(i, i + 5);
+            .slice(0, 12);
+          const enrichStart = Date.now();
+          for (let i = 0; i < detailTargets.length; i += 6) {
+            if (Date.now() - enrichStart > 6500) break;
+            const batch = detailTargets.slice(i, i + 6);
             await Promise.all(
               batch.map(async (r) => {
                 try {
                   const rRes = await fetch(`https://api.bgm.tv/v0/subjects/${r.id}`, {
                     headers: { Accept: "application/json", "User-Agent": BGM_UA },
-                    signal: AbortSignal.timeout(8000),
+                    signal: AbortSignal.timeout(4500),
                   });
                   if (rRes.ok) {
                     const d = await rRes.json();
@@ -870,7 +886,10 @@ export default {
             { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
           );
         } catch (err) {
-          return jsonResponse({ error: err.message }, 502);
+          const msg = err?.name === "TimeoutError" || /timeout|aborted/i.test(String(err?.message || ""))
+            ? "Bangumi 响应超时，请稍后重试"
+            : (err?.message || "Bangumi 请求失败");
+          return jsonResponse({ error: msg }, 502);
         }
       }
 
