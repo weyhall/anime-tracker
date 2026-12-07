@@ -1,13 +1,21 @@
 package com.weyhall.animetracker.tv;
 
 import android.app.Activity;
+import android.content.SharedPreferences;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -19,29 +27,51 @@ import com.google.android.exoplayer2.ExoPlayer;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.Player;
+import com.google.android.exoplayer2.mediacodec.MediaCodecInfo;
+import com.google.android.exoplayer2.mediacodec.MediaCodecSelector;
+import com.google.android.exoplayer2.mediacodec.MediaCodecUtil;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
 import com.google.android.exoplayer2.ui.StyledPlayerView;
 import com.google.android.exoplayer2.upstream.DataSource;
 
-public class PlayerActivity extends Activity {
+import java.util.ArrayList;
+import java.util.List;
+
+public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     public static final String EXTRA_PROGRESS_KEY = "progress_key";
     public static final String EXTRA_MEDIA_TITLE = "media_title";
     public static final String EXTRA_SOURCE = "play_source";
     public static final String EXTRA_EP_INDEX = "ep_index";
     public static final String EXTRA_RESUME_MS = "resume_ms";
 
+    private static final String PREF_VOD = "tv_vod_prefs_v1";
+    private static final String KEY_DECODER_MODE = "decoder_mode";
+
     private ApiClient api;
+    private SharedPreferences vodPrefs;
+
+    private SurfaceView systemSurface;
+    private boolean surfaceReady = false;
+    private MediaPlayer systemPlayer;
+    private boolean systemPrepared = false;
+    private boolean systemIsPlaying = false;
+
     private ExoPlayer player;
     private StyledPlayerView playerView;
+    private String activeExoFlavor = "";
+    private String activeEngine = "";
+
     private View hudTop;
     private View hudBottom;
     private TextView tvTitle;
+    private TextView tvDecoderBadge;
     private TextView tvState;
     private TextView tvTime;
     private ProgressBar progressBar;
     private View episodeDrawer;
+    private Button btnDrawerDecoder;
     private LinearLayout drawerEpList;
 
     private String progressKey;
@@ -51,13 +81,45 @@ public class PlayerActivity extends Activity {
     private long pendingSeekMs = 0L;
     private long lastBackPressMs = 0L;
 
+    private boolean triedSystemFallbackToExo = false;
+    private boolean triedExoSwFallbackToHw = false;
+    private Models.PlayEpisode pendingSystemEpisode = null;
+    private long pendingSystemSeekMs = 0L;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long lastSyncAtMs = 0L;
+
+    private static final MediaCodecSelector SOFTWARE_PREFERRED_SELECTOR = new MediaCodecSelector() {
+        @Override
+        public List<MediaCodecInfo> getDecoderInfos(
+                String mimeType,
+                boolean requiresSecureDecoder,
+                boolean requiresTunnelingDecoder
+        ) throws MediaCodecUtil.DecoderQueryException {
+            List<MediaCodecInfo> all = MediaCodecUtil.getDecoderInfos(
+                    mimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+            List<MediaCodecInfo> sw = new ArrayList<>();
+            List<MediaCodecInfo> hw = new ArrayList<>();
+            for (MediaCodecInfo info : all) {
+                String n = info.name != null ? info.name.toLowerCase() : "";
+                if (info.softwareOnly || n.startsWith("omx.google.") || n.startsWith("c2.android.")) {
+                    sw.add(info);
+                } else {
+                    hw.add(info);
+                }
+            }
+            if (sw.isEmpty()) return all;
+            List<MediaCodecInfo> ordered = new ArrayList<>(sw.size() + hw.size());
+            ordered.addAll(sw);
+            ordered.addAll(hw);
+            return ordered;
+        }
+    };
 
     private final Runnable hideHudTask = new Runnable() {
         @Override
         public void run() {
-            if (player != null && player.isPlaying()) {
+            if (isCurrentlyPlaying()) {
                 hudTop.setVisibility(View.GONE);
                 hudBottom.setVisibility(View.GONE);
             }
@@ -69,7 +131,7 @@ public class PlayerActivity extends Activity {
         public void run() {
             updateProgressUi();
             long now = System.currentTimeMillis();
-            if (player != null && player.isPlaying() && now - lastSyncAtMs >= 15000L) {
+            if (isCurrentlyPlaying() && now - lastSyncAtMs >= 30000L) {
                 lastSyncAtMs = now;
                 syncProgressToServer();
             }
@@ -82,6 +144,7 @@ public class PlayerActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_player);
         api = TvApp.get().getApiClient();
+        vodPrefs = getSharedPreferences(PREF_VOD, MODE_PRIVATE);
 
         progressKey = getIntent().getStringExtra(EXTRA_PROGRESS_KEY);
         mediaTitle = getIntent().getStringExtra(EXTRA_MEDIA_TITLE);
@@ -95,24 +158,112 @@ public class PlayerActivity extends Activity {
         }
         if (currentEpIndex < 0 || currentEpIndex >= playSource.episodes.size()) currentEpIndex = 0;
 
+        systemSurface = findViewById(R.id.vodSystemSurface);
+        systemSurface.getHolder().addCallback(this);
         playerView = findViewById(R.id.playerView);
         hudTop = findViewById(R.id.playerHudTop);
         hudBottom = findViewById(R.id.playerHudBottom);
         tvTitle = findViewById(R.id.playerTitle);
+        tvDecoderBadge = findViewById(R.id.playerDecoderBadge);
         tvState = findViewById(R.id.playerStateText);
         tvTime = findViewById(R.id.playerTimeText);
         progressBar = findViewById(R.id.playerProgress);
         episodeDrawer = findViewById(R.id.episodeDrawer);
+        btnDrawerDecoder = findViewById(R.id.vodDrawerDecoderBtn);
         drawerEpList = findViewById(R.id.drawerEpList);
 
-        initExoPlayer();
+        if (btnDrawerDecoder != null) {
+            btnDrawerDecoder.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    cycleDecoderMode();
+                }
+            });
+        }
+
+        updateDecoderButtonLabel();
         buildDrawer();
         playEpisode(currentEpIndex, pendingSeekMs);
     }
 
-    private void initExoPlayer() {
+    private String getDecoderMode() {
+        String m = vodPrefs.getString(KEY_DECODER_MODE, "auto");
+        if ("system".equals(m) || "exo_sw".equals(m) || "exo_hw".equals(m)) return m;
+        return "auto";
+    }
+
+    private void setDecoderMode(String mode) {
+        if (!"system".equals(mode) && !"exo_sw".equals(mode) && !"exo_hw".equals(mode)) {
+            mode = "auto";
+        }
+        vodPrefs.edit().putString(KEY_DECODER_MODE, mode).apply();
+    }
+
+    private String resolveEffectiveEngine(String streamUrl) {
+        String mode = getDecoderMode();
+        if ("system".equals(mode) || "exo_sw".equals(mode) || "exo_hw".equals(mode)) {
+            return mode;
+        }
+        if (Build.VERSION.SDK_INT <= 19) {
+            if (streamUrl != null && streamUrl.toLowerCase().startsWith("http://")) {
+                return "system";
+            }
+            return "exo_sw";
+        }
+        return "exo_hw";
+    }
+
+    private static String engineShortLabel(String engine) {
+        if ("system".equals(engine)) return "系统内核";
+        if ("exo_hw".equals(engine)) return "Exo硬解";
+        return "Exo软解";
+    }
+
+    private static String modeLabel(String mode) {
+        if ("system".equals(mode)) return "系统内核";
+        if ("exo_sw".equals(mode)) return "Exo软解";
+        if ("exo_hw".equals(mode)) return "Exo硬解";
+        return "自动";
+    }
+
+    private void updateDecoderButtonLabel() {
+        if (btnDrawerDecoder != null) {
+            btnDrawerDecoder.setText("解码：" + modeLabel(getDecoderMode()));
+        }
+    }
+
+    private void cycleDecoderMode() {
+        String cur = getDecoderMode();
+        String next;
+        if ("auto".equals(cur)) next = "exo_sw";
+        else if ("exo_sw".equals(cur)) next = "system";
+        else if ("system".equals(cur)) next = "exo_hw";
+        else next = "auto";
+
+        setDecoderMode(next);
+        updateDecoderButtonLabel();
+        Toast.makeText(this, "已切换解码模式：" + modeLabel(next), Toast.LENGTH_SHORT).show();
+
+        long resumePos = Math.max(pendingSeekMs, getCurrentPlaybackPositionMs());
+        triedSystemFallbackToExo = false;
+        triedExoSwFallbackToHw = false;
+        Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
+        startEpisodeWithEngine(ep, resumePos, resolveEffectiveEngine(ep.url));
+    }
+
+    private void ensureExoPlayer(String flavor) {
+        boolean wantSw = "exo_sw".equals(flavor);
+        if (player != null && flavor.equals(activeExoFlavor)) {
+            return;
+        }
+        releaseExoPlayer();
+        activeExoFlavor = flavor;
+
         DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
                 .setEnableDecoderFallback(true);
+        if (wantSw) {
+            renderersFactory.setMediaCodecSelector(SOFTWARE_PREFERRED_SELECTOR);
+        }
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(8000, 25000, 1500, 3000)
                 .build();
@@ -128,8 +279,9 @@ public class PlayerActivity extends Activity {
                     tvState.setText("正在缓冲...");
                     showHudBrief(false);
                 } else if (playbackState == Player.STATE_READY) {
+                    pendingSeekMs = 0L;
                     tvState.setText(player.getPlayWhenReady() ? "正在播放" : "已暂停");
-                    showHudBrief(true);
+                    showHudBrief(player.getPlayWhenReady());
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (currentEpIndex + 1 < playSource.episodes.size()) {
                         Toast.makeText(PlayerActivity.this, "即将播放下一集", Toast.LENGTH_SHORT).show();
@@ -143,26 +295,97 @@ public class PlayerActivity extends Activity {
 
             @Override
             public void onPlayerError(PlaybackException error) {
+                Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
+                if ("exo_sw".equals(activeExoFlavor) && !triedExoSwFallbackToHw) {
+                    triedExoSwFallbackToHw = true;
+                    long resumePos = Math.max(pendingSeekMs, getCurrentPlaybackPositionMs());
+                    Toast.makeText(PlayerActivity.this, "Exo软解失败，自动切换 Exo硬解", Toast.LENGTH_SHORT).show();
+                    startEpisodeWithEngine(ep, resumePos, "exo_hw");
+                    return;
+                }
                 tvState.setText("播放出错：" + error.getMessage());
                 showHudBrief(false);
-                Toast.makeText(PlayerActivity.this, "当前播放源失败，按 上/下 键可切换或重选", Toast.LENGTH_LONG).show();
+                Toast.makeText(PlayerActivity.this, "当前播放源失败，按 0 键切解码或 上/下 键换选集", Toast.LENGTH_LONG).show();
             }
         });
+    }
+
+    private void releaseExoPlayer() {
+        if (player != null) {
+            try {
+                playerView.setPlayer(null);
+                player.release();
+            } catch (Exception ignored) {
+            }
+            player = null;
+        }
+        activeExoFlavor = "";
+    }
+
+    private void releaseSystemPlayer() {
+        pendingSystemEpisode = null;
+        pendingSystemSeekMs = 0L;
+        systemPrepared = false;
+        systemIsPlaying = false;
+        if (systemPlayer != null) {
+            try {
+                systemPlayer.reset();
+            } catch (Exception ignored) {
+            }
+            try {
+                systemPlayer.release();
+            } catch (Exception ignored) {
+            }
+            systemPlayer = null;
+        }
     }
 
     private void playEpisode(int epIndex, long seekMs) {
         currentEpIndex = epIndex;
         pendingSeekMs = seekMs;
+        triedSystemFallbackToExo = false;
+        triedExoSwFallbackToHw = false;
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
+        String engine = resolveEffectiveEngine(ep.url);
+        startEpisodeWithEngine(ep, seekMs, engine);
+        buildDrawer();
+    }
+
+    private void startEpisodeWithEngine(Models.PlayEpisode ep, long seekMs, String engine) {
+        activeEngine = engine;
+        pendingSeekMs = seekMs;
         tvTitle.setText(mediaTitle + " · " + ep.label + "  [" + playSource.sourceName + "]");
+        if (tvDecoderBadge != null) {
+            tvDecoderBadge.setText(engineShortLabel(engine));
+        }
         tvState.setText("正在加载视频流...");
         showHudBrief(false);
 
+        if ("system".equals(engine)) {
+            releaseExoPlayer();
+            playerView.setVisibility(View.GONE);
+            systemSurface.setVisibility(View.VISIBLE);
+            if (surfaceReady) {
+                startSystemMediaPlayer(ep, seekMs);
+            } else {
+                pendingSystemEpisode = ep;
+                pendingSystemSeekMs = seekMs;
+            }
+        } else {
+            releaseSystemPlayer();
+            systemSurface.setVisibility(View.GONE);
+            playerView.setVisibility(View.VISIBLE);
+            playUrlWithExo(ep, seekMs, engine);
+        }
+    }
+
+    private void playUrlWithExo(Models.PlayEpisode ep, long seekMs, String flavor) {
+        ensureExoPlayer(flavor);
         DataSource.Factory dsFactory = new OkHttp3DataSource.Factory(api.getPlayHttpClient());
         Uri uri = Uri.parse(ep.url);
         MediaItem exoItem = MediaItem.fromUri(uri);
         MediaSource mediaSource;
-        if (ep.url.toLowerCase().contains(".m3u8")) {
+        if (ep.url != null && ep.url.toLowerCase().contains(".m3u8")) {
             mediaSource = new HlsMediaSource.Factory(dsFactory)
                     .setAllowChunklessPreparation(false)
                     .createMediaSource(exoItem);
@@ -176,10 +399,146 @@ public class PlayerActivity extends Activity {
             player.seekTo(seekMs);
         }
         player.setPlayWhenReady(true);
-        buildDrawer();
+    }
+
+    private void startSystemMediaPlayer(final Models.PlayEpisode ep, final long seekMs) {
+        releaseSystemPlayer();
+        systemPlayer = new MediaPlayer();
+        systemPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
+        try {
+            systemPlayer.setDisplay(systemSurface.getHolder());
+        } catch (Exception e) {
+            handleSystemPlayerError(ep, seekMs, e.getMessage());
+            return;
+        }
+
+        systemPlayer.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+            @Override
+            public void onPrepared(MediaPlayer mp) {
+                systemPrepared = true;
+                pendingSeekMs = 0L;
+                try {
+                    if (seekMs > 2000L) {
+                        mp.seekTo((int) seekMs);
+                    }
+                    mp.start();
+                    systemIsPlaying = true;
+                } catch (Exception ignored) {
+                }
+                tvState.setText("正在播放");
+                showHudBrief(true);
+            }
+        });
+
+        systemPlayer.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+            @Override
+            public void onVideoSizeChanged(MediaPlayer mp, int width, int height) {
+                if (width <= 0 || height <= 0) return;
+                View parent = (View) systemSurface.getParent();
+                int pw = parent != null ? parent.getWidth() : 0;
+                int ph = parent != null ? parent.getHeight() : 0;
+                if (pw <= 0 || ph <= 0) return;
+                float videoRatio = (float) width / (float) height;
+                float boxRatio = (float) pw / (float) ph;
+                int targetW = pw;
+                int targetH = ph;
+                if (videoRatio > boxRatio) {
+                    targetH = Math.round(pw / videoRatio);
+                } else {
+                    targetW = Math.round(ph * videoRatio);
+                }
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER);
+                systemSurface.setLayoutParams(lp);
+            }
+        });
+
+        systemPlayer.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+            @Override
+            public void onCompletion(MediaPlayer mp) {
+                systemIsPlaying = false;
+                if (currentEpIndex + 1 < playSource.episodes.size()) {
+                    Toast.makeText(PlayerActivity.this, "即将播放下一集", Toast.LENGTH_SHORT).show();
+                    playEpisode(currentEpIndex + 1, 0L);
+                } else {
+                    tvState.setText("已播完最后一集");
+                    showHudBrief(false);
+                }
+            }
+        });
+
+        systemPlayer.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+            @Override
+            public boolean onInfo(MediaPlayer mp, int what, int extra) {
+                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                    tvState.setText("正在缓冲...");
+                    showHudBrief(false);
+                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                    tvState.setText(isCurrentlyPlaying() ? "正在播放" : "已暂停");
+                    showHudBrief(isCurrentlyPlaying());
+                }
+                return false;
+            }
+        });
+
+        systemPlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+            @Override
+            public boolean onError(MediaPlayer mp, int what, int extra) {
+                handleSystemPlayerError(ep, seekMs, "what=" + what + ", extra=" + extra);
+                return true;
+            }
+        });
+
+        try {
+            systemPlayer.setDataSource(this, Uri.parse(ep.url));
+            systemPlayer.prepareAsync();
+        } catch (Exception e) {
+            handleSystemPlayerError(ep, seekMs, e.getMessage());
+        }
+    }
+
+    private void handleSystemPlayerError(Models.PlayEpisode ep, long seekMs, String errMsg) {
+        long resumePos = Math.max(seekMs, getCurrentPlaybackPositionMs());
+        systemIsPlaying = false;
+        systemPrepared = false;
+        if (!triedSystemFallbackToExo) {
+            triedSystemFallbackToExo = true;
+            Toast.makeText(this, "系统内核暂不支持此流，自动切换 Exo软解", Toast.LENGTH_SHORT).show();
+            startEpisodeWithEngine(ep, resumePos, "exo_sw");
+            return;
+        }
+        tvState.setText("播放出错：" + (errMsg == null ? "未知错误" : errMsg));
+        showHudBrief(false);
+        Toast.makeText(this, "当前播放源失败，按 0 键切解码或 上/下 键换选集", Toast.LENGTH_LONG).show();
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        surfaceReady = true;
+        if (pendingSystemEpisode != null) {
+            Models.PlayEpisode ep = pendingSystemEpisode;
+            long seek = pendingSystemSeekMs;
+            pendingSystemEpisode = null;
+            pendingSystemSeekMs = 0L;
+            startSystemMediaPlayer(ep, seek);
+        } else if (systemPlayer != null) {
+            try {
+                systemPlayer.setDisplay(holder);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
     }
 
     private void buildDrawer() {
+        updateDecoderButtonLabel();
         drawerEpList.removeAllViews();
         int dp8 = Math.round(8 * getResources().getDisplayMetrics().density);
         int dp4 = Math.round(4 * getResources().getDisplayMetrics().density);
@@ -218,10 +577,102 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    private boolean isCurrentlyPlaying() {
+        if ("system".equals(activeEngine)) {
+            if (systemPlayer != null && systemPrepared) {
+                try {
+                    return systemPlayer.isPlaying();
+                } catch (IllegalStateException ignored) {
+                }
+            }
+            return systemIsPlaying;
+        }
+        return player != null && player.isPlaying();
+    }
+
+    private long getCurrentPlaybackPositionMs() {
+        if ("system".equals(activeEngine)) {
+            if (systemPlayer != null && systemPrepared) {
+                try {
+                    return Math.max(0L, systemPlayer.getCurrentPosition());
+                } catch (IllegalStateException ignored) {
+                }
+            }
+            return 0L;
+        }
+        if (player != null) {
+            return Math.max(0L, player.getCurrentPosition());
+        }
+        return 0L;
+    }
+
+    private long getCurrentDurationMs() {
+        if ("system".equals(activeEngine)) {
+            if (systemPlayer != null && systemPrepared) {
+                try {
+                    return Math.max(0L, systemPlayer.getDuration());
+                } catch (IllegalStateException ignored) {
+                }
+            }
+            return 0L;
+        }
+        if (player != null) {
+            return Math.max(0L, player.getDuration());
+        }
+        return 0L;
+    }
+
+    private void togglePlayPause() {
+        if ("system".equals(activeEngine)) {
+            if (systemPlayer != null && systemPrepared) {
+                try {
+                    if (systemPlayer.isPlaying()) {
+                        systemPlayer.pause();
+                        systemIsPlaying = false;
+                        tvState.setText("已暂停");
+                        showHudBrief(false);
+                    } else {
+                        systemPlayer.start();
+                        systemIsPlaying = true;
+                        tvState.setText("正在播放");
+                        showHudBrief(true);
+                    }
+                } catch (IllegalStateException ignored) {
+                }
+            }
+            return;
+        }
+        if (player != null) {
+            boolean next = !player.getPlayWhenReady();
+            player.setPlayWhenReady(next);
+            tvState.setText(next ? "正在播放" : "已暂停");
+            showHudBrief(next);
+        }
+    }
+
+    private void seekBy(long deltaMs) {
+        long pos = getCurrentPlaybackPositionMs();
+        long dur = getCurrentDurationMs();
+        long target = Math.max(0L, pos + deltaMs);
+        if (dur > 0 && target > dur) target = dur;
+
+        if ("system".equals(activeEngine)) {
+            if (systemPlayer != null && systemPrepared) {
+                try {
+                    systemPlayer.seekTo((int) target);
+                } catch (IllegalStateException ignored) {
+                }
+            }
+        } else if (player != null) {
+            player.seekTo(target);
+        }
+        updateProgressUi();
+        showHudBrief(true);
+    }
+
     private void updateProgressUi() {
-        if (player == null) return;
-        long pos = Math.max(0L, player.getCurrentPosition());
-        long dur = Math.max(0L, player.getDuration());
+        long pos = getCurrentPlaybackPositionMs();
+        long dur = getCurrentDurationMs();
         if (dur > 0) {
             progressBar.setProgress((int) Math.min(1000L, (pos * 1000L) / dur));
         } else {
@@ -240,7 +691,12 @@ public class PlayerActivity extends Activity {
     }
 
     private void syncProgressToServer() {
-        if (player == null || progressKey == null || progressKey.isEmpty()) return;
+        if (progressKey == null || progressKey.isEmpty()) return;
+        if ("system".equals(activeEngine)) {
+            if (systemPlayer == null || !systemPrepared) return;
+        } else if (player == null) {
+            return;
+        }
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
         Models.PlayProgress p = new Models.PlayProgress();
         p.key = progressKey;
@@ -248,8 +704,8 @@ public class PlayerActivity extends Activity {
         p.sourceTitle = mediaTitle;
         p.epIndex = currentEpIndex;
         p.epLabel = ep.label;
-        p.position = Math.max(0L, player.getCurrentPosition()) / 1000.0;
-        p.duration = Math.max(0L, player.getDuration()) / 1000.0;
+        p.position = getCurrentPlaybackPositionMs() / 1000.0;
+        p.duration = getCurrentDurationMs() / 1000.0;
         api.savePlayProgress(p);
     }
 
@@ -266,32 +722,19 @@ public class PlayerActivity extends Activity {
             }
 
             if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                if (player != null) {
-                    boolean next = !player.getPlayWhenReady();
-                    player.setPlayWhenReady(next);
-                    tvState.setText(next ? "正在播放" : "已暂停");
-                    showHudBrief(next);
-                }
+                togglePlayPause();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_MEDIA_REWIND) {
-                if (player != null) {
-                    long target = Math.max(0L, player.getCurrentPosition() - 15000L);
-                    player.seekTo(target);
-                    updateProgressUi();
-                    showHudBrief(true);
-                }
+                seekBy(-15000L);
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
-                if (player != null) {
-                    long dur = player.getDuration();
-                    long target = player.getCurrentPosition() + 15000L;
-                    if (dur > 0 && target > dur) target = dur;
-                    player.seekTo(target);
-                    updateProgressUi();
-                    showHudBrief(true);
-                }
+                seekBy(15000L);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_0 || code == KeyEvent.KEYCODE_INFO) {
+                cycleDecoderMode();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_MENU) {
@@ -326,15 +769,26 @@ public class PlayerActivity extends Activity {
         handler.removeCallbacks(tickTask);
         handler.removeCallbacks(hideHudTask);
         syncProgressToServer();
-        if (player != null) player.setPlayWhenReady(false);
+        if (player != null) {
+            player.setPlayWhenReady(false);
+        }
+        if (systemPlayer != null && systemPrepared) {
+            try {
+                if (systemPlayer.isPlaying()) {
+                    systemPlayer.pause();
+                }
+            } catch (IllegalStateException ignored) {
+            }
+            systemIsPlaying = false;
+        }
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (player != null) {
-            player.release();
-            player = null;
-        }
+        handler.removeCallbacks(tickTask);
+        handler.removeCallbacks(hideHudTask);
+        releaseExoPlayer();
+        releaseSystemPlayer();
     }
 }
