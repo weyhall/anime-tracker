@@ -288,17 +288,30 @@ async function executeMcpTool(name, args, env, user) {
 
 export async function handleMcpRequest(request, env, user) {
   const method = request.method.toUpperCase();
+  if (method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: { Allow: "POST, OPTIONS" } });
+  }
+  if (method === "DELETE") {
+    return new Response(null, { status: 204 });
+  }
   if (method === "GET") {
-    return jsonResponse({
-      name: "anime-tracker",
-      protocol: "mcp-streamable-http",
-      version: "3.0.0",
-      user: user.username,
-      tools: MCP_TOOLS.map((t) => t.name),
-    });
+    if (new URL(request.url).searchParams.get("info") === "1") {
+      return jsonResponse({
+        name: "anime-tracker",
+        protocol: "mcp-streamable-http",
+        version: "3.0.0",
+        user: user.username,
+        tools: MCP_TOOLS.map((t) => t.name),
+      });
+    }
+    return jsonResponse(
+      { error: "Method Not Allowed: SSE stream is not offered; use POST for JSON-RPC" },
+      405,
+      { Allow: "POST, OPTIONS" }
+    );
   }
   if (method !== "POST") {
-    return jsonResponse({ error: "Method Not Allowed" }, 405);
+    return jsonResponse({ error: "Method Not Allowed" }, 405, { Allow: "POST, OPTIONS" });
   }
   const msg = await parseJsonBody(request);
   if (!msg || typeof msg !== "object") {

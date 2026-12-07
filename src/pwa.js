@@ -28,7 +28,7 @@ export function decodeBase64ToBytes(b64) {
 export function buildServiceWorkerJs(assetVer) {
   const cacheName = "anime-tracker-" + assetVer;
   return `const CACHE_NAME = ${JSON.stringify(cacheName)};
-export const OFFLINE_HTML = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>离线模式 - 影视追番看板</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#0d111a;color:#e5e7eb;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center"><div><h2 style="margin:0 0 8px">当前处于离线状态</h2><p style="margin:0 0 18px;color:#9ca3af;font-size:14px">请检查网络连接后刷新恢复同步</p><button onclick="location.reload()" style="padding:10px 18px;border-radius:10px;border:none;background:#5b6cf9;color:#fff;font-size:14px;cursor:pointer">重新加载</button></div></body></html>';
+const OFFLINE_HTML = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>离线模式 - 影视追番看板</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#0d111a;color:#e5e7eb;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center"><div><h2 style="margin:0 0 8px">当前处于离线状态</h2><p style="margin:0 0 18px;color:#9ca3af;font-size:14px">请检查网络连接后刷新恢复同步</p><button onclick="location.reload()" style="padding:10px 18px;border-radius:10px;border:none;background:#5b6cf9;color:#fff;font-size:14px;cursor:pointer">重新加载</button></div></body></html>';
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());

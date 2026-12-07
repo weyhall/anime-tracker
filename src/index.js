@@ -455,6 +455,16 @@ export default {
 
     const mcpMatch = /^\/mcp(?:\/([a-f0-9]{16,64}))?$/i.exec(pathname);
     if (mcpMatch) {
+      if (method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: { Allow: "POST, OPTIONS", ...SECURITY_HEADERS } });
+      }
+      if (method === "GET" && url.searchParams.get("info") !== "1") {
+        return jsonResponse(
+          { error: "Method Not Allowed: SSE stream is not offered; use POST for JSON-RPC" },
+          405,
+          { Allow: "POST, OPTIONS" }
+        );
+      }
       const resolved = await authenticateApiToken(request, env, mcpMatch[1] || "");
       if (!resolved) {
         return jsonResponse({ error: "未授权的 MCP 访问：请在 Authorization: Bearer 或路径中提供有效 API Token" }, 401);
