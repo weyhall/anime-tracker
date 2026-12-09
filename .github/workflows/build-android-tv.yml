@@ -1,4 +1,4 @@
-name: Build Android 4.3 TV APK
+name: Build YunzhongTV Android 5 TV APK
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
           yes | "$SDKMGR" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
           "$SDKMGR" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Bundle modern CA root certificates for Android 4.3
+      - name: Bundle modern CA root certificates for Android 5+
         run: |
           cp /etc/ssl/certs/ca-certificates.crt android-tv/app/src/main/res/raw/ca_roots.pem
           grep -c "BEGIN CERTIFICATE" android-tv/app/src/main/res/raw/ca_roots.pem
@@ -68,7 +68,7 @@ jobs:
         working-directory: android-tv
         run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
 
-      - name: Verify APK signature, minSdk 18 & armeabi-v7a ABI
+      - name: Verify APK signature, minSdk 21 & ARM ABIs
         run: |
           APP_VERSION=$(grep -m1 'versionName' android-tv/app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/')
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
@@ -76,34 +76,34 @@ jobs:
           ls -lh "$APK"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           echo "Using apksigner: $APKSIGNER"
-          "$APKSIGNER" verify --min-sdk-version 18 --verbose "$APK"
+          "$APKSIGNER" verify --min-sdk-version 21 --verbose "$APK"
           echo "Native libraries in APK:"
           unzip -l "$APK" | grep "lib/" || true
-          if unzip -l "$APK" | grep -E "lib/(arm64-v8a|x86|x86_64)/"; then
-            echo "Unexpected non-armeabi-v7a ABI found!"
+          if unzip -l "$APK" | grep -E "lib/(x86|x86_64)/"; then
+            echo "Unexpected x86 ABI found!"
             exit 1
           fi
           mkdir -p dist
-          cp "$APK" "dist/anime-tracker-tv-v${APP_VERSION}-android4.3-armeabi-v7a.apk"
+          cp "$APK" "dist/yunzhong-tv-v${APP_VERSION}-android5.apk"
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: anime-tracker-tv-v${{ env.APP_VERSION }}-android4.3-armeabi-v7a
-          path: dist/anime-tracker-tv-v${{ env.APP_VERSION }}-android4.3-armeabi-v7a.apk
+          name: yunzhong-tv-v${{ env.APP_VERSION }}-android5
+          path: dist/yunzhong-tv-v${{ env.APP_VERSION }}-android5.apk
           if-no-files-found: error
 
       - name: Publish versioned APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: tv-v${{ env.APP_VERSION }}
-          name: "追番看板 Android 4.3 TV 版 v${{ env.APP_VERSION }} (armeabi-v7a)"
+          name: "云中TV Android 5.0+ TV 版 v${{ env.APP_VERSION }}"
           body: |
-            专为 Android 4.3+ (API 18, ARM 32-bit `armeabi-v7a`) 电视及老式机顶盒打造的原生客户端 (v${{ env.APP_VERSION }})：
-            - 修复 Android 4.3 老电视盒 VOD 点播与 IPTV 直播播放发绿有声音问题：点播与直播均已支持「自动 / Exo软解 / 系统内核 / Exo硬解」多引擎自动回退与切换（按遥控器 `0` 键或在抽屉顶部点「解码」按钮切换），并统一使用 `SurfaceView` 渲染，避免 `TextureView` YUV 色彩异常
-            - 精简左侧重复的「当季新番 / 热门番剧」导航入口，保留「热门番剧」并保留全量子榜单筛选标签
-            - 内置 BouncyCastle TLS 1.2 + 现代 CA 根证书包，解决老系统访问 Cloudflare HTTPS 握手失败问题
-            - 自定义 IPTV 直播（支持 M3U/M3U8/中文 #genre# TXT 源、自动多线路合并、上下换台、左右换源与自动容错切换）
-            - 发现页支持 15 个全量榜单子分类及自动/手动多页加载更多（默认 60 部起，上限 300 部）
-          files: dist/anime-tracker-tv-v${{ env.APP_VERSION }}-android4.3-armeabi-v7a.apk
+            专为 Android 5.0+ (API 21, `armeabi-v7a` / `arm64-v8a`) 电视及机顶盒打造的原生客户端 (v${{ env.APP_VERSION }})：
+            - 全新品牌更名为 **云中TV**，同步更换新应用图标与 Android TV Leanback 横幅海报
+            - 默认启用 ExoPlayer 硬件解码并支持「自动 / Exo软解 / 系统内核 / Exo硬解」多引擎回退与遥控器 `0` 键实时切换
+            - 内置 BouncyCastle TLS 1.2 + 现代 CA 根证书包，兼容老版本 Android 5 盒子安全访问 Cloudflare HTTPS 与各媒体 CDN
+            - 同步更新无广视频采集站与自定义 IPTV 直播（支持 M3U/M3U8/中文 `#genre#` TXT 源、多线路自动合并、上下换台与左右换源）
+            - 发现页支持 15 个全量榜单子分类及多页加载更多（默认 60 部起，上限 300 部）
+          files: dist/yunzhong-tv-v${{ env.APP_VERSION }}-android5.apk
           fail_on_unmatched_files: true

@@ -309,12 +309,13 @@ export const APP_CSS = `
       height: 54px;
       margin: 0 auto 14px;
       border-radius: 16px;
-      background: var(--accent-grad);
+      background: #0a0d12;
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 10px 24px rgba(91, 108, 249, 0.28);
+      overflow: hidden;
+      box-shadow: 0 10px 24px rgba(0, 229, 255, 0.18);
     }
     .login-badge svg.ico { width: 26px; height: 26px; }
     .login-form { display: flex; flex-direction: column; gap: 12px; text-align: left; }
@@ -356,23 +357,22 @@ export const APP_CSS = `
       width: 44px;
       height: 44px;
       border-radius: 13px;
-      background: var(--accent-grad);
+      background: #0a0d12;
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 8px 20px rgba(91, 108, 249, 0.26);
+      box-shadow: 0 8px 20px rgba(0, 229, 255, 0.16);
       flex-shrink: 0;
       position: relative;
       overflow: hidden;
     }
-    /* 顶部一层柔光，让纯色渐变块不那么"平" */
-    .brand-logo::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background: linear-gradient(160deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0) 58%);
-      pointer-events: none;
+    .brand-icon-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      border-radius: inherit;
     }
     .brand-logo svg.ico { width: 22px; height: 22px; position: relative; z-index: 1; }
     .brand-text h1 {

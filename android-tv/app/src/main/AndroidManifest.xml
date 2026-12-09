@@ -16,8 +16,8 @@
         android:allowBackup="true"
         android:banner="@drawable/tv_banner"
         android:hardwareAccelerated="true"
-        android:icon="@drawable/ic_launcher"
-        android:label="追番看板 TV"
+        android:icon="@mipmap/ic_launcher"
+        android:label="云中TV"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
 

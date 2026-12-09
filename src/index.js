@@ -101,7 +101,7 @@ import { renderHtml } from "./client/html.js";
 import { computeDetailedStats, generateAiTastePortrait } from "./stats-ai.js";
 import { authenticateApiToken, handleMcpRequest, handleRestV1 } from "./mcp.js";
 
-const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS);
+const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS + "\n" + PWA_ICON_192_B64.slice(0, 64));
 
 export default {
   async fetch(request, env, ctx) {
@@ -154,12 +154,12 @@ export default {
       });
     }
 
-    if ((method === "GET" || method === "HEAD") && pathname === "/icons/icon-192.png") {
+    if ((method === "GET" || method === "HEAD") && (pathname === "/icons/icon-192.png" || pathname === "/favicon.ico")) {
       return new Response(method === "HEAD" ? null : decodeBase64ToBytes(PWA_ICON_192_B64), {
         status: 200,
         headers: {
           "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=2592000, immutable",
+          "Cache-Control": "public, max-age=86400",
           ...SECURITY_HEADERS,
         },
       });
@@ -170,7 +170,7 @@ export default {
         status: 200,
         headers: {
           "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=2592000, immutable",
+          "Cache-Control": "public, max-age=86400",
           ...SECURITY_HEADERS,
         },
       });
@@ -181,7 +181,7 @@ export default {
         status: 200,
         headers: {
           "Content-Type": "image/svg+xml; charset=utf-8",
-          "Cache-Control": "public, max-age=2592000, immutable",
+          "Cache-Control": "public, max-age=86400",
           ...SECURITY_HEADERS,
         },
       });

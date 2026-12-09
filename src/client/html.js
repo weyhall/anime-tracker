@@ -5,35 +5,35 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>影视追番看板</title>
+  <title>云中TV</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <meta name="theme-color" content="#5b6cf9" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0d111a" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="追番看板" />
-  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png" />
-  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <meta name="apple-mobile-web-app-title" content="云中TV" />
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=${assetVer}" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=${assetVer}" />
   <script>(function(){try{var s=localStorage.getItem("anime_theme"),d=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:(d?"dark":"light"));}catch(e){}})();</script>
   <link rel="stylesheet" href="/assets/app.${assetVer}.css" />
 </head>
 <body>
   <div id="bootView" class="boot-wrap">
     <div class="login-badge boot-badge">
-      <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="3"/><polyline points="17 2 12 7 7 2"/></svg>
+      <img class="brand-icon-img" src="/icons/icon-192.png?v=${assetVer}" alt="云中TV" />
     </div>
-    <span>正在加载看板...</span>
+    <span>正在加载云中TV...</span>
   </div>
 
   <div id="appView" class="container hidden">
     <header class="topbar">
       <div class="brand">
         <div class="brand-logo">
-          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="3"/><polyline points="17 2 12 7 7 2"/></svg>
+          <img class="brand-icon-img" src="/icons/icon-192.png?v=${assetVer}" alt="云中TV" />
         </div>
         <div class="brand-text">
-          <h1>影视追番看板</h1>
+          <h1>云中TV</h1>
           <span id="summaryLine">云端 KV 实时保存</span>
         </div>
       </div>
@@ -213,7 +213,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
     <div id="libraryView">
       <div id="guestLibraryCta" class="guest-cta-card hidden">
         <div class="login-badge">
-          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="3"/><polyline points="17 2 12 7 7 2"/></svg>
+          <img class="brand-icon-img" src="/icons/icon-192.png?v=${assetVer}" alt="云中TV" />
         </div>
         <h2>登录即可管理你的专属清单</h2>
         <p>保存追番进度、个人评分与短评，跨设备云端实时同步，每个账号数据完全独立。</p>

@@ -2507,7 +2507,7 @@ export function buildIcsCalendar(calendarData, opts = {}) {
     "PRODID:-//anime-tracker//Broadcast Calendar//ZH",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
-    "X-WR-CALNAME:" + escapeIcsText(opts.calName || "影视追番放送日历"),
+    "X-WR-CALNAME:" + escapeIcsText(opts.calName || "云中TV 追番放送日历"),
     "X-WR-TIMEZONE:Asia/Shanghai",
   ];
   const seenUid = new Set();

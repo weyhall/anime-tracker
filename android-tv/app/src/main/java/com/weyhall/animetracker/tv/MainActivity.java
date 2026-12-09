@@ -879,7 +879,7 @@ public class MainActivity extends Activity {
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(api.isLoggedInHint() ? "账号设置（当前：" + api.getSavedUsername() + "）" : "登录追番看板")
+                .setTitle(api.isLoggedInHint() ? "账号设置（当前：" + api.getSavedUsername() + "）" : "登录云中TV")
                 .setView(view)
                 .setPositiveButton("登录并同步", new DialogInterface.OnClickListener() {
                     @Override

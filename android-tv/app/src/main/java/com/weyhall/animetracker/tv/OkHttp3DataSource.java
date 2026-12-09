@@ -20,7 +20,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 public class OkHttp3DataSource extends BaseDataSource implements HttpDataSource {
-    private static final String DEFAULT_UA = "Mozilla/5.0 (Linux; Android 4.3; TV) AnimeTrackerTV/1.0";
+    private static final String DEFAULT_UA = "Mozilla/5.0 (Linux; Android 5.0; TV) YunzhongTV/1.3";
 
     private final OkHttpClient client;
     private final RequestProperties requestProperties = new RequestProperties();

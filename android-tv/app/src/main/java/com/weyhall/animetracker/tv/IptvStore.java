@@ -193,7 +193,7 @@ public class IptvStore {
                 try {
                     Request req = new Request.Builder()
                             .url(source.url.trim())
-                            .header("User-Agent", "AnimeTrackerTV/1.1")
+                            .header("User-Agent", "YunzhongTV/1.3")
                             .get()
                             .build();
                     res = httpClient.newCall(req).execute();
