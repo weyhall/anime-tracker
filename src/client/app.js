@@ -30,6 +30,13 @@ export const APP_JS = `
         { key: "tv_domestic", label: "国产剧" },
         { key: "tv_jp", label: "日剧" },
         { key: "tv_kr", label: "韩剧" }
+      ],
+      short: [
+        { key: "short_all", label: "短剧大全" },
+        { key: "short_rev", label: "反转爽文" },
+        { key: "short_ancient", label: "古装仙侠" },
+        { key: "short_time", label: "穿越年代" },
+        { key: "short_urban", label: "都市脑洞" }
       ]
     };
 
@@ -40,11 +47,12 @@ export const APP_JS = `
     let activeAuthTab = "login";
     let activeChannel = "anime";
     let activeSubView = "discover";
-    let activeDiscoverCol = { anime: "anime_season", movie: "movie_latest", tv: "tv_hot" };
+    let activeDiscoverCol = { anime: "anime_season", movie: "movie_latest", tv: "tv_hot", short: "short_all" };
     let discoverState = {
       anime: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
       movie: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
-      tv: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null }
+      tv: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
+      short: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null }
     };
     let rankingState = { items: [], activeUserCount: 0, totalTitles: 0, loading: false, loaded: false, error: "" };
     const discoverCache = new Map();
@@ -214,7 +222,7 @@ export const APP_JS = `
     }
 
     function getItemMediaType(item) {
-      return item.mediaType === "movie" || item.mediaType === "tv" ? item.mediaType : "anime";
+      return item.mediaType === "movie" || item.mediaType === "tv" || item.mediaType === "short" ? item.mediaType : "anime";
     }
 
     function isMovieSingleItem(item) {
@@ -510,10 +518,10 @@ export const APP_JS = `
 
       const channelForItems = isRanking ? "anime" : activeChannel;
       const channelCount = allItems.filter((x) => getItemMediaType(x) === channelForItems).length;
-      const minePrefix = channelForItems === "movie" ? "我的影单" : channelForItems === "tv" ? "我的追剧" : "我的追番";
-      document.getElementById("discoverSubTabLabel").textContent = channelForItems === "anime" ? "最新动漫" : "最新热门";
+      const minePrefix = channelForItems === "movie" ? "我的影单" : channelForItems === "tv" ? "我的追剧" : channelForItems === "short" ? "我的短剧" : "我的追番";
+      document.getElementById("discoverSubTabLabel").textContent = channelForItems === "anime" ? "最新动漫" : channelForItems === "short" ? "热门短剧" : "最新热门";
       mineSubTabLabel.textContent = currentUser ? minePrefix + " (" + channelCount + ")" : minePrefix;
-      addBtnLabel.textContent = channelForItems === "movie" ? "新增电影" : channelForItems === "tv" ? "新增剧集" : "新增番剧";
+      addBtnLabel.textContent = channelForItems === "movie" ? "新增电影" : channelForItems === "tv" ? "新增剧集" : channelForItems === "short" ? "新增短剧" : "新增番剧";
 
       document.querySelectorAll("#subViewTabs .subview-tab").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.subview === activeSubView);
@@ -738,7 +746,7 @@ export const APP_JS = `
         return;
       }
 
-      const typeLabelMap = { anime: "动漫", movie: "电影", tv: "电视剧" };
+      const typeLabelMap = { anime: "动漫", movie: "电影", tv: "电视剧", short: "短剧" };
       const savedLookup = currentUser ? buildSavedLookup() : null;
       const frag = document.createDocumentFragment();
       for (let i = 0; i < list.length; i++) {
@@ -934,7 +942,7 @@ export const APP_JS = `
         const st = discoverState[activeChannel];
         const cat = (CHANNEL_CATS[activeChannel] || []).find((c) => c.key === activeDiscoverCol[activeChannel]);
         const label = cat ? cat.label : "最新热门";
-        const chName = activeChannel === "movie" ? "电影频道" : activeChannel === "tv" ? "电视剧频道" : "动漫频道";
+        const chName = activeChannel === "movie" ? "电影频道" : activeChannel === "tv" ? "电视剧频道" : activeChannel === "short" ? "短剧频道" : "动漫频道";
         summaryLine.textContent =
           chName +
           " · " +
@@ -957,7 +965,7 @@ export const APP_JS = `
       for (const item of list) {
         totalWatched += Number(item.watched || 0);
       }
-      const unitLabel = activeChannel === "tv" ? "部剧集" : "部番剧";
+      const unitLabel = activeChannel === "tv" ? "部剧集" : activeChannel === "short" ? "部短剧" : "部番剧";
       summaryLine.textContent = "共 " + list.length + " " + unitLabel + " · 累计已看 " + totalWatched + " 集 · 云端实时保存";
     }
 
@@ -1099,7 +1107,7 @@ export const APP_JS = `
       const srcPill = document.getElementById("discoverSourcePill");
       if (srcPill) {
         const src = st.source || (st.items[0] && st.items[0].source) || "";
-        const srcLabel = src === "tmdb" ? "TMDB" : src === "cinemeta" ? "Cinemeta" : src === "bgm" ? "Bangumi" : "";
+        const srcLabel = src === "tmdb" ? "TMDB" : src === "cinemeta" ? "Cinemeta" : src === "bgm" ? "Bangumi" : src === "vod" ? "采集直连" : "";
         srcPill.className = "discover-source-pill" + (srcLabel ? " src-" + src : " hidden");
         srcPill.textContent = srcLabel;
       }
@@ -2334,7 +2342,7 @@ export const APP_JS = `
         const plat = merged.platform && !["书籍", "音乐", "游戏"].includes(merged.platform) ? " · " + merged.platform : "";
         typePill.textContent = nonVideoLabels[bgmSubjType] + plat;
       } else {
-        typePill.textContent = merged.mediaType === "anime" ? "动漫" : merged.mediaType === "tv" ? "电视剧" : "电影";
+        typePill.textContent = merged.mediaType === "anime" ? "动漫" : merged.mediaType === "tv" ? "电视剧" : merged.mediaType === "short" ? "短剧" : "电影";
       }
       badges.appendChild(typePill);
 
@@ -3690,7 +3698,7 @@ export const APP_JS = `
     }
 
     function openModal(item = null) {
-      const fallbackChannel = activeChannel === "movie" || activeChannel === "tv" ? activeChannel : "anime";
+      const fallbackChannel = activeChannel === "movie" || activeChannel === "tv" || activeChannel === "short" ? activeChannel : "anime";
       const defaultType = item ? getItemMediaType(item) : fallbackChannel;
       const defaultTotal = item ? item.total ?? 12 : defaultType === "movie" ? 1 : 12;
       document.getElementById("modalTitle").textContent = item ? "编辑条目" : "新增条目";
@@ -3745,6 +3753,7 @@ export const APP_JS = `
         { key: "anime", label: "动漫追番" },
         { key: "movie", label: "电影清单" },
         { key: "tv", label: "电视剧清单" },
+        { key: "short", label: "短剧清单" },
       ];
       const groups = ["在追", "想看", "已看完", "搁置"];
       const lines = ["# 云中TV 进度导出（" + new Date().toISOString().slice(0, 10) + "）", ""];
@@ -4029,7 +4038,7 @@ export const APP_JS = `
       if (!raw) return null;
       if (raw === "ranking") return { channel: "ranking", subView: "discover" };
       const [ch, sv] = raw.split("/");
-      if (ch === "anime" || ch === "movie" || ch === "tv") {
+      if (ch === "anime" || ch === "movie" || ch === "tv" || ch === "short") {
         const subView = sv === "mine" ? "mine" : sv === "discover" ? "discover" : null;
         return { channel: ch, subView };
       }
@@ -4306,6 +4315,7 @@ export const APP_JS = `
         }
         for (const r of results) {
           const isTmdb = r.source === "tmdb";
+          const isVod = r.source === "vod";
           const row = document.createElement("button");
           row.type = "button";
           row.className = "bgm-item";
@@ -4323,8 +4333,8 @@ export const APP_JS = `
           const t = document.createElement("div");
           t.className = "bgm-item-title";
           const srcTag = document.createElement("span");
-          srcTag.className = "meta-src-tag " + (isTmdb ? "tmdb" : "bgm");
-          srcTag.textContent = isTmdb ? "TMDB" : "BGM";
+          srcTag.className = "meta-src-tag " + (isTmdb ? "tmdb" : isVod ? "vod" : "bgm");
+          srcTag.textContent = isTmdb ? "TMDB" : isVod ? "短剧" : "BGM";
           t.append(srcTag, document.createTextNode(r.title));
           const s = document.createElement("div");
           s.className = "bgm-item-sub";
@@ -6196,7 +6206,7 @@ export const APP_JS = `
 
       if (stats?.ratingHistogram) {
         const maxCnt = Math.max(1, ...stats.ratingHistogram.map((b) => b.count));
-        html += '<div class="field-label" style="margin-bottom:6px;">评分分布 (1-10 ★ · 动漫 ' + (mt.anime || 0) + " / 电影 " + (mt.movie || 0) + " / 剧集 " + (mt.tv || 0) + ")</div>";
+        html += '<div class="field-label" style="margin-bottom:6px;">评分分布 (1-10 ★ · 动漫 ' + (mt.anime || 0) + " / 电影 " + (mt.movie || 0) + " / 剧集 " + (mt.tv || 0) + (mt.short ? " / 短剧 " + mt.short : "") + ")</div>";
         html += '<div class="stats-hist">';
         for (const b of stats.ratingHistogram) {
           const hPct = b.count > 0 ? Math.max(12, Math.round((b.count / maxCnt) * 72)) : 3;
@@ -6238,8 +6248,8 @@ export const APP_JS = `
         const recs = Array.isArray(p.recommendations) ? p.recommendations : [];
         const recsHtml = recs.length
           ? recs.map((r, idx) => {
-              const mtLabel = r.mediaType === "movie" ? "电影" : r.mediaType === "tv" ? "剧集" : "番剧";
-              const fallbackIcon = r.mediaType === "movie" ? "🎬" : r.mediaType === "tv" ? "🎞️" : "📺";
+              const mtLabel = r.mediaType === "movie" ? "电影" : r.mediaType === "tv" ? "剧集" : r.mediaType === "short" ? "短剧" : "番剧";
+              const fallbackIcon = r.mediaType === "movie" ? "🎬" : r.mediaType === "tv" ? "🎞️" : r.mediaType === "short" ? "📱" : "📺";
               const coverSrc = isSafeHttpUrl(r.cover) ? toDisplayCover(r.cover) : "";
               const coverHtml = coverSrc
                 ? '<div class="portrait-rec-cover"><img src="' + escapeHtml(coverSrc) + '" alt="" loading="lazy" referrerpolicy="no-referrer"></div>'
@@ -6294,7 +6304,7 @@ export const APP_JS = `
           if (!r) return;
           closeAnnualReview();
           if (r.tmdbId || r.bgmId) {
-            const mt = r.mediaType === "movie" || r.mediaType === "tv" ? r.mediaType : "anime";
+            const mt = r.mediaType === "movie" || r.mediaType === "tv" || r.mediaType === "short" ? r.mediaType : "anime";
             const saved = currentUser ? findSavedMatch(r.bgmId || null, r.title, mt, r.tmdbId || null) : null;
             if (saved) {
               openDetail(saved.id);
@@ -6318,7 +6328,7 @@ export const APP_JS = `
           }
           openModal(null);
           const mtSel = document.getElementById("fMediaType");
-          if (mtSel && (r.mediaType === "anime" || r.mediaType === "movie" || r.mediaType === "tv")) {
+          if (mtSel && (r.mediaType === "anime" || r.mediaType === "movie" || r.mediaType === "tv" || r.mediaType === "short")) {
             mtSel.value = r.mediaType;
           }
           const titleInp = document.getElementById("fTitle");

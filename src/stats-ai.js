@@ -12,8 +12,10 @@ export function computeDetailedStats(items, histMap = null, year = null) {
   let animeCount = 0;
   let movieCount = 0;
   let tvCount = 0;
+  let shortCount = 0;
   let animeEps = 0;
   let tvEps = 0;
+  let shortEps = 0;
   let completedMovies = 0;
   let totalEpisodes = 0;
   let ratingSum = 0;
@@ -28,9 +30,10 @@ export function computeDetailedStats(items, histMap = null, year = null) {
 
   for (const it of list) {
     if (!it) continue;
-    const mt = it.mediaType === "movie" || it.mediaType === "tv" ? it.mediaType : "anime";
+    const mt = it.mediaType === "movie" || it.mediaType === "tv" || it.mediaType === "short" ? it.mediaType : "anime";
     if (mt === "movie") movieCount++;
     else if (mt === "tv") tvCount++;
+    else if (mt === "short") shortCount++;
     else animeCount++;
 
     if (it.status === "在追") watching++;
@@ -44,6 +47,8 @@ export function computeDetailedStats(items, histMap = null, year = null) {
       if (it.status === "已看完" || ep > 0) completedMovies++;
     } else if (mt === "tv") {
       tvEps += ep;
+    } else if (mt === "short") {
+      shortEps += ep;
     } else {
       animeEps += ep;
     }
@@ -76,7 +81,7 @@ export function computeDetailedStats(items, histMap = null, year = null) {
     }
   }
 
-  const estimatedHours = Math.round(((animeEps * 24 + tvEps * 45 + completedMovies * 110) / 60) * 10) / 10;
+  const estimatedHours = Math.round(((animeEps * 24 + tvEps * 45 + shortEps * 2 + completedMovies * 110) / 60) * 10) / 10;
   const avgRating = ratedCount > 0 ? Math.round((ratingSum / ratedCount) * 10) / 10 : null;
   const topTags = [...tagCounts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
@@ -140,7 +145,7 @@ export function computeDetailedStats(items, histMap = null, year = null) {
       avgRating,
       ratedCount,
     },
-    byMediaType: { anime: animeCount, movie: movieCount, tv: tvCount },
+    byMediaType: { anime: animeCount, movie: movieCount, tv: tvCount, short: shortCount },
     ratingHistogram: ratingBuckets,
     topTags,
     rewatched: rewatched.slice(0, 6),
@@ -226,7 +231,7 @@ function toRecommendationEntry(base, reason, fallbackMediaType = "anime") {
   const tmdbId = Number(base.tmdbId) || 0;
   const bgmId = Number(base.bgmId) || 0;
   if (!tmdbId && !bgmId) return null;
-  const mt = base.mediaType === "movie" || base.mediaType === "tv" || base.mediaType === "anime"
+  const mt = base.mediaType === "movie" || base.mediaType === "tv" || base.mediaType === "short" || base.mediaType === "anime"
     ? base.mediaType
     : fallbackMediaType;
   const tmdbType = tmdbId ? (base.tmdbType === "movie" ? "movie" : "tv") : "";

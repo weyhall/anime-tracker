@@ -33,7 +33,7 @@ export const RESERVED_USERNAMES = new Set([
   "owner",
 ]);
 export const VALID_STATUSES = ["在追", "想看", "已看完", "搁置"];
-export const VALID_MEDIA_TYPES = ["anime", "movie", "tv"];
+export const VALID_MEDIA_TYPES = ["anime", "movie", "tv", "short"];
 export const BGM_UA = "anime-tracker/1.0 (https://tv.1007.us.ci)";
 export const DOUBAN_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
@@ -54,6 +54,11 @@ export const DISCOVER_COLLECTIONS = {
   tv_domestic: { mediaType: "tv", label: "国产剧" },
   tv_jp: { mediaType: "tv", label: "日剧" },
   tv_kr: { mediaType: "tv", label: "韩剧" },
+  short_all: { mediaType: "short", label: "短剧大全" },
+  short_rev: { mediaType: "short", label: "反转爽文" },
+  short_ancient: { mediaType: "short", label: "古装仙侠" },
+  short_time: { mediaType: "short", label: "穿越年代" },
+  short_urban: { mediaType: "short", label: "都市脑洞" },
 };
 
 // ---------------------------------------------------------------------------

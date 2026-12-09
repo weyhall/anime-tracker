@@ -104,6 +104,6 @@ jobs:
             - 默认启用 ExoPlayer 硬件解码并支持「自动 / Exo软解 / 系统内核 / Exo硬解」多引擎回退与遥控器 `0` 键实时切换
             - 内置 BouncyCastle TLS 1.2 + 现代 CA 根证书包，兼容老版本 Android 5 盒子安全访问 Cloudflare HTTPS 与各媒体 CDN
             - 同步更新无广视频采集站与自定义 IPTV 直播（支持 M3U/M3U8/中文 `#genre#` TXT 源、多线路自动合并、上下换台与左右换源）
-            - 发现页支持 15 个全量榜单子分类及多页加载更多（默认 60 部起，上限 300 部）
+            - 发现页支持动漫 / 电影 / 剧集 / 热门短剧（短剧大全 / 反转爽文 / 古装仙侠 / 穿越年代 / 都市脑洞）全量榜单分类及多页加载更多（默认 60 部起，上限 300 部）
           files: dist/yunzhong-tv-v${{ env.APP_VERSION }}-android5.apk
           fail_on_unmatched_files: true

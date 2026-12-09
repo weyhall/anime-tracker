@@ -1001,7 +1001,7 @@ export async function computeCommunityRankings(env, refresh = false) {
     for (const item of items) {
       if (!item || (item.status !== "在追" && item.status !== "想看")) continue;
       const mediaType =
-        item.mediaType === "movie" || item.mediaType === "tv" ? item.mediaType : "anime";
+        item.mediaType === "movie" || item.mediaType === "tv" || item.mediaType === "short" ? item.mediaType : "anime";
       const normTitle = normalizeRankTitle(item.title);
       if (!normTitle) continue;
       const titleKey = `${mediaType}:${normTitle}`;

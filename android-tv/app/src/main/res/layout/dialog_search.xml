@@ -9,7 +9,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="输入番剧 / 电影 / 剧集名称"
+        android:text="输入番剧 / 电影 / 剧集 / 短剧名称"
         android:textColor="@color/tv_muted"
         android:textSize="12sp" />
 
@@ -52,6 +52,14 @@
             android:layout_height="wrap_content"
             android:layout_marginLeft="16dp"
             android:text="剧集"
+            android:textColor="@color/tv_text" />
+
+        <RadioButton
+            android:id="@+id/rbShort"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="16dp"
+            android:text="短剧"
             android:textColor="@color/tv_text" />
     </RadioGroup>
 </LinearLayout>

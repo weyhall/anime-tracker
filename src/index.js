@@ -70,9 +70,11 @@ import {
   fetchBgmDiscoverDetail,
   fetchBgmDiscoverList,
   fetchCinemetaDetail,
+  fetchShortDramaDiscoverList,
   fetchTmdbDetail,
   fetchTmdbDiscoverList,
   fetchTmdbSeries,
+  fetchVodDiscoverDetail,
   handlePosterProxy,
   mapBangumiCollectionToItem,
   mergeBgmMetadata,
@@ -84,6 +86,7 @@ import {
   safeJsonForScript,
   searchBgm,
   searchPlaySources,
+  searchShortDramas,
   searchTmdb,
   tmdbFetch,
 } from "./core.js";
@@ -516,10 +519,12 @@ export default {
         const count = sanitizeInt(url.searchParams.get("count"), 18, 1, 30);
         const refresh = Boolean(user) && url.searchParams.get("refresh") === "1";
         const rt = await resolveTmdbRuntime(env);
-        const useTmdb = rt.useTmdbFor(colMeta.mediaType);
+        const isShort = colMeta.mediaType === "short";
+        const useTmdb = !isShort && rt.useTmdbFor(colMeta.mediaType);
+        const srcTag = isShort ? "vod" : useTmdb ? "tmdb" : "bgm";
         const edgeCache = typeof caches !== "undefined" ? caches.default : null;
         const edgeKey = new Request(
-          `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}&src=${useTmdb ? "tmdb" : "bgm"}`
+          `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}&src=${srcTag}`
         );
         if (!refresh && edgeCache) {
           const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
@@ -527,14 +532,16 @@ export default {
         }
         try {
           let data = null;
-          if (useTmdb) {
+          if (isShort) {
+            data = await fetchShortDramaDiscoverList(env, collection, colMeta, start, count, refresh);
+          } else if (useTmdb) {
             try {
               data = await fetchTmdbDiscoverList(env, collection, colMeta, start, count, refresh);
             } catch {
               data = null;
             }
           }
-          if (!data) {
+          if (!data && !isShort) {
             data = await fetchBgmDiscoverList(env, collection, start, count, refresh);
           }
           const bodyStr = JSON.stringify(data);
@@ -573,7 +580,7 @@ export default {
       if (pathname === "/api/discover/detail" && method === "GET") {
         const kind = (url.searchParams.get("kind") || "").trim();
         const id = (url.searchParams.get("id") || "").trim();
-        if (!VALID_MEDIA_TYPES.includes(kind) || !/^(\d+|tt\d+|tmdb:(?:movie|tv):\d+)$/i.test(id)) {
+        if (!VALID_MEDIA_TYPES.includes(kind) || !/^(\d+|tt\d+|tmdb:(?:movie|tv):\d+|vod:[a-z0-9]+:\d+)$/i.test(id)) {
           return jsonResponse({ error: "无效的影视参数" }, 400);
         }
         const edgeCache = typeof caches !== "undefined" ? caches.default : null;
@@ -586,11 +593,14 @@ export default {
         }
         try {
           const tmdbMatch = /^tmdb:(movie|tv):(\d+)$/i.exec(id);
+          const vodMatch = /^vod:([a-z0-9]+):(\d+)$/i.exec(id);
           const detail = tmdbMatch
             ? await fetchTmdbDetail(env, kind, tmdbMatch[1].toLowerCase(), Number(tmdbMatch[2]))
-            : /^tt\d+$/i.test(id)
-              ? await fetchCinemetaDetail(env, kind, id)
-              : await fetchBgmDiscoverDetail(env, kind, id);
+            : vodMatch
+              ? await fetchVodDiscoverDetail(env, kind, vodMatch[1].toLowerCase(), Number(vodMatch[2]))
+              : /^tt\d+$/i.test(id)
+                ? await fetchCinemetaDetail(env, kind, id)
+                : await fetchBgmDiscoverDetail(env, kind, id);
           const bodyStr = JSON.stringify(detail);
           const cacheHeader = "public, max-age=600, stale-while-revalidate=3600";
           if (detail && detail.title && edgeCache) {
@@ -1202,6 +1212,14 @@ export default {
         }
         const wantTmdb = source === "tmdb" || (source === "auto" && rt.useTmdbFor(mt));
         try {
+          if (mt === "short") {
+            const results = await searchShortDramas(env, q, 10);
+            return jsonResponse({
+              results,
+              provider: "vod",
+              tmdbConfigured: rt.configured,
+            });
+          }
           if (wantTmdb) {
             try {
               const tmdbResults = await searchTmdb(env, q, 6, mt);

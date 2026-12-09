@@ -152,6 +152,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <button type="button" class="channel-tab active" data-channel="anime">动漫追番</button>
         <button type="button" class="channel-tab" data-channel="movie">最新电影</button>
         <button type="button" class="channel-tab" data-channel="tv">最新电视剧</button>
+        <button type="button" class="channel-tab" data-channel="short">热门短剧</button>
         <button type="button" class="channel-tab" data-channel="ranking">站内排行</button>
       </div>
       <div id="subViewTabs" class="subview-tabs">
@@ -196,6 +197,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
             <button type="button" class="filter-chip" data-rank-type="anime">动漫</button>
             <button type="button" class="filter-chip" data-rank-type="movie">电影</button>
             <button type="button" class="filter-chip" data-rank-type="tv">电视剧</button>
+            <button type="button" class="filter-chip" data-rank-type="short">短剧</button>
           </div>
         </div>
         <div class="ranking-tools">
@@ -264,6 +266,10 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
     <button type="button" class="dock-btn" data-channel="tv">
       <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
       <span>剧集</span>
+    </button>
+    <button type="button" class="dock-btn" data-channel="short">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><polygon points="10.5 9.5 15.5 12 10.5 14.5 10.5 9.5"/></svg>
+      <span>短剧</span>
     </button>
     <button type="button" class="dock-btn" data-channel="ranking">
       <svg class="ico" viewBox="0 0 24 24"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2z"/></svg>
@@ -482,6 +488,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <option value="anime">动漫</option>
               <option value="movie">电影</option>
               <option value="tv">电视剧</option>
+              <option value="short">短剧</option>
             </select>
           </div>
           <div class="form-field">

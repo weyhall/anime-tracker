@@ -1397,6 +1397,11 @@ export const APP_CSS = `
       color: var(--green);
       border-color: rgba(5, 150, 105, 0.2);
     }
+    .discover-source-pill.src-vod {
+      background: rgba(245, 158, 11, 0.14);
+      color: #d97706;
+      border-color: rgba(245, 158, 11, 0.28);
+    }
     .discover-notice {
       display: flex;
       align-items: center;
@@ -3438,7 +3443,7 @@ export const APP_CSS = `
 
       .mobile-dock {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(5, 1fr);
         gap: 4px;
         position: fixed;
         left: 14px;

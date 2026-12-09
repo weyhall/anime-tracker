@@ -29,9 +29,11 @@ public class MainActivity extends Activity {
     private static final String NAV_MY_ANIME = "my_anime";
     private static final String NAV_MY_MOVIE = "my_movie";
     private static final String NAV_MY_TV = "my_tv";
+    private static final String NAV_MY_SHORT = "my_short";
     private static final String NAV_DISC_ANIME_HOT = "anime_hot";
     private static final String NAV_DISC_MOVIE = "movie_latest";
     private static final String NAV_DISC_TV = "tv_hot";
+    private static final String NAV_DISC_SHORT = "short_all";
     private static final String NAV_CALENDAR = "calendar";
     private static final String NAV_IPTV = "iptv";
     private static final String NAV_SEARCH = "search";
@@ -175,7 +177,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateUserLabel();
-        if (NAV_MY_ANIME.equals(currentNav) || NAV_MY_MOVIE.equals(currentNav) || NAV_MY_TV.equals(currentNav)) {
+        if (NAV_MY_ANIME.equals(currentNav) || NAV_MY_MOVIE.equals(currentNav) || NAV_MY_TV.equals(currentNav) || NAV_MY_SHORT.equals(currentNav)) {
             loadCurrentNav();
         } else if (NAV_IPTV.equals(currentNav) && !cachedIptvAll.isEmpty()) {
             renderIptvGroupsBar();
@@ -211,10 +213,20 @@ public class MainActivity extends Activity {
     private static boolean isDiscoverNav(String nav) {
         return NAV_DISC_ANIME_HOT.equals(nav)
                 || NAV_DISC_MOVIE.equals(nav)
-                || NAV_DISC_TV.equals(nav);
+                || NAV_DISC_TV.equals(nav)
+                || NAV_DISC_SHORT.equals(nav);
     }
 
     private List<SubCollection> getSubCollections(String nav) {
+        if (NAV_DISC_SHORT.equals(nav)) {
+            return Arrays.asList(
+                    new SubCollection("short_all", "短剧大全"),
+                    new SubCollection("short_rev", "反转爽文"),
+                    new SubCollection("short_ancient", "古装仙侠"),
+                    new SubCollection("short_time", "穿越年代"),
+                    new SubCollection("short_urban", "都市脑洞")
+            );
+        }
         if (NAV_DISC_MOVIE.equals(nav)) {
             return Arrays.asList(
                     new SubCollection("movie_latest", "最新热映"),
@@ -248,9 +260,11 @@ public class MainActivity extends Activity {
                 new NavEntry(NAV_MY_ANIME, "我的追番"),
                 new NavEntry(NAV_MY_MOVIE, "我的电影"),
                 new NavEntry(NAV_MY_TV, "我的剧集"),
+                new NavEntry(NAV_MY_SHORT, "我的短剧"),
                 new NavEntry(NAV_DISC_ANIME_HOT, "热门番剧"),
                 new NavEntry(NAV_DISC_MOVIE, "最新电影"),
                 new NavEntry(NAV_DISC_TV, "热播剧集"),
+                new NavEntry(NAV_DISC_SHORT, "热门短剧"),
                 new NavEntry(NAV_CALENDAR, "放送日历"),
                 new NavEntry(NAV_IPTV, "IPTV 直播"),
                 new NavEntry(NAV_SEARCH, "搜索影视"),
@@ -297,7 +311,7 @@ public class MainActivity extends Activity {
             showSearchDialog();
             return;
         }
-        if ((NAV_MY_ANIME.equals(key) || NAV_MY_MOVIE.equals(key) || NAV_MY_TV.equals(key)) && !api.isLoggedInHint()) {
+        if ((NAV_MY_ANIME.equals(key) || NAV_MY_MOVIE.equals(key) || NAV_MY_TV.equals(key) || NAV_MY_SHORT.equals(key)) && !api.isLoggedInHint()) {
             Toast.makeText(this, "请先登录查看个人片单", Toast.LENGTH_SHORT).show();
             showAccountDialog();
             return;
@@ -310,6 +324,9 @@ public class MainActivity extends Activity {
             } else if (NAV_DISC_TV.equals(key)) {
                 activeDiscoverCollection = "tv_hot";
                 activeDiscoverLabel = "综合热播";
+            } else if (NAV_DISC_SHORT.equals(key)) {
+                activeDiscoverCollection = "short_all";
+                activeDiscoverLabel = "短剧大全";
             } else {
                 activeDiscoverCollection = "anime_hot";
                 activeDiscoverLabel = "年度热门";
@@ -350,9 +367,9 @@ public class MainActivity extends Activity {
 
         switchGridMode(false);
 
-        if (NAV_MY_ANIME.equals(currentNav) || NAV_MY_MOVIE.equals(currentNav) || NAV_MY_TV.equals(currentNav)) {
-            final String mt = NAV_MY_MOVIE.equals(currentNav) ? "movie" : NAV_MY_TV.equals(currentNav) ? "tv" : "anime";
-            tvPageTitle.setText(NAV_MY_MOVIE.equals(currentNav) ? "我的电影" : NAV_MY_TV.equals(currentNav) ? "我的剧集" : "我的追番");
+        if (NAV_MY_ANIME.equals(currentNav) || NAV_MY_MOVIE.equals(currentNav) || NAV_MY_TV.equals(currentNav) || NAV_MY_SHORT.equals(currentNav)) {
+            final String mt = NAV_MY_MOVIE.equals(currentNav) ? "movie" : NAV_MY_TV.equals(currentNav) ? "tv" : NAV_MY_SHORT.equals(currentNav) ? "short" : "anime";
+            tvPageTitle.setText(NAV_MY_MOVIE.equals(currentNav) ? "我的电影" : NAV_MY_TV.equals(currentNav) ? "我的剧集" : NAV_MY_SHORT.equals(currentNav) ? "我的短剧" : "我的追番");
             api.fetchMyItems(mt, new ApiClient.Callback<List<Models.MediaItem>>() {
                 @Override
                 public void onSuccess(List<Models.MediaItem> result) {
@@ -832,6 +849,7 @@ public class MainActivity extends Activity {
                         String mt = "anime";
                         if (checkedId == R.id.rbMovie) mt = "movie";
                         else if (checkedId == R.id.rbTv) mt = "tv";
+                        else if (checkedId == R.id.rbShort) mt = "short";
                         currentNav = NAV_SEARCH;
                         lastSearchQuery = q;
                         lastSearchChannel = mt;

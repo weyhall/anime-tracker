@@ -114,7 +114,7 @@ public class DetailActivity extends Activity {
         if (item.subjectType == 1) meta.add("书籍" + (item.platform.isEmpty() ? "" : " · " + item.platform));
         else if (item.subjectType == 3) meta.add("音乐");
         else if (item.subjectType == 4) meta.add("游戏");
-        else meta.add("movie".equals(item.mediaType) ? "电影" : "tv".equals(item.mediaType) ? "剧集" : "动漫");
+        else meta.add("movie".equals(item.mediaType) ? "电影" : "tv".equals(item.mediaType) ? "剧集" : "short".equals(item.mediaType) ? "短剧" : "动漫");
 
         if (item.airDate != null && !item.airDate.isEmpty()) {
             String pfx = item.subjectType == 1 ? "出版 " : (item.subjectType == 3 || item.subjectType == 4) ? "发售 " : "movie".equals(item.mediaType) ? "上映 " : "首播 ";

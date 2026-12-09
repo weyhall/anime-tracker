@@ -194,6 +194,257 @@ export async function searchPlaySources(env, keyword, refresh = false) {
   return payload;
 }
 
+const SHORT_DRAMA_SPECS = {
+  short_all: {
+    primary: { sourceKey: "bfzy", typeId: 58 },
+    fallbacks: [{ sourceKey: "ryzy", typeId: 46 }, { sourceKey: "lzzy", typeId: 46 }],
+  },
+  short_rev: {
+    primary: { sourceKey: "bfzy", typeId: 62 },
+    fallbacks: [{ sourceKey: "ryzy", typeId: 46 }],
+  },
+  short_ancient: {
+    primary: { sourceKey: "bfzy", typeId: 66 },
+    fallbacks: [{ sourceKey: "lzzy", typeId: 46 }],
+  },
+  short_time: {
+    primary: { sourceKey: "bfzy", typeId: 60 },
+    fallbacks: [{ sourceKey: "ryzy", typeId: 46 }],
+  },
+  short_urban: {
+    primary: { sourceKey: "bfzy", typeId: 65 },
+    fallbacks: [{ sourceKey: "lzzy", typeId: 46 }],
+  },
+};
+
+function stripHtmlTags(raw) {
+  return String(raw || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normalizeVodDiscoverItem(row, sourceKey, mediaType = "short") {
+  if (!row || !row.vod_id || !row.vod_name) return null;
+  const groups = parsePlayEpisodes(row.vod_play_url);
+  const eps = groups.length > 0 ? Math.max(...groups.map((g) => g.length)) : 1;
+  const rawTags = [
+    row.type_name,
+    row.vod_remarks,
+    ...String(row.vod_class || "").split(/[,，/\s]+/),
+  ];
+  const tags = [];
+  const seenTag = new Set();
+  for (const t of rawTags) {
+    const clean = sanitizeText(t || "", 24);
+    if (!clean || seenTag.has(clean)) continue;
+    seenTag.add(clean);
+    tags.push(clean);
+    if (tags.length >= 4) break;
+  }
+  let cleanSummary = stripHtmlTags(row.vod_content || row.vod_blurb || "");
+  if (cleanSummary === "暂无剧情介绍") cleanSummary = "";
+  const rawYear = String(row.vod_year || "").trim();
+  const airDate = sanitizeText(
+    rawYear && rawYear !== "0" ? rawYear : String(row.vod_time || "").slice(0, 10),
+    30
+  );
+  return {
+    source: "vod",
+    sourceId: `vod:${sourceKey}:${row.vod_id}`,
+    mediaType,
+    title: sanitizeText(row.vod_name || "", 120),
+    originalTitle: sanitizeText(row.vod_sub || "", 150),
+    cover: sanitizeCover(String(row.vod_pic || "").replace(/^http:\/\//i, "https://")),
+    airDate,
+    score: sanitizeRating(row.vod_score, 0),
+    eps,
+    episodesCount: eps,
+    tags,
+    genres: tags,
+    studio: sanitizeText(row.vod_area || row.type_name || "", 80),
+    directors: sanitizeText(row.vod_director || "", 120),
+    actors: sanitizeText(row.vod_actor || "", 160),
+    summary: sanitizeText(cleanSummary, 1200),
+    remarks: sanitizeText(row.vod_remarks || "", 40),
+  };
+}
+
+export async function fetchShortDramaDiscoverList(env, collection, meta, start = 0, count = 18, refresh = false) {
+  const spec = SHORT_DRAMA_SPECS[collection] || SHORT_DRAMA_SPECS.short_all;
+  const cacheKey = `cache_short_list_v1_${collection}_${start}_${count}`;
+  let staleEntry = null;
+  if (env.ANIME_KV) {
+    const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
+    if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+      if (!refresh && Date.now() - Number(cached.fetchedAt || 0) < 1800 * 1000) {
+        return cached.data || cached;
+      }
+      staleEntry = cached.data || cached;
+    }
+  }
+
+  const pageSize = 20;
+  const firstPage = Math.floor(start / pageSize) + 1;
+  const lastPage = Math.floor((start + Math.max(1, count) - 1) / pageSize) + 1;
+  const pageNums = [];
+  for (let p = firstPage; p <= lastPage; p++) pageNums.push(p);
+
+  const candidates = [spec.primary, ...(spec.fallbacks || [])];
+  let lastErr = null;
+  for (const cand of candidates) {
+    const src = PLAY_SOURCES.find((s) => s.key === cand.sourceKey && s.enabled);
+    if (!src) continue;
+    try {
+      const responses = await Promise.all(
+        pageNums.map(async (pg) => {
+          const apiUrl = `${src.api}?ac=videolist&t=${cand.typeId}&pg=${pg}`;
+          const res = await fetch(apiUrl, {
+            headers: {
+              "User-Agent": DOUBAN_UA,
+              Accept: "application/json, text/plain, */*",
+            },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!res.ok) throw new Error(`短剧采集站返回 ${res.status}`);
+          return res.json();
+        })
+      );
+      const combined = [];
+      const seenIds = new Set();
+      let totalResults = 0;
+      for (const r of responses) {
+        if (Number(r?.total || 0) > totalResults) totalResults = Number(r.total);
+        for (const raw of Array.isArray(r?.list) ? r.list : []) {
+          const item = normalizeVodDiscoverItem(raw, src.key, meta?.mediaType || "short");
+          if (!item || seenIds.has(item.sourceId)) continue;
+          seenIds.add(item.sourceId);
+          combined.push(item);
+        }
+      }
+      const offsetInFirst = start - (firstPage - 1) * pageSize;
+      const items = combined.slice(offsetInFirst, offsetInFirst + count);
+      if (items.length > 0) {
+        const payload = {
+          collection,
+          label: meta?.label || "短剧大全",
+          mediaType: "short",
+          source: "vod",
+          start,
+          count,
+          total: totalResults || items.length,
+          items,
+        };
+        if (env.ANIME_KV) {
+          await env.ANIME_KV.put(
+            cacheKey,
+            JSON.stringify({ fetchedAt: Date.now(), data: payload }),
+            { expirationTtl: 1800 }
+          ).catch(() => {});
+        }
+        return payload;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (staleEntry && Array.isArray(staleEntry.items) && staleEntry.items.length > 0) {
+    return {
+      ...staleEntry,
+      stale: true,
+      sourceNote: "采集源临时波动，当前展示历史缓存",
+    };
+  }
+  throw lastErr || new Error("短剧列表加载失败");
+}
+
+export async function fetchVodDiscoverDetail(env, kind, sourceKey, vodId) {
+  if (!VALID_MEDIA_TYPES.includes(kind)) {
+    throw new Error("无效的影视类型");
+  }
+  const src = PLAY_SOURCES.find((s) => s.key === sourceKey);
+  const id = sanitizePositiveIntOrNull(vodId);
+  if (!src || !id) {
+    throw new Error("无效的短剧源或条目 ID");
+  }
+  const cacheKey = `cache_vod_detail_v1_${sourceKey}_${id}`;
+  if (env.ANIME_KV) {
+    const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
+    if (cached && cached.sourceId) {
+      return { ...cached, mediaType: kind };
+    }
+  }
+  const res = await fetch(`${src.api}?ac=detail&ids=${id}`, {
+    headers: {
+      "User-Agent": DOUBAN_UA,
+      Accept: "application/json, text/plain, */*",
+    },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!res.ok) {
+    throw new Error(`短剧详情请求失败 (${res.status})`);
+  }
+  const json = await res.json();
+  const row = Array.isArray(json?.list) ? json.list[0] : null;
+  const detail = normalizeVodDiscoverItem(row, sourceKey, kind);
+  if (!detail) {
+    throw new Error("未找到短剧详情");
+  }
+  if (env.ANIME_KV) {
+    await env.ANIME_KV.put(cacheKey, JSON.stringify(detail), { expirationTtl: 86400 }).catch(() => {});
+  }
+  return detail;
+}
+
+export async function searchShortDramas(env, keyword, limit = 12) {
+  const kw = String(keyword || "").trim();
+  if (!kw) return [];
+  const searchSources = PLAY_SOURCES.filter((s) => s.enabled && (s.key === "bfzy" || s.key === "ryzy"));
+  const settled = await Promise.all(
+    searchSources.map(async (src) => {
+      try {
+        const res = await fetch(`${src.api}?ac=videolist&wd=${encodeURIComponent(kw)}&pg=1`, {
+          headers: {
+            "User-Agent": DOUBAN_UA,
+            Accept: "application/json, text/plain, */*",
+          },
+          signal: AbortSignal.timeout(6500),
+        });
+        if (!res.ok) return [];
+        const json = await res.json();
+        return (Array.isArray(json?.list) ? json.list : []).map((row) => ({
+          row,
+          sourceKey: src.key,
+          typeName: String(row?.type_name || ""),
+        }));
+      } catch {
+        return [];
+      }
+    })
+  );
+  const allRows = settled.flat();
+  const shortTypeRe = /(短剧|爽文|仙侠|都市|穿越|言情|总裁|民国|漫剧|脑洞)/i;
+  const preferred = allRows.filter((x) => shortTypeRe.test(x.typeName));
+  const pool = preferred.length > 0 ? preferred : allRows;
+  const out = [];
+  const seenTitles = new Set();
+  for (const entry of pool) {
+    const item = normalizeVodDiscoverItem(entry.row, entry.sourceKey, "short");
+    if (!item || !item.title) continue;
+    const norm = normalizeTitleForMatch(item.title) || item.title;
+    if (seenTitles.has(norm)) continue;
+    seenTitles.add(norm);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 
 export function extractInfoboxField(infobox, keys, maxItems = 2, maxLen = 100) {
   if (!Array.isArray(infobox)) return "";
