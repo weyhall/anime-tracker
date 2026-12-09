@@ -2552,6 +2552,8 @@ export const APP_JS = `
     const PLAY_PROGRESS_LS = "anime_play_progress_v1";
     const PLAY_SEEN_PREFIX = "anime_ep_seen_v1:";
     const PLAY_RATE_LS = "anime_play_rate_v1";
+    const PLAY_ACTIVE_TAB_LS = "anime_play_active_tab_v1";
+    const PLAY_TAB_ID = "tab_" + Math.random().toString(36).slice(2) + "_" + Date.now();
     const VALID_PLAY_RATES = [0.75, 1, 1.25, 1.5, 2];
 
     function readSavedPlayRate() {
@@ -2567,11 +2569,65 @@ export const APP_JS = `
     let hlsInstance = null;
     let onPlayFatal = null; // 致命错误的兜底回调（自动切源 / 连播）
     let playSearchSeq = 0; // 防止旧请求覆盖新会话
+    let playUrlSeq = 0; // 防止异步 loadHlsLib() 后旧播放覆盖当前播放
+    let pendingSeekHandler = null;
+    let playBroadcastCh = null;
+    let crossTabListenersBound = false;
     let playStallTimer = null;
     let epListReversed = false;
     let currentPlayRate = readSavedPlayRate();
     let progressSaveTimer = null;
     let remoteProgressSyncTimer = null;
+
+    function pauseForOtherTab() {
+      clearPlayStallTimer();
+      const video = document.getElementById("dplayerVideo");
+      if (video && !video.paused) {
+        try { video.pause(); } catch {}
+        const tip = document.getElementById("dplayerTip");
+        if (tip) {
+          tip.textContent = "已在其他标签页开始播放，当前页面已自动暂停";
+          tip.classList.remove("error");
+        }
+      }
+    }
+
+    function ensurePlayBroadcastChannel() {
+      if (playBroadcastCh || typeof BroadcastChannel !== "function") return playBroadcastCh;
+      try {
+        playBroadcastCh = new BroadcastChannel("anime_tracker_play_v1");
+        playBroadcastCh.onmessage = (ev) => {
+          const msg = ev && ev.data;
+          if (msg && msg.type === "play" && msg.tabId !== PLAY_TAB_ID) {
+            pauseForOtherTab();
+          }
+        };
+      } catch {}
+      return playBroadcastCh;
+    }
+
+    function bindCrossTabPlayLock() {
+      if (crossTabListenersBound) return;
+      crossTabListenersBound = true;
+      ensurePlayBroadcastChannel();
+      window.addEventListener("storage", (ev) => {
+        if (ev.key === PLAY_ACTIVE_TAB_LS && ev.newValue && !String(ev.newValue).startsWith(PLAY_TAB_ID + ":")) {
+          pauseForOtherTab();
+        }
+      });
+      window.addEventListener("pagehide", () => {
+        if (playSession) teardownPlayer();
+      });
+    }
+
+    function notifyOtherTabsPlaying() {
+      bindCrossTabPlayLock();
+      const ch = ensurePlayBroadcastChannel();
+      if (ch) {
+        try { ch.postMessage({ type: "play", tabId: PLAY_TAB_ID, ts: Date.now() }); } catch {}
+      }
+      try { localStorage.setItem(PLAY_ACTIVE_TAB_LS, PLAY_TAB_ID + ":" + Date.now()); } catch {}
+    }
 
     function applyPlayRate(rate) {
       const next = VALID_PLAY_RATES.includes(Number(rate)) ? Number(rate) : 1;
@@ -2816,6 +2872,7 @@ export const APP_JS = `
     }
 
     function destroyPlayer() {
+      playUrlSeq++;
       clearPlayStallTimer();
       onPlayFatal = null;
       if (hlsInstance) {
@@ -2824,9 +2881,15 @@ export const APP_JS = `
       }
       const v = document.getElementById("dplayerVideo");
       if (v) {
+        if (pendingSeekHandler) {
+          try { v.removeEventListener("loadedmetadata", pendingSeekHandler); } catch {}
+          pendingSeekHandler = null;
+        }
         try { v.pause(); } catch {}
         v.removeAttribute("src");
         v.load();
+      } else {
+        pendingSeekHandler = null;
       }
     }
 
@@ -2859,20 +2922,26 @@ export const APP_JS = `
       setOverlay("正在加载视频…", false, true);
 
       destroyPlayer();
+      const mySeq = ++playUrlSeq;
+      notifyOtherTabsPlaying();
       onPlayFatal = fatalHandler;
       const isM3u8 = /\\.m3u8(\\?|$)/i.test(url);
       const seekTo = Number(startAt) || 0;
 
       const attachSeek = () => {
+        pendingSeekHandler = null;
+        if (mySeq !== playUrlSeq) return;
         if (seekTo > 3) {
           try { video.currentTime = seekTo; } catch {}
         }
         try { video.playbackRate = currentPlayRate; } catch {}
       };
 
+      pendingSeekHandler = attachSeek;
       video.addEventListener("loadedmetadata", attachSeek, { once: true });
 
       playStallTimer = setTimeout(() => {
+        if (mySeq !== playUrlSeq) return;
         if (video.readyState < 2 && typeof onPlayFatal === "function") {
           const fn = onPlayFatal;
           onPlayFatal = null;
@@ -2883,6 +2952,7 @@ export const APP_JS = `
       if (isM3u8) {
         try {
           const Hls = await loadHlsLib();
+          if (mySeq !== playUrlSeq) return;
           if (Hls.isSupported()) {
             let mediaRecovered = false;
             hlsInstance = new Hls({
@@ -2902,9 +2972,11 @@ export const APP_JS = `
             hlsInstance.loadSource(url);
             hlsInstance.attachMedia(video);
             hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (mySeq !== playUrlSeq) return;
               setOverlay("正在缓冲…", false, true);
             });
             hlsInstance.on(Hls.Events.ERROR, (_evt, data) => {
+              if (mySeq !== playUrlSeq) return;
               if (!data?.fatal) return;
               if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered && hlsInstance) {
                 mediaRecovered = true;
@@ -2932,6 +3004,7 @@ export const APP_JS = `
             return;
           }
         } catch (err) {
+          if (mySeq !== playUrlSeq) return;
           clearPlayStallTimer();
           setOverlay(err.message, true, false);
           return;
@@ -2940,6 +3013,7 @@ export const APP_JS = `
         video.src = url;
       }
 
+      if (mySeq !== playUrlSeq) return;
       try {
         await video.play();
       } catch {
@@ -3254,6 +3328,7 @@ export const APP_JS = `
     function bindPlayerEvents() {
       if (playerEventsBound) return;
       playerEventsBound = true;
+      bindCrossTabPlayLock();
       const video = document.getElementById("dplayerVideo");
 
       const onReady = () => {
@@ -3281,6 +3356,7 @@ export const APP_JS = `
         }
       };
       video.addEventListener("play", () => {
+        notifyOtherTabsPlaying();
         try { video.playbackRate = currentPlayRate; } catch {}
       });
       video.addEventListener("playing", dismissOverlay);
