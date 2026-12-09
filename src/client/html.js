@@ -334,6 +334,24 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                 <button type="button" id="dplayerRestartBtn" class="ghost-btn">从头开始</button>
               </div>
             </div>
+            <div id="dplayerToolbar" class="dplayer-toolbar">
+              <div class="dplayer-tool-group">
+                <button type="button" id="dplayerPrevBtn" class="dplayer-tool-btn" title="上一集">上一集</button>
+                <button type="button" id="dplayerNextBtn" class="dplayer-tool-btn" title="下一集 (N)">下一集</button>
+                <div id="dplayerSpeedGroup" class="dplayer-speed-group" aria-label="播放倍速">
+                  <button type="button" class="dplayer-speed-btn" data-rate="0.75">0.75x</button>
+                  <button type="button" class="dplayer-speed-btn active" data-rate="1">1x</button>
+                  <button type="button" class="dplayer-speed-btn" data-rate="1.25">1.25x</button>
+                  <button type="button" class="dplayer-speed-btn" data-rate="1.5">1.5x</button>
+                  <button type="button" class="dplayer-speed-btn" data-rate="2">2x</button>
+                </div>
+                <button type="button" id="dplayerPipBtn" class="dplayer-tool-btn hidden" title="画中画">画中画</button>
+              </div>
+              <div class="dplayer-tool-group">
+                <button type="button" id="dplayerRefreshSrcBtn" class="dplayer-tool-btn" title="重新搜索最新片源">刷新源</button>
+                <button type="button" id="dplayerReverseBtn" class="dplayer-tool-btn" title="切换选集正序/倒序">倒序</button>
+              </div>
+            </div>
             <div class="dplayer-row">
               <span class="dplayer-label">线路</span>
               <div id="dplayerSources" class="dplayer-sources"></div>

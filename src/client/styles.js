@@ -2676,12 +2676,78 @@ export const APP_CSS = `
       margin-left: 1px;
     }
 
+    .dplayer-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 8px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .dplayer-tool-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .dplayer-tool-btn {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+    .dplayer-tool-btn:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+    .dplayer-tool-btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(91, 108, 249, 0.4);
+      color: var(--accent);
+    }
+    .dplayer-tool-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .dplayer-tool-btn.hidden { display: none; }
+    .dplayer-speed-group {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-solid);
+      overflow: hidden;
+    }
+    .dplayer-speed-btn {
+      font-size: 11px;
+      font-weight: 650;
+      padding: 4px 7px;
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--border);
+      color: var(--text-secondary);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .dplayer-speed-btn:last-child { border-right: none; }
+    .dplayer-speed-btn:hover { color: var(--text); background: var(--surface-soft); }
+    .dplayer-speed-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
     .dplayer-sources {
       display: flex;
       gap: 6px;
       flex-wrap: wrap;
       flex: 1;
       min-width: 0;
+      max-height: 82px;
+      overflow-y: auto;
+      padding-right: 2px;
+      scrollbar-width: thin;
     }
     .dplayer-source {
       font-size: 12px;
@@ -2698,6 +2764,10 @@ export const APP_CSS = `
       background: var(--accent-soft);
       border-color: rgba(91, 108, 249, 0.4);
       color: var(--accent);
+    }
+    .dplayer-source.failed {
+      opacity: 0.5;
+      text-decoration: line-through;
     }
     .dplayer-source .dplayer-source-badge {
       display: inline-block;

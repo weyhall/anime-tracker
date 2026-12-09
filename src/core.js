@@ -124,8 +124,13 @@ export async function searchOnePlaySource(source, keyword) {
     if (!title) continue;
     const groups = parsePlayEpisodes(row.vod_play_url);
     if (groups.length === 0) continue;
-    const score = scoreTitleMatch(keyword, title);
+    const epCount = groups.reduce((acc, g) => acc + g.length, 0);
+    let score = scoreTitleMatch(keyword, title);
     if (score <= 0) continue;
+    const noiseRe = /(电影解说|解说|预告|花絮|特辑)/i;
+    if (noiseRe.test(title) && !noiseRe.test(keyword)) {
+      score = Math.max(1, score - 35);
+    }
     out.push({
       source: source.key,
       sourceName: source.name,
@@ -133,14 +138,15 @@ export async function searchOnePlaySource(source, keyword) {
       year: String(row.vod_year || "").trim(),
       area: String(row.vod_area || "").trim(),
       score, // 标题相似度，用于排序（不对外暴露为评分）
+      epCount,
       remarks: String(row.vod_remarks || "").trim(),
       typeName: String(row.type_name || "").trim(),
       updatedAt: String(row.vod_time || "").trim(),
       groups,
     });
   }
-  out.sort((a, b) => b.score - a.score);
-  return out.slice(0, 5);
+  out.sort((a, b) => b.score - a.score || b.epCount - a.epCount);
+  return out.slice(0, 3);
 }
 
 export async function searchPlaySources(env, keyword, refresh = false) {
@@ -168,11 +174,11 @@ export async function searchPlaySources(env, keyword, refresh = false) {
     if (list.length === 0) errors.push(active[idx].name);
     else results.push(...list);
   });
-  // 跨源统一按「标题相似度」排序，同分时保持源内顺序
-  results.sort((a, b) => b.score - a.score);
+  // 跨源统一按「标题相似度」排序，同分时按总集数降序
+  results.sort((a, b) => b.score - a.score || (b.epCount || 0) - (a.epCount || 0));
   const payload = {
     keyword: kw,
-    results: results.slice(0, 36),
+    results: results.slice(0, 24),
     errors,
     fetchedAt: Date.now(),
   };
