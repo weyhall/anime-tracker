@@ -2494,7 +2494,7 @@ export const APP_JS = `
       if (hlsLoaderPromise) return hlsLoaderPromise;
       hlsLoaderPromise = new Promise((resolve, reject) => {
         const s = document.createElement("script");
-        s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+        s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js";
         s.async = true;
         s.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error("hls.js 加载失败")));
         s.onerror = () => reject(new Error("hls.js 加载失败，请检查网络"));
@@ -2913,6 +2913,31 @@ export const APP_JS = `
 
     /* ---------- 底层播放 ---------- */
 
+    function createCleanPlaylistLoader(Hls) {
+      const BaseLoader = Hls.DefaultConfig.loader;
+      return class CleanPlaylistLoader extends BaseLoader {
+        load(context, config, callbacks) {
+          const origSuccess = callbacks.onSuccess;
+          const wrappedCallbacks = {
+            ...callbacks,
+            onSuccess: (response, stats, ctx, networkDetails) => {
+              if (response && typeof response.data === "string" && response.data.includes("#EXT-X-DISCONTINUITY")) {
+                const isVod =
+                  response.data.includes("#EXT-X-ENDLIST") ||
+                  response.data.includes("#EXT-X-PLAYLIST-TYPE:VOD");
+                const discMatches = response.data.match(/^#EXT-X-DISCONTINUITY[ \\t]*(?:\\r?\\n|$)/gm);
+                if (isVod && discMatches && discMatches.length >= 10) {
+                  response.data = response.data.replace(/^#EXT-X-DISCONTINUITY[ \\t]*(?:\\r?\\n|$)/gm, "");
+                }
+              }
+              origSuccess(response, stats, ctx, networkDetails);
+            },
+          };
+          super.load(context, config, wrappedCallbacks);
+        }
+      };
+    }
+
     async function playUrl(url, title, subLabel, fatalHandler = null, startAt = 0) {
       const video = document.getElementById("dplayerVideo");
       const tip = document.getElementById("dplayerTip");
@@ -2958,7 +2983,9 @@ export const APP_JS = `
             hlsInstance = new Hls({
               enableWorker: true,
               lowLatencyMode: false,
-              startFragPrefetch: true,
+              startFragPrefetch: false,
+              maxAudioFramesDrift: 4,
+              pLoader: createCleanPlaylistLoader(Hls),
               maxBufferLength: 30,
               maxMaxBufferLength: 60,
               backBufferLength: 30,
@@ -3369,8 +3396,12 @@ export const APP_JS = `
         if (video.readyState < 2) setOverlay("正在缓冲…", false, true);
       });
 
+      let lastLocalPosSaveMs = 0;
       video.addEventListener("timeupdate", () => {
         if (!playSession || !video.duration) return;
+        const now = Date.now();
+        if (now - lastLocalPosSaveMs < 3000) return;
+        lastLocalPosSaveMs = now;
         saveLocalProgress({
           position: video.currentTime || 0,
           duration: Number.isFinite(video.duration) ? video.duration : 0,
