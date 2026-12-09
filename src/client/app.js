@@ -2547,7 +2547,7 @@ export const APP_JS = `
     /* ================= 播放核心（详情内嵌播放器） ================= */
 
     // 源开关一变就换命名空间，旧缓存自然失效（与后端 PLAY_SOURCES_VERSION 保持同值）
-    const PLAY_CACHE_VERSION = "v2";
+    const PLAY_CACHE_VERSION = "v3";
     const PLAY_CACHE_PREFIX = "anime_play_cache_" + PLAY_CACHE_VERSION + ":";
     const PLAY_PROGRESS_LS = "anime_play_progress_v1";
     const PLAY_SEEN_PREFIX = "anime_ep_seen_v1:";

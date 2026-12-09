@@ -86,11 +86,13 @@ export function parsePlayEpisodes(vodPlayUrl) {
         url = trimmed.slice(sepIdx + 1).trim();
       }
       if (!/^https?:\/\//i.test(url)) continue;
+      if (!/\.(m3u8|mp4|flv|ts)(\?|$)/i.test(url)) continue;
       episodes.push({ label: label || "第" + (episodes.length + 1) + "集", url });
     }
     if (episodes.length > 0) groups.push(episodes);
   }
-  return groups;
+  const m3u8Groups = groups.filter((eps) => eps.some((ep) => /\.m3u8(\?|$)/i.test(ep.url)));
+  return m3u8Groups.length > 0 ? m3u8Groups : groups;
 }
 
 export async function searchOnePlaySource(source, keyword) {
@@ -103,7 +105,7 @@ export async function searchOnePlaySource(source, keyword) {
         "User-Agent": DOUBAN_UA,
         Accept: "application/json, text/plain, */*",
       },
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(6500),
     });
   } catch {
     return [];
@@ -138,7 +140,7 @@ export async function searchOnePlaySource(source, keyword) {
     });
   }
   out.sort((a, b) => b.score - a.score);
-  return out.slice(0, 6);
+  return out.slice(0, 5);
 }
 
 export async function searchPlaySources(env, keyword, refresh = false) {
@@ -170,7 +172,7 @@ export async function searchPlaySources(env, keyword, refresh = false) {
   results.sort((a, b) => b.score - a.score);
   const payload = {
     keyword: kw,
-    results: results.slice(0, 30),
+    results: results.slice(0, 36),
     errors,
     fetchedAt: Date.now(),
   };

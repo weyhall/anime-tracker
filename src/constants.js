@@ -67,16 +67,24 @@ export const DISCOVER_COLLECTIONS = {
 // ---------------------------------------------------------------------------
 export const PLAY_SOURCES = [
   { key: "modu", name: "魔都资源", api: "https://caiji.moduapi.cc/api.php/provide/vod/", enabled: true },
-  // 百度资源的 m3u8 域名 b3.bdzybf22.com 不返回 Access-Control-Allow-Origin，
-  // 浏览器端必然被 CORS 拦截并往控制台打红字。虽然播放器会自动切到下一个源，
-  // 但为了控制台干净直接关闭；若日后其域名放开了 CORS，改回 true 即可。
-  { key: "bdzy", name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/", enabled: false },
   { key: "360zy", name: "360资源", api: "https://www.360zy.com/api.php/provide/vod/", enabled: true },
-  { key: "ffzy", name: "非凡资源", api: "https://ffzy5.tv/api.php/provide/vod/", enabled: false },
-  { key: "bfzy", name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/", enabled: false },
+  { key: "bfzy", name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/", enabled: true },
+  // 飞飞(api.ffzyapi.com/from/ffm3u8/at/json) / 非凡资源(cj.ffzyapi.com) / 非凡影视new(api.ffzyapi.com) 同源镜像，合并为单条直出 ffm3u8 JSON 避免重复片源
+  { key: "ffzy", name: "非凡资源", api: "https://api.ffzyapi.com/api.php/provide/vod/from/ffm3u8/at/json/", enabled: true },
+  { key: "ryzy", name: "如意资源", api: "https://cj.rycjapi.com/api.php/provide/vod/", enabled: true },
+  { key: "dytt", name: "电影天堂", api: "https://caiji.dyttzyapi.com/api.php/provide/vod/", enabled: true },
+  // 量子资源使用 lzm3u8 JSON 入口（原 XML 入口改为 /at/json/）
+  { key: "lzzy", name: "量子资源", api: "https://cj.lziapi.com/api.php/provide/vod/from/lzm3u8/at/json/", enabled: true },
+  { key: "wjzy", name: "无尽资源", api: "https://api.wujinapi.net/api.php/provide/vod/", enabled: true },
+  // 百度资源的 m3u8 域名 b3.bdzybf22.com 不返回 Access-Control-Allow-Origin，浏览器端会被 CORS 拦截
+  { key: "bdzy", name: "百度资源", api: "https://api.apibdzy.com/api.php/provide/vod/", enabled: false },
+  // 实测天涯资源接口返回「暂不支持搜索」
+  { key: "tyys", name: "天涯资源", api: "https://tyyszy.com/api.php/provide/vod/", enabled: false },
+  // 实测最大资源忽略 wd 搜索参数，始终返回最新 20 条无关片单
+  { key: "zuid", name: "最大资源", api: "https://api.zuidapi.com/api.php/provide/vod/", enabled: false },
 ];
 // 源开关变更时递增，作为缓存命名空间的一部分，避免旧缓存继续返回已下线源的地址
-export const PLAY_SOURCES_VERSION = "v2";
+export const PLAY_SOURCES_VERSION = "v3";
 export const PLAY_SEARCH_CACHE_KEY = "cache_play_search_" + PLAY_SOURCES_VERSION + ":";
 export const PLAY_SEARCH_TTL_SECONDS = 21600; // 6 小时
 
