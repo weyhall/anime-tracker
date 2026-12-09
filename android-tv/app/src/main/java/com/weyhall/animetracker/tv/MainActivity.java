@@ -33,7 +33,7 @@ public class MainActivity extends Activity {
     private static final String NAV_DISC_ANIME_HOT = "anime_hot";
     private static final String NAV_DISC_MOVIE = "movie_latest";
     private static final String NAV_DISC_TV = "tv_hot";
-    private static final String NAV_DISC_SHORT = "short_all";
+    private static final String NAV_DISC_SHORT = "short_live";
     private static final String NAV_CALENDAR = "calendar";
     private static final String NAV_IPTV = "iptv";
     private static final String NAV_SEARCH = "search";
@@ -220,11 +220,9 @@ public class MainActivity extends Activity {
     private List<SubCollection> getSubCollections(String nav) {
         if (NAV_DISC_SHORT.equals(nav)) {
             return Arrays.asList(
-                    new SubCollection("short_all", "短剧大全"),
-                    new SubCollection("short_rev", "反转爽文"),
-                    new SubCollection("short_ancient", "古装仙侠"),
-                    new SubCollection("short_time", "穿越年代"),
-                    new SubCollection("short_urban", "都市脑洞")
+                    new SubCollection("short_live", "真人剧"),
+                    new SubCollection("short_comic", "漫剧"),
+                    new SubCollection("short_ai", "AI剧")
             );
         }
         if (NAV_DISC_MOVIE.equals(nav)) {
@@ -325,8 +323,8 @@ public class MainActivity extends Activity {
                 activeDiscoverCollection = "tv_hot";
                 activeDiscoverLabel = "综合热播";
             } else if (NAV_DISC_SHORT.equals(key)) {
-                activeDiscoverCollection = "short_all";
-                activeDiscoverLabel = "短剧大全";
+                activeDiscoverCollection = "short_live";
+                activeDiscoverLabel = "真人剧";
             } else {
                 activeDiscoverCollection = "anime_hot";
                 activeDiscoverLabel = "年度热门";

@@ -32,11 +32,9 @@ export const APP_JS = `
         { key: "tv_kr", label: "韩剧" }
       ],
       short: [
-        { key: "short_all", label: "短剧大全" },
-        { key: "short_rev", label: "反转爽文" },
-        { key: "short_ancient", label: "古装仙侠" },
-        { key: "short_time", label: "穿越年代" },
-        { key: "short_urban", label: "都市脑洞" }
+        { key: "short_live", label: "真人剧" },
+        { key: "short_comic", label: "漫剧" },
+        { key: "short_ai", label: "AI剧" }
       ]
     };
 
@@ -47,7 +45,7 @@ export const APP_JS = `
     let activeAuthTab = "login";
     let activeChannel = "anime";
     let activeSubView = "discover";
-    let activeDiscoverCol = { anime: "anime_season", movie: "movie_latest", tv: "tv_hot", short: "short_all" };
+    let activeDiscoverCol = { anime: "anime_season", movie: "movie_latest", tv: "tv_hot", short: "short_live" };
     let discoverState = {
       anime: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null },
       movie: { items: [], total: 0, start: 0, loading: false, error: "", col: "", source: "", sourceNote: "", reqSeq: 0, abortCtrl: null },

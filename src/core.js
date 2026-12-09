@@ -195,6 +195,18 @@ export async function searchPlaySources(env, keyword, refresh = false) {
 }
 
 const SHORT_DRAMA_SPECS = {
+  short_live: {
+    primary: { sourceKey: "lzzy", typeId: 46 },
+    fallbacks: [{ sourceKey: "bfzy", typeId: 58 }, { sourceKey: "ryzy", typeId: 46 }],
+  },
+  short_comic: {
+    primary: { sourceKey: "wjzy", typeId: 63 },
+    fallbacks: [{ sourceKey: "lzzy", typeId: 52 }, { sourceKey: "bfzy", typeId: 68 }],
+  },
+  short_ai: {
+    primary: { sourceKey: "bfzy", typeId: 68 },
+    fallbacks: [{ sourceKey: "lzzy", typeId: 52 }],
+  },
   short_all: {
     primary: { sourceKey: "bfzy", typeId: 58 },
     fallbacks: [{ sourceKey: "ryzy", typeId: 46 }, { sourceKey: "lzzy", typeId: 46 }],
@@ -275,7 +287,7 @@ export function normalizeVodDiscoverItem(row, sourceKey, mediaType = "short") {
 }
 
 export async function fetchShortDramaDiscoverList(env, collection, meta, start = 0, count = 18, refresh = false) {
-  const spec = SHORT_DRAMA_SPECS[collection] || SHORT_DRAMA_SPECS.short_all;
+  const spec = SHORT_DRAMA_SPECS[collection] || SHORT_DRAMA_SPECS.short_live;
   const cacheKey = `cache_short_list_v1_${collection}_${start}_${count}`;
   let staleEntry = null;
   if (env.ANIME_KV) {
@@ -404,7 +416,7 @@ export async function fetchVodDiscoverDetail(env, kind, sourceKey, vodId) {
 export async function searchShortDramas(env, keyword, limit = 12) {
   const kw = String(keyword || "").trim();
   if (!kw) return [];
-  const searchSources = PLAY_SOURCES.filter((s) => s.enabled && (s.key === "bfzy" || s.key === "ryzy"));
+  const searchSources = PLAY_SOURCES.filter((s) => s.enabled && (s.key === "bfzy" || s.key === "lzzy" || s.key === "wjzy"));
   const settled = await Promise.all(
     searchSources.map(async (src) => {
       try {
