@@ -308,14 +308,14 @@ export const APP_CSS = `
       width: 54px;
       height: 54px;
       margin: 0 auto 14px;
-      border-radius: 16px;
-      background: #0a0d12;
+      border-radius: 0;
+      background: transparent;
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
-      overflow: hidden;
-      box-shadow: 0 10px 24px rgba(0, 229, 255, 0.18);
+      overflow: visible;
+      box-shadow: none;
     }
     .login-badge svg.ico { width: 26px; height: 26px; }
     .login-form { display: flex; flex-direction: column; gap: 12px; text-align: left; }
@@ -356,23 +356,23 @@ export const APP_CSS = `
     .brand-logo {
       width: 44px;
       height: 44px;
-      border-radius: 13px;
-      background: #0a0d12;
+      border-radius: 0;
+      background: transparent;
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 8px 20px rgba(0, 229, 255, 0.16);
+      box-shadow: none;
       flex-shrink: 0;
       position: relative;
-      overflow: hidden;
+      overflow: visible;
     }
     .brand-icon-img {
       width: 100%;
       height: 100%;
-      object-fit: cover;
+      object-fit: contain;
       display: block;
-      border-radius: inherit;
+      filter: drop-shadow(0 3px 8px rgba(15, 23, 42, 0.18));
     }
     .brand-logo svg.ico { width: 22px; height: 22px; position: relative; z-index: 1; }
     .brand-text h1 {
