@@ -371,6 +371,11 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <div id="dplayerEps" class="dplayer-eps"></div>
             </div>
 
+            <div id="dplayerEpSynopsis" class="dplayer-ep-synopsis hidden">
+              <div id="dplayerEpSynopsisHead" class="dplayer-ep-synopsis-head"></div>
+              <div id="dplayerEpSynopsisBody" class="dplayer-ep-synopsis-body"></div>
+            </div>
+
             <div id="dplayerTip" class="dplayer-tip"></div>
           </div>
         </div>

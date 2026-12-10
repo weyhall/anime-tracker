@@ -2851,6 +2851,49 @@ export const APP_CSS = `
     .dplayer-tip:empty { display: none; }
     .dplayer-tip.error { color: var(--danger); }
 
+    /* 单集剧情简介 */
+    .dplayer-ep-synopsis {
+      margin-top: 2px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      max-height: 168px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
+    .dplayer-ep-synopsis-head {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 5px;
+    }
+    .dplayer-ep-synopsis-head .ep-no {
+      flex: none;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .dplayer-ep-synopsis-head .ep-meta {
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .dplayer-ep-synopsis-body {
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+
     @media (max-width: 760px) {
       .dplayer { border-radius: 13px; margin-bottom: 13px; }
       .dplayer-panel { padding: 10px 11px 11px; gap: 9px; }

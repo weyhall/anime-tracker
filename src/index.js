@@ -631,6 +631,89 @@ export default {
         }
       }
 
+      if (pathname === "/api/episodes" && method === "GET") {
+        const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
+        if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
+        const targetSort = sanitizePositiveIntOrNull(url.searchParams.get("sort"));
+        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeKey = new Request(
+          `${url.origin}/__edge_cache__/episodes?v=3&bgmId=${bgmId}&sort=${targetSort || "all"}`
+        );
+        if (edgeCache) {
+          const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+          if (edgeHit) return edgeHit;
+        }
+        try {
+          const res = await fetch(
+            `https://api.bgm.tv/v0/episodes?subject_id=${bgmId}&type=0&limit=200&offset=0`,
+            {
+              headers: { Accept: "application/json", "User-Agent": BGM_UA },
+              signal: AbortSignal.timeout(9000),
+            }
+          );
+          if (!res.ok) throw new Error(`Bangumi 分集获取失败 (${res.status})`);
+          const raw = await res.json();
+          const episodes = (Array.isArray(raw?.data) ? raw.data : [])
+            .map((x) => {
+              const sort = sanitizeInt(x.sort || 0, 0, 0, 9999);
+              const ep = sanitizeInt(x.ep || 0, 0, 0, 9999);
+              return {
+                sort,
+                ep,
+                name: sanitizeText(x.name || "", 200),
+                nameCn: sanitizeText(x.name_cn || "", 200),
+                desc: sanitizeText(x.desc || "", 3000),
+                airDate: sanitizeText(x.airdate || "", 40),
+                duration: sanitizeText(x.duration || "", 40),
+              };
+            })
+            .filter((x) => x.sort > 0);
+
+          let bodyObj;
+          if (targetSort) {
+            const hit =
+              episodes.find((x) => x.sort === targetSort) ||
+              episodes.find((x) => x.ep === targetSort) ||
+              null;
+            if (hit && hit.desc) {
+              hit.desc = await ensureChineseSummary(env, hit.desc);
+            }
+            bodyObj = { bgmId, episode: hit };
+          } else {
+            bodyObj = { bgmId, episodes };
+          }
+
+          const bodyStr = JSON.stringify(bodyObj);
+          const cacheHeader = "public, max-age=21600, stale-while-revalidate=86400";
+          const hasCacheData = targetSort ? Boolean(bodyObj.episode) : episodes.length > 0;
+          if (edgeCache && hasCacheData) {
+            const toStore = new Response(bodyStr, {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": cacheHeader,
+                "X-Edge-Cache": "HIT",
+              },
+            });
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
+            } else {
+              await edgeCache.put(edgeKey, toStore).catch(() => {});
+            }
+          }
+          return new Response(bodyStr, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": cacheHeader,
+              "X-Edge-Cache": "MISS",
+            },
+          });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
       if (pathname === "/api/series" && method === "GET") {
         const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
         const tmdbId = sanitizePositiveIntOrNull(url.searchParams.get("tmdbId"));

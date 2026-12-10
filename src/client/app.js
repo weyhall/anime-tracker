@@ -1760,7 +1760,7 @@ export const APP_JS = `
         e.preventDefault();
         openDetail(item.id);
         requestAnimationFrame(() => {
-          startPlayByTitle(item.title, { key: item.id, mediaType: getItemMediaType(item) });
+          startPlayByTitle(item.title, { key: item.id, mediaType: getItemMediaType(item), bgmId: item.bgmId || null });
         });
       });
       coverBox.appendChild(playBtn);
@@ -1940,7 +1940,7 @@ export const APP_JS = `
           e.preventDefault();
           openDetail(item.id);
           requestAnimationFrame(() => {
-            startPlayByTitle(item.title, { key: item.id, mediaType: getItemMediaType(item) });
+            startPlayByTitle(item.title, { key: item.id, mediaType: getItemMediaType(item), bgmId: item.bgmId || null });
           });
         });
         thumb.appendChild(thumbPlay);
@@ -2581,6 +2581,9 @@ export const APP_JS = `
     let crossTabListenersBound = false;
     let playStallTimer = null;
     let epListReversed = false;
+    let episodeSynopsisSeq = 0;
+    const episodeSynopsisCache = new Map();
+    const episodeDescZhCache = new Map();
     let currentPlayRate = readSavedPlayRate();
     let progressSaveTimer = null;
     let remoteProgressSyncTimer = null;
@@ -3083,6 +3086,141 @@ export const APP_JS = `
       });
     }
 
+    /* ---------- 单集剧情简介（Bangumi） ---------- */
+    function setSynopsisEmpty(text) {
+      const panel = document.getElementById("dplayerEpSynopsis");
+      const head = document.getElementById("dplayerEpSynopsisHead");
+      const body = document.getElementById("dplayerEpSynopsisBody");
+      if (!panel || !head || !body) return;
+      head.textContent = "";
+      body.textContent = text || "";
+      panel.classList.add("hidden");
+    }
+
+    function matchSynopsis(eps, label, fallbackIdx) {
+      if (!Array.isArray(eps) || eps.length === 0) return null;
+      const n = epOrder(label) || 0;
+      if (n > 0) {
+        const bySort = eps.find((x) => x.sort === n);
+        if (bySort) return bySort;
+        const byEp = eps.find((x) => x.ep === n);
+        if (byEp) return byEp;
+      }
+      return eps.find((x) => x.sort === fallbackIdx + 1) || null;
+    }
+
+    function needsEpisodeZhTranslate(text) {
+      if (!text || typeof text !== "string") return false;
+      const kana = (text.match(/[\\u3040-\\u309f\\u30a0-\\u30ff]/g) || []).length;
+      const hangul = (text.match(/[\\uac00-\\ud7af]/g) || []).length;
+      const latin = (text.match(/[A-Za-z]/g) || []).length;
+      const cjk = (text.match(/[\\u4e00-\\u9fff]/g) || []).length;
+      if (kana >= 3 && kana / Math.max(1, cjk + kana) >= 0.08) return true;
+      if (hangul >= 4 && hangul > cjk) return true;
+      return latin >= 20 && (cjk < 8 || latin > cjk * 3);
+    }
+
+    async function ensureEpisodeDescChinese(bgmId, hit) {
+      if (!bgmId || !hit || !hit.sort || !hit.desc) return;
+      const cacheKey = bgmId + ":" + hit.sort;
+      if (episodeDescZhCache.has(cacheKey)) return;
+      if (!needsEpisodeZhTranslate(hit.desc)) {
+        episodeDescZhCache.set(cacheKey, hit.desc);
+        return;
+      }
+      try {
+        const data = await api("/api/episodes?bgmId=" + bgmId + "&sort=" + hit.sort);
+        const zh = data?.episode?.desc;
+        if (zh) {
+          hit.desc = zh;
+          episodeDescZhCache.set(cacheKey, zh);
+          if (playSession && playSession.bgmId === bgmId) {
+            const curEp = playSession.eps[playSession.epIndex];
+            const list = episodeSynopsisCache.get(bgmId);
+            const curHit = matchSynopsis(list, curEp && curEp.label, playSession.epIndex);
+            if (curHit && curHit.sort === hit.sort) {
+              const body = document.getElementById("dplayerEpSynopsisBody");
+              if (body) body.textContent = zh;
+            }
+          }
+        }
+      } catch {
+      }
+    }
+
+    function renderEpisodeSynopsis() {
+      const panel = document.getElementById("dplayerEpSynopsis");
+      const head = document.getElementById("dplayerEpSynopsisHead");
+      const body = document.getElementById("dplayerEpSynopsisBody");
+      if (!panel || !head || !body) return;
+      if (!playSession || !playSession.bgmId) {
+        setSynopsisEmpty("");
+        return;
+      }
+      const list = episodeSynopsisCache.get(playSession.bgmId);
+      if (!list) {
+        setSynopsisEmpty("正在加载分集简介…");
+        panel.classList.remove("hidden");
+        return;
+      }
+      const ep = playSession.eps[playSession.epIndex];
+      const hit = matchSynopsis(list, ep && ep.label, playSession.epIndex);
+      if (!hit) {
+        head.textContent = "";
+        body.textContent = "该集暂无剧情简介";
+        panel.classList.remove("hidden");
+        return;
+      }
+      head.innerHTML = "";
+      const noEl = document.createElement("span");
+      noEl.className = "ep-no";
+      noEl.textContent = "第 " + (hit.sort || hit.ep || "?") + " 集";
+      head.appendChild(noEl);
+      const name = hit.nameCn || hit.name || "";
+      if (name) {
+        const nameEl = document.createElement("span");
+        nameEl.textContent = name;
+        head.appendChild(nameEl);
+      }
+      const meta = [hit.airDate, hit.duration].filter(Boolean).join(" · ");
+      if (meta) {
+        const metaEl = document.createElement("span");
+        metaEl.className = "ep-meta";
+        metaEl.textContent = meta;
+        head.appendChild(metaEl);
+      }
+      const cacheKey = playSession.bgmId + ":" + hit.sort;
+      body.textContent = episodeDescZhCache.get(cacheKey) || hit.desc || "该集暂无剧情简介";
+      panel.classList.remove("hidden");
+      ensureEpisodeDescChinese(playSession.bgmId, hit);
+    }
+
+    async function loadEpisodeSynopsis(bgmId) {
+      const seq = ++episodeSynopsisSeq;
+      const id = Number(bgmId) || 0;
+      if (!id) {
+        setSynopsisEmpty("");
+        return;
+      }
+      if (episodeSynopsisCache.has(id)) {
+        if (seq === episodeSynopsisSeq) renderEpisodeSynopsis();
+        return;
+      }
+      try {
+        const data = await api("/api/episodes?bgmId=" + id);
+        const list = Array.isArray(data && data.episodes) ? data.episodes : [];
+        episodeSynopsisCache.set(id, list);
+        if (seq === episodeSynopsisSeq && playSession && playSession.bgmId === id) {
+          renderEpisodeSynopsis();
+        }
+      } catch {
+        episodeSynopsisCache.set(id, []);
+        if (seq === episodeSynopsisSeq && playSession && playSession.bgmId === id) {
+          renderEpisodeSynopsis();
+        }
+      }
+    }
+
     function renderEpisodeGrid() {
       const box = document.getElementById("dplayerEps");
       const countEl = document.getElementById("dplayerEpCount");
@@ -3226,6 +3364,7 @@ export const APP_JS = `
       pushProgressToServer({ immediate: true, position: startAt, duration: 0 });
 
       renderEpisodeGrid();
+      renderEpisodeSynopsis();
       renderResumeBar();
       refreshDetailPlayBtn(playSession.key, playSession.title);
 
@@ -3314,8 +3453,9 @@ export const APP_JS = `
         title: item.title,
         key: getDiscoverKey(item) || item.title,
         mediaType: item.mediaType || "anime",
+        bgmId: item.bgmId || null,
       };
-      startPlayByTitle(meta.title, { key: meta.key, mediaType: meta.mediaType });
+      startPlayByTitle(meta.title, { key: meta.key, mediaType: meta.mediaType, bgmId: meta.bgmId });
     }
 
     function openDetailPlayer() {
@@ -3347,6 +3487,7 @@ export const APP_JS = `
       if (box) box.innerHTML = "";
       const src = document.getElementById("dplayerSources");
       if (src) src.innerHTML = "";
+      setSynopsisEmpty("");
       const resume = document.getElementById("dplayerResume");
       if (resume) resume.classList.add("hidden");
       const tip = document.getElementById("dplayerTip");
@@ -3485,6 +3626,7 @@ export const APP_JS = `
       tip.textContent = "";
       tip.classList.remove("error");
       document.getElementById("dplayerEpCount").textContent = "";
+      setSynopsisEmpty("");
       document.getElementById("dplayerResume").classList.add("hidden");
       setFsHead(title, "正在搜索播放资源…");
       setOverlay("正在搜索播放资源…", false, true);
@@ -3522,6 +3664,7 @@ export const APP_JS = `
         key,
         title,
         mediaType: opts.mediaType || "anime",
+        bgmId: Number(opts.bgmId) || null,
         results,
         srcIndex: 0,
         epIndex: 0,
@@ -3530,6 +3673,7 @@ export const APP_JS = `
       };
       renderSourceTabs();
       renderEpisodeGrid();
+      loadEpisodeSynopsis(playSession.bgmId);
 
       // 上次的线路优先
       // 跨设备场景：本地没有记录时，服务端记录可能还在路上，必须先等它回来，
@@ -4536,17 +4680,22 @@ export const APP_JS = `
       if (activeDetailMode === "saved") {
         const item = allItems.find((x) => x.id === activeDetailId);
         if (!item) return null;
-        return { title: item.title, key: item.id, mediaType: getItemMediaType(item) };
+        return { title: item.title, key: item.id, mediaType: getItemMediaType(item), bgmId: item.bgmId || null };
       }
       const base = activeDiscoverDetail?.base;
       if (!base) return null;
-      return { title: base.title, key: getDiscoverKey(base) || base.title, mediaType: base.mediaType || "anime" };
+      return {
+        title: base.title,
+        key: getDiscoverKey(base) || base.title,
+        mediaType: base.mediaType || "anime",
+        bgmId: base.bgmId || null,
+      };
     }
 
     document.getElementById("detailPlayNowBtn").addEventListener("click", () => {
       const meta = currentDetailPlayMeta();
       if (!meta) return;
-      startPlayByTitle(meta.title, { key: meta.key, mediaType: meta.mediaType });
+      startPlayByTitle(meta.title, { key: meta.key, mediaType: meta.mediaType, bgmId: meta.bgmId });
     });
 
     // 续播条：继续 / 从头
@@ -4599,6 +4748,7 @@ export const APP_JS = `
       startPlayByTitle(playSession.title, {
         key: playSession.key,
         mediaType: playSession.mediaType,
+        bgmId: playSession.bgmId,
         forceRefresh: true,
       });
     });
