@@ -1,0 +1,90 @@
+name: Build YunzhongTV iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-ios-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen & inspect Xcode
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned arm64 iOS Release app
+        run: |
+          xcodebuild \
+            -project ios-app/YunzhongTV.xcodeproj \
+            -scheme YunzhongTV \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath ios-app/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Package & verify sideloadable IPA
+        run: |
+          IOS_VERSION=$(grep -m1 'MARKETING_VERSION:' ios-app/project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "IOS_VERSION=$IOS_VERSION" >> "$GITHUB_ENV"
+          APP_PATH="ios-app/build/Build/Products/Release-iphoneos/YunzhongTV.app"
+          test -d "$APP_PATH"
+          lipo -info "$APP_PATH/YunzhongTV"
+          ls -lh "$APP_PATH"
+          rm -rf build_ipa dist
+          mkdir -p build_ipa/Payload dist
+          cp -R "$APP_PATH" build_ipa/Payload/
+          IPA_NAME="yunzhong-tv-v${IOS_VERSION}-ios.ipa"
+          (cd build_ipa && zip -qry "../dist/${IPA_NAME}" Payload)
+          ls -lh "dist/${IPA_NAME}"
+          unzip -l "dist/${IPA_NAME}" | head -n 40
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yunzhong-tv-v${{ env.IOS_VERSION }}-ios
+          path: dist/${{ env.IPA_NAME }}
+          if-no-files-found: error
+
+      - name: Publish versioned IPA to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ios-v${{ env.IOS_VERSION }}
+          name: "云中TV iOS 侧载版 v${{ env.IOS_VERSION }} (.ipa)"
+          body: |
+            云中TV iOS 侧载安装包（未签名 `arm64`，兼容 iOS 14.0+ iPhone / iPad，v${{ env.IOS_VERSION }}）：
+
+            ### 特性
+            - 同步完整网页端功能：动漫追番、最新电影、最新电视剧、**热门短剧（真人剧 / 漫剧 / AI剧）**、站内排行、放送日历、AI 口味画像与单集剧情简介
+            - 针对 iOS AVFoundation 原生优化 HLS（`.m3u8`）硬件解码播放，支持原生全屏、画中画（PiP）、AirPlay 投屏与锁屏后台音频
+            - 支持深色/浅色主题状态栏实时联动、下拉刷新、边缘手势前进/后退
+            - **快捷菜单**：页面内**三指双击**屏幕或前往「系统设置 → 云中TV」可随时切换自建服务器地址或清理缓存
+
+            ### 侧载安装方式
+            - **TrollStore（巨魔商店）**：免签名直接永久安装使用
+            - **AltStore / SideStore / Sideloadly / 爱思 / 轻松签等自签工具**：导入 `.ipa` 并使用 Apple ID / 自签证书签名安装（Bundle ID：`com.weyhall.yunzhongtv`）
+          files: dist/${{ env.IPA_NAME }}
+          fail_on_unmatched_files: true

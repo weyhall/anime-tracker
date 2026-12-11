@@ -309,7 +309,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <!-- 内嵌播放区：选集 / 线路 / 续播记录 -->
         <div id="detailPlayer" class="dplayer hidden">
           <div id="dplayerStage" class="dplayer-stage">
-            <video id="dplayerVideo" controls playsinline preload="metadata" crossorigin="anonymous"></video>
+            <video id="dplayerVideo" controls playsinline webkit-playsinline x-webkit-airplay="allow" preload="metadata"></video>
             <div id="dplayerOverlay" class="dplayer-overlay">
               <div class="dplayer-spinner"></div>
               <span id="dplayerOverlayText">正在搜索播放资源…</span>

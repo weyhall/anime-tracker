@@ -2983,7 +2983,10 @@ export const APP_JS = `
         }
       }, 10000);
 
-      if (isM3u8) {
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      if (isM3u8 && isIOS && video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = url;
+      } else if (isM3u8) {
         try {
           const Hls = await loadHlsLib();
           if (mySeq !== playUrlSeq) return;
@@ -3587,7 +3590,10 @@ export const APP_JS = `
 
       const pipBtn = document.getElementById("dplayerPipBtn");
       if (pipBtn) {
-        const pipSupported = Boolean(document.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function");
+        const pipSupported = Boolean(
+          (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function") ||
+          typeof video.webkitSetPresentationMode === "function"
+        );
         pipBtn.classList.toggle("hidden", !pipSupported);
       }
       applyPlayRate(currentPlayRate);
@@ -4716,10 +4722,17 @@ export const APP_JS = `
     // 全屏
     document.getElementById("dplayerFsBtn").addEventListener("click", () => {
       const stage = document.getElementById("dplayerStage");
+      const video = document.getElementById("dplayerVideo");
       if (document.fullscreenElement) {
         document.exitFullscreen?.().catch(() => {});
       } else if (stage.requestFullscreen) {
-        stage.requestFullscreen().catch(() => {});
+        stage.requestFullscreen().catch(() => {
+          if (typeof video?.webkitEnterFullscreen === "function") {
+            try { video.webkitEnterFullscreen(); } catch {}
+          }
+        });
+      } else if (typeof video?.webkitEnterFullscreen === "function") {
+        try { video.webkitEnterFullscreen(); } catch {}
       }
     });
 
@@ -4741,6 +4754,11 @@ export const APP_JS = `
         document.exitPictureInPicture?.().catch(() => {});
       } else if (typeof video.requestPictureInPicture === "function") {
         video.requestPictureInPicture().catch(() => {});
+      } else if (typeof video.webkitSetPresentationMode === "function") {
+        try {
+          const nextMode = video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+          video.webkitSetPresentationMode(nextMode);
+        } catch {}
       }
     });
     document.getElementById("dplayerRefreshSrcBtn")?.addEventListener("click", () => {
