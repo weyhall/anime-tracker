@@ -3740,14 +3740,19 @@ export const APP_CSS = `
     }
     @media (max-width: 520px) {
       .topbar { gap: 6px; }
-      .brand { gap: 7px; }
-      .brand-logo { width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0; }
-      .brand-logo svg.ico { width: 16px; height: 16px; }
-      .brand-text h1 { font-size: 15px; }
+      .brand { gap: 6px; flex: 1 0 auto; }
+      .brand-logo { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; }
+      .brand-logo svg.ico { width: 15px; height: 15px; }
+      .brand-text h1 { font-size: 14.5px; white-space: nowrap; }
       .brand-text span { display: none; }
       .actions { gap: 4px; }
-      .actions button.icon-btn, #addBtn { width: 33px; height: 33px; }
-      .user-chip { width: 33px; height: 33px; min-width: 33px; padding: 0; justify-content: center; }
+      .actions button.icon-btn, #addBtn { width: 30px; height: 30px; }
+      .actions button.icon-btn svg.ico, #addBtn svg.ico { width: 15px; height: 15px; }
+      .view-switch { padding: 2px; border-radius: 9px; gap: 1px; }
+      .view-switch-btn { width: 24px; height: 26px; border-radius: 7px; }
+      .view-switch-btn svg.ico { width: 14px; height: 14px; }
+      .user-chip { width: 30px; height: 30px; min-width: 30px; padding: 0; justify-content: center; }
+      .user-chip-avatar { width: 24px; height: 24px; font-size: 11px; }
       #userChipName { display: none; }
     }
 
