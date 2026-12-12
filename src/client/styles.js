@@ -3445,7 +3445,7 @@ export const APP_CSS = `
     .series-empty-link:hover { text-decoration: underline; }
 
     @media (max-width: 760px) {
-      .container { padding: 12px 12px calc(94px + env(safe-area-inset-bottom, 0px)); }
+      .container { padding: calc(10px + env(safe-area-inset-top, 0px)) 12px calc(94px + env(safe-area-inset-bottom, 0px)); }
       .topbar {
         flex-wrap: nowrap;
         gap: 8px;
@@ -3475,7 +3475,7 @@ export const APP_CSS = `
       #addBtnLabel { display: none; }
       #addBtn { width: 35px; height: 35px; padding: 0; }
       .channel-bar {
-        top: 6px;
+        top: calc(6px + env(safe-area-inset-top, 0px));
         padding: 6px;
         border-radius: 15px;
       }
@@ -3749,5 +3749,44 @@ export const APP_CSS = `
       .actions button.icon-btn, #addBtn { width: 33px; height: 33px; }
       .user-chip { width: 33px; height: 33px; min-width: 33px; padding: 0; justify-content: center; }
       #userChipName { display: none; }
+    }
+
+    /* iOS 原生侧载壳（由 WebBridge 注入 html.ios-native-app）质感优化 */
+    html.ios-native-app {
+      -webkit-tap-highlight-color: transparent;
+    }
+    html.ios-native-app .topbar,
+    html.ios-native-app .channel-bar,
+    html.ios-native-app .mobile-dock,
+    html.ios-native-app .filter-chip,
+    html.ios-native-app .poster-card,
+    html.ios-native-app .poster-wall-card,
+    html.ios-native-app button {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    html.ios-native-app input,
+    html.ios-native-app textarea,
+    html.ios-native-app .detail-summary,
+    html.ios-native-app .dplayer-ep-synopsis-body {
+      -webkit-user-select: text;
+      user-select: text;
+    }
+    html.ios-native-app .poster-card,
+    html.ios-native-app .poster-wall-card,
+    html.ios-native-app .anime-card,
+    html.ios-native-app .filter-chip,
+    html.ios-native-app button {
+      transition: transform 0.14s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    html.ios-native-app .poster-card:active,
+    html.ios-native-app .poster-wall-card:active,
+    html.ios-native-app button:active:not(:disabled) {
+      transform: scale(0.975);
+    }
+    html.ios-native-app .mobile-dock {
+      backdrop-filter: blur(32px) saturate(2);
+      -webkit-backdrop-filter: blur(32px) saturate(2);
     }
 `;

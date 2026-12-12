@@ -2,35 +2,25 @@ import SafariServices
 import UIKit
 import WebKit
 
-private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
-    private weak var delegate: WKScriptMessageHandler?
-
-    init(_ delegate: WKScriptMessageHandler) {
-        self.delegate = delegate
-    }
-
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        delegate?.userContentController(userContentController, didReceive: message)
-    }
-}
-
 final class MainWebViewController: UIViewController {
-    private static let defaultServerUrl = "https://tv.1007.us.ci/"
-    private static let serverUrlDefaultsKey = "server_url"
-    private static let themeHandlerName = "yunzhongTheme"
-
-    private let darkBg = UIColor(red: 13.0 / 255.0, green: 17.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
-    private let lightBg = UIColor(red: 244.0 / 255.0, green: 246.0 / 255.0, blue: 251.0 / 255.0, alpha: 1.0)
-
     private var webView: WKWebView!
+    private let bridge = WebBridge()
     private let refreshControl = UIRefreshControl()
-    private let errorOverlay = UIView()
-    private let errorTitleLabel = UILabel()
-    private let errorDetailLabel = UILabel()
+    private let statusBarBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private let progressGradient = CAGradientLayer()
+    private var progressWidthConstraint: NSLayoutConstraint!
+    private var progressObserver: NSKeyValueObservation?
+
+    private var splashView: SplashOverlayView?
+    private let errorOverlay = ErrorOverlayView()
+
     private var isDarkTheme = true
+    private var isWebModalOpen = false
+    private let selectionFeedback = UISelectionFeedbackGenerator()
+    private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         isDarkTheme ? .lightContent : .darkContent
@@ -38,9 +28,11 @@ final class MainWebViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        registerDefaultSettings()
+        AppConfig.registerDefaults()
         setupWebView()
+        setupStatusBarAndProgress()
         setupErrorOverlay()
+        setupSplashOverlay()
         setupGestures()
         loadServerPage()
 
@@ -54,51 +46,19 @@ final class MainWebViewController: UIViewController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.themeHandlerName)
+        progressObserver?.invalidate()
+        bridge.uninstall(from: webView.configuration.userContentController)
     }
 
-    private func registerDefaultSettings() {
-        UserDefaults.standard.register(defaults: [
-            Self.serverUrlDefaultsKey: Self.defaultServerUrl
-        ])
-    }
-
-    private func currentServerURL() -> URL {
-        let raw = (UserDefaults.standard.string(forKey: Self.serverUrlDefaultsKey) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidate = raw.isEmpty ? Self.defaultServerUrl : raw
-        let normalized = candidate.hasPrefix("http://") || candidate.hasPrefix("https://")
-            ? candidate
-            : "https://" + candidate
-        return URL(string: normalized) ?? URL(string: Self.defaultServerUrl)!
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        progressGradient.frame = progressFill.bounds
     }
 
     private func setupWebView() {
         let ucc = WKUserContentController()
-        ucc.add(WeakScriptMessageHandler(self), name: Self.themeHandlerName)
-
-        let themeScriptSource = """
-        (function() {
-          function notifyTheme() {
-            try {
-              var theme = document.documentElement.getAttribute('data-theme');
-              if (!theme && window.matchMedia) {
-                theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-              }
-              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.yunzhongTheme) {
-                window.webkit.messageHandlers.yunzhongTheme.postMessage(theme === 'light' ? 'light' : 'dark');
-              }
-            } catch (e) {}
-          }
-          notifyTheme();
-          var observer = new MutationObserver(notifyTheme);
-          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-          window.addEventListener('DOMContentLoaded', notifyTheme);
-          window.addEventListener('load', notifyTheme);
-        })();
-        """
-        let userScript = WKUserScript(source: themeScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        ucc.addUserScript(userScript)
+        bridge.delegate = self
+        bridge.install(on: ucc)
 
         let config = WKWebViewConfiguration()
         config.userContentController = ucc
@@ -113,11 +73,12 @@ final class MainWebViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.showsHorizontalScrollIndicator = false
         webView.isOpaque = false
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/1.0"
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/1.1"
 
-        refreshControl.tintColor = UIColor(red: 91.0 / 255.0, green: 108.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0)
+        refreshControl.tintColor = AppPalette.accentStart
         refreshControl.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
         webView.scrollView.refreshControl = refreshControl
 
@@ -126,7 +87,52 @@ final class MainWebViewController: UIViewController {
             webView.topAnchor.constraint(equalTo: view.topAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
+        progressObserver = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] web, _ in
+            DispatchQueue.main.async {
+                self?.updateLoadingProgress(web.estimatedProgress)
+            }
+        }
+    }
+
+    private func setupStatusBarAndProgress() {
+        statusBarBlur.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(statusBarBlur)
+
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.backgroundColor = .clear
+        progressTrack.alpha = 0
+
+        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.layer.cornerRadius = 1
+        progressFill.clipsToBounds = true
+        progressGradient.colors = [AppPalette.accentStart.cgColor, AppPalette.accentEnd.cgColor]
+        progressGradient.startPoint = CGPoint(x: 0, y: 0.5)
+        progressGradient.endPoint = CGPoint(x: 1, y: 0.5)
+        progressFill.layer.insertSublayer(progressGradient, at: 0)
+
+        progressTrack.addSubview(progressFill)
+        view.addSubview(progressTrack)
+
+        progressWidthConstraint = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.001)
+
+        NSLayoutConstraint.activate([
+            statusBarBlur.topAnchor.constraint(equalTo: view.topAnchor),
+            statusBarBlur.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            statusBarBlur.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            statusBarBlur.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+
+            progressTrack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            progressTrack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            progressTrack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            progressTrack.heightAnchor.constraint(equalToConstant: 2),
+
+            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
+            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
+            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
+            progressWidthConstraint
         ])
 
         applyTheme(isDark: true)
@@ -134,91 +140,87 @@ final class MainWebViewController: UIViewController {
 
     private func setupErrorOverlay() {
         errorOverlay.translatesAutoresizingMaskIntoConstraints = false
-        errorOverlay.backgroundColor = darkBg
-        errorOverlay.isHidden = true
-
-        let stack = UIStackView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .vertical
-        stack.alignment = .center
-        stack.spacing = 14
-
-        let logoView = UIImageView(image: UIImage(named: "LaunchLogo"))
-        logoView.translatesAutoresizingMaskIntoConstraints = false
-        logoView.contentMode = .scaleAspectFit
-        NSLayoutConstraint.activate([
-            logoView.widthAnchor.constraint(equalToConstant: 88),
-            logoView.heightAnchor.constraint(equalToConstant: 88),
-        ])
-
-        errorTitleLabel.text = "无法连接到云中TV服务器"
-        errorTitleLabel.font = .boldSystemFont(ofSize: 18)
-        errorTitleLabel.textColor = .white
-        errorTitleLabel.textAlignment = .center
-
-        errorDetailLabel.font = .systemFont(ofSize: 13)
-        errorDetailLabel.textColor = UIColor(white: 0.7, alpha: 1.0)
-        errorDetailLabel.textAlignment = .center
-        errorDetailLabel.numberOfLines = 0
-
-        let retryBtn = UIButton(type: .system)
-        retryBtn.setTitle("重试加载", for: .normal)
-        retryBtn.setTitleColor(.white, for: .normal)
-        retryBtn.titleLabel?.font = .boldSystemFont(ofSize: 15)
-        retryBtn.backgroundColor = UIColor(red: 91.0 / 255.0, green: 108.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0)
-        retryBtn.layer.cornerRadius = 10
-        retryBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 24, bottom: 10, right: 24)
-        retryBtn.addTarget(self, action: #selector(handleRetryTapped), for: .touchUpInside)
-
-        let configBtn = UIButton(type: .system)
-        configBtn.setTitle("修改服务器地址", for: .normal)
-        configBtn.setTitleColor(UIColor(red: 147.0 / 255.0, green: 197.0 / 255.0, blue: 253.0 / 255.0, alpha: 1.0), for: .normal)
-        configBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-        configBtn.addTarget(self, action: #selector(presentQuickMenu), for: .touchUpInside)
-
-        stack.addArrangedSubview(logoView)
-        stack.addArrangedSubview(errorTitleLabel)
-        stack.addArrangedSubview(errorDetailLabel)
-        stack.addArrangedSubview(retryBtn)
-        stack.addArrangedSubview(configBtn)
-
-        errorOverlay.addSubview(stack)
+        errorOverlay.onRetry = { [weak self] in
+            self?.loadServerPage()
+        }
+        errorOverlay.onOpenSettings = { [weak self] in
+            self?.presentSettingsSheet()
+        }
         view.addSubview(errorOverlay)
         NSLayoutConstraint.activate([
             errorOverlay.topAnchor.constraint(equalTo: view.topAnchor),
             errorOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             errorOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            errorOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stack.centerXAnchor.constraint(equalTo: errorOverlay.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: errorOverlay.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: errorOverlay.leadingAnchor, constant: 32),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: errorOverlay.trailingAnchor, constant: -32),
+            errorOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
 
+    private func setupSplashOverlay() {
+        let splash = SplashOverlayView(frame: view.bounds)
+        splash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(splash)
+        splashView = splash
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
+            self?.dismissSplashIfNeeded()
+        }
+    }
+
+    private func dismissSplashIfNeeded() {
+        guard let splash = splashView else { return }
+        splashView = nil
+        splash.dismissAnimated()
+    }
+
     private func setupGestures() {
-        let tripleFingerDoubleTap = UITapGestureRecognizer(target: self, action: #selector(presentQuickMenu))
-        tripleFingerDoubleTap.numberOfTouchesRequired = 3
-        tripleFingerDoubleTap.numberOfTapsRequired = 2
-        view.addGestureRecognizer(tripleFingerDoubleTap)
+        let tripleTap = UITapGestureRecognizer(target: self, action: #selector(presentSettingsSheet))
+        tripleTap.numberOfTouchesRequired = 3
+        tripleTap.numberOfTapsRequired = 2
+        view.addGestureRecognizer(tripleTap)
     }
 
     private func applyTheme(isDark: Bool) {
         isDarkTheme = isDark
-        let bg = isDark ? darkBg : lightBg
+        let bg = isDark ? AppPalette.darkBg : AppPalette.lightBg
         view.backgroundColor = bg
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
+        statusBarBlur.effect = UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
         setNeedsStatusBarAppearanceUpdate()
+    }
+
+    private func updateLoadingProgress(_ progress: Double) {
+        let clamped = max(0.05, min(1.0, progress))
+        progressWidthConstraint.isActive = false
+        progressWidthConstraint = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: CGFloat(clamped))
+        progressWidthConstraint.isActive = true
+
+        if progress < 0.999 {
+            if progressTrack.alpha < 1 {
+                UIView.animate(withDuration: 0.15) { self.progressTrack.alpha = 1 }
+            }
+            UIView.animate(withDuration: 0.2) { self.progressTrack.layoutIfNeeded() }
+        } else {
+            UIView.animate(withDuration: 0.22, animations: {
+                self.progressTrack.layoutIfNeeded()
+            }) { _ in
+                UIView.animate(withDuration: 0.25) {
+                    self.progressTrack.alpha = 0
+                }
+            }
+        }
     }
 
     private func loadServerPage() {
         errorOverlay.isHidden = true
-        let req = URLRequest(url: currentServerURL(), cachePolicy: .useProtocolCachePolicy, timeoutInterval: 20)
+        let req = URLRequest(url: AppConfig.serverURL, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 20)
         webView.load(req)
     }
 
     @objc private func handlePullToRefresh() {
+        if AppConfig.hapticsEnabled {
+            lightImpact.impactOccurred()
+        }
         if webView.url != nil {
             webView.reload()
         } else {
@@ -226,75 +228,69 @@ final class MainWebViewController: UIViewController {
         }
     }
 
-    @objc private func handleRetryTapped() {
-        loadServerPage()
-    }
-
     @objc private func handleDefaultsChanged() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            let targetHost = self.currentServerURL().host
-            if self.webView.url?.host != targetHost && self.errorOverlay.isHidden == false {
+            let targetHost = AppConfig.serverURL.host
+            if self.webView.url?.host != targetHost && !self.errorOverlay.isHidden {
                 self.loadServerPage()
             }
         }
     }
 
-    @objc private func presentQuickMenu() {
-        let sheet = UIAlertController(
-            title: "云中TV 设置",
-            message: "当前服务器：" + currentServerURL().absoluteString,
-            preferredStyle: .actionSheet
-        )
-        sheet.addAction(UIAlertAction(title: "修改服务器地址", style: .default) { [weak self] _ in
-            self?.promptServerUrl()
-        })
-        sheet.addAction(UIAlertAction(title: "重新加载首页", style: .default) { [weak self] _ in
+    @objc private func presentSettingsSheet() {
+        let sheetVC = SettingsSheetViewController()
+        sheetVC.onReloadRequested = { [weak self] in
             self?.loadServerPage()
-        })
-        sheet.addAction(UIAlertAction(title: "清除网页缓存（保留登录）", style: .destructive) { [weak self] _ in
-            let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeOfflineWebApplicationCache]
-            WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
-                self?.loadServerPage()
-            }
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            pop.permittedArrowDirections = []
         }
-        present(sheet, animated: true)
-    }
-
-    private func promptServerUrl() {
-        let alert = UIAlertController(title: "配置服务器地址", message: "输入云中TV 服务地址（留空恢复默认）", preferredStyle: .alert)
-        alert.addTextField { [weak self] tf in
-            tf.text = self?.currentServerURL().absoluteString
-            tf.placeholder = Self.defaultServerUrl
-            tf.keyboardType = .URL
-            tf.autocapitalizationType = .none
-            tf.autocorrectionType = .no
+        sheetVC.onServerChanged = { [weak self] in
+            self?.loadServerPage()
         }
-        alert.addAction(UIAlertAction(title: "恢复默认", style: .default) { [weak self] _ in
-            UserDefaults.standard.set(Self.defaultServerUrl, forKey: Self.serverUrlDefaultsKey)
-            self?.loadServerPage()
-        })
-        alert.addAction(UIAlertAction(title: "保存并连接", style: .default) { [weak self] _ in
-            let text = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            UserDefaults.standard.set(text.isEmpty ? Self.defaultServerUrl : text, forKey: Self.serverUrlDefaultsKey)
-            self?.loadServerPage()
-        })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(alert, animated: true)
+        let nav = UINavigationController(rootViewController: sheetVC)
+        if #available(iOS 15.0, *), let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 22
+        } else {
+            nav.modalPresentationStyle = .pageSheet
+        }
+        present(nav, animated: true)
     }
 }
 
-extension MainWebViewController: WKScriptMessageHandler {
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.themeHandlerName, let theme = message.body as? String else { return }
-        applyTheme(isDark: theme != "light")
+extension MainWebViewController: WebBridgeDelegate {
+    func webBridgeDidUpdateTheme(isDark: Bool) {
+        applyTheme(isDark: isDark)
+    }
+
+    func webBridgeDidChangeModalState(isOpen: Bool) {
+        isWebModalOpen = isOpen
+        if isOpen {
+            refreshControl.endRefreshing()
+            webView.scrollView.refreshControl = nil
+        } else if webView.scrollView.refreshControl == nil {
+            webView.scrollView.refreshControl = refreshControl
+        }
+    }
+
+    func webBridgeDidTriggerHaptic(style: String) {
+        guard AppConfig.hapticsEnabled else { return }
+        switch style {
+        case "light":
+            lightImpact.impactOccurred()
+        case "medium":
+            mediumImpact.impactOccurred()
+        default:
+            selectionFeedback.selectionChanged()
+        }
+    }
+
+    func webBridgeDidRequestSettings() {
+        presentSettingsSheet()
+    }
+
+    func webBridgeDidSignalPageReady() {
+        dismissSplashIfNeeded()
     }
 }
 
@@ -302,15 +298,18 @@ extension MainWebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refreshControl.endRefreshing()
         errorOverlay.isHidden = true
+        dismissSplashIfNeeded()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         refreshControl.endRefreshing()
+        dismissSplashIfNeeded()
         showErrorIfNeeded(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         refreshControl.endRefreshing()
+        dismissSplashIfNeeded()
         showErrorIfNeeded(error)
     }
 
@@ -337,6 +336,7 @@ extension MainWebViewController: WKNavigationDelegate {
         }
         if navigationAction.targetFrame == nil && (scheme == "http" || scheme == "https") {
             let safari = SFSafariViewController(url: url)
+            safari.preferredControlTintColor = AppPalette.accentStart
             present(safari, animated: true)
             decisionHandler(.cancel)
             return
@@ -349,7 +349,10 @@ extension MainWebViewController: WKNavigationDelegate {
         if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
             return
         }
-        errorDetailLabel.text = "\(error.localizedDescription)\n(\(currentServerURL().absoluteString))"
+        errorOverlay.configure(
+            detail: "\(error.localizedDescription)\n当前地址：\(AppConfig.serverURL.absoluteString)",
+            isDark: isDarkTheme
+        )
         errorOverlay.isHidden = false
     }
 }
@@ -365,6 +368,7 @@ extension MainWebViewController: WKUIDelegate {
             let scheme = (url.scheme ?? "").lowercased()
             if scheme == "http" || scheme == "https" {
                 let safari = SFSafariViewController(url: url)
+                safari.preferredControlTintColor = AppPalette.accentStart
                 present(safari, animated: true)
             }
         }
