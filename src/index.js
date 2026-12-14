@@ -106,6 +106,36 @@ import { authenticateApiToken, handleMcpRequest, handleRestV1 } from "./mcp.js";
 
 const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS + "\n" + PWA_ICON_192_B64.slice(0, 64));
 
+function getEdgeCache() {
+  return typeof caches !== "undefined" ? caches.default : null;
+}
+
+function jsonEdgeResponse(bodyStr, cacheHeader, cacheStatus) {
+  return new Response(bodyStr, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": cacheHeader,
+      "X-Edge-Cache": cacheStatus,
+    },
+  });
+}
+
+async function putEdgeCache(ctx, edgeCache, edgeKey, bodyStr, cacheHeader, extraHeaders = {}) {
+  if (!edgeCache) return;
+  const toStore = new Response(bodyStr, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": cacheHeader,
+      ...extraHeaders,
+    },
+  });
+  const op = edgeCache.put(edgeKey, toStore).catch(() => {});
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(op);
+  else await op;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -522,7 +552,7 @@ export default {
         const isShort = colMeta.mediaType === "short";
         const useTmdb = !isShort && rt.useTmdbFor(colMeta.mediaType);
         const srcTag = isShort ? "vod" : useTmdb ? "tmdb" : "bgm";
-        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeCache = getEdgeCache();
         const edgeKey = new Request(
           `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}&src=${srcTag}`
         );
@@ -549,29 +579,10 @@ export default {
           const cacheHeader = hasItems
             ? "public, max-age=180, stale-while-revalidate=600"
             : "no-store";
-          if (hasItems && edgeCache) {
-            const toStore = new Response(bodyStr, {
-              status: 200,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": cacheHeader,
-                "X-Edge-Cache": "HIT",
-              },
-            });
-            if (ctx && typeof ctx.waitUntil === "function") {
-              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
-            } else {
-              await edgeCache.put(edgeKey, toStore).catch(() => {});
-            }
+          if (hasItems) {
+            await putEdgeCache(ctx, edgeCache, edgeKey, bodyStr, cacheHeader, { "X-Edge-Cache": "HIT" });
           }
-          return new Response(bodyStr, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": cacheHeader,
-              "X-Edge-Cache": "MISS",
-            },
-          });
+          return jsonEdgeResponse(bodyStr, cacheHeader, "MISS");
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
@@ -583,7 +594,7 @@ export default {
         if (!VALID_MEDIA_TYPES.includes(kind) || !/^(\d+|tt\d+|tmdb:(?:movie|tv):\d+|vod:[a-z0-9]+:\d+)$/i.test(id)) {
           return jsonResponse({ error: "无效的影视参数" }, 400);
         }
-        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeCache = getEdgeCache();
         const edgeKey = new Request(
           `${url.origin}/__edge_cache__/discover/detail?v=2&kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`
         );
@@ -603,29 +614,10 @@ export default {
                 : await fetchBgmDiscoverDetail(env, kind, id);
           const bodyStr = JSON.stringify(detail);
           const cacheHeader = "public, max-age=600, stale-while-revalidate=3600";
-          if (detail && detail.title && edgeCache) {
-            const toStore = new Response(bodyStr, {
-              status: 200,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": cacheHeader,
-                "X-Edge-Cache": "HIT",
-              },
-            });
-            if (ctx && typeof ctx.waitUntil === "function") {
-              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
-            } else {
-              await edgeCache.put(edgeKey, toStore).catch(() => {});
-            }
+          if (detail && detail.title) {
+            await putEdgeCache(ctx, edgeCache, edgeKey, bodyStr, cacheHeader, { "X-Edge-Cache": "HIT" });
           }
-          return new Response(bodyStr, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": cacheHeader,
-              "X-Edge-Cache": "MISS",
-            },
-          });
+          return jsonEdgeResponse(bodyStr, cacheHeader, "MISS");
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
@@ -635,7 +627,7 @@ export default {
         const bgmId = sanitizePositiveIntOrNull(url.searchParams.get("bgmId"));
         if (!bgmId) return jsonResponse({ error: "缺少 Bangumi ID" }, 400);
         const targetSort = sanitizePositiveIntOrNull(url.searchParams.get("sort"));
-        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeCache = getEdgeCache();
         const edgeKey = new Request(
           `${url.origin}/__edge_cache__/episodes?v=3&bgmId=${bgmId}&sort=${targetSort || "all"}`
         );
@@ -686,29 +678,10 @@ export default {
           const bodyStr = JSON.stringify(bodyObj);
           const cacheHeader = "public, max-age=21600, stale-while-revalidate=86400";
           const hasCacheData = targetSort ? Boolean(bodyObj.episode) : episodes.length > 0;
-          if (edgeCache && hasCacheData) {
-            const toStore = new Response(bodyStr, {
-              status: 200,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": cacheHeader,
-                "X-Edge-Cache": "HIT",
-              },
-            });
-            if (ctx && typeof ctx.waitUntil === "function") {
-              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
-            } else {
-              await edgeCache.put(edgeKey, toStore).catch(() => {});
-            }
+          if (hasCacheData) {
+            await putEdgeCache(ctx, edgeCache, edgeKey, bodyStr, cacheHeader, { "X-Edge-Cache": "HIT" });
           }
-          return new Response(bodyStr, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": cacheHeader,
-              "X-Edge-Cache": "MISS",
-            },
-          });
+          return jsonEdgeResponse(bodyStr, cacheHeader, "MISS");
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
@@ -721,7 +694,8 @@ export default {
         const tmdbType = rawTmdbType === "movie" ? "movie" : "tv";
         if (!bgmId && !tmdbId) return jsonResponse({ error: "缺少 Bangumi 或 TMDB ID" }, 400);
         const subjectTitle = sanitizeText(url.searchParams.get("title") || "", 120);
-        const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+        const edgeCache = getEdgeCache();
+        const seriesCacheHeader = "public, max-age=1800, stale-while-revalidate=7200";
 
         if (!bgmId && tmdbId) {
           const edgeKey = new Request(`${url.origin}/__edge_cache__/series?tmdbType=${tmdbType}&tmdbId=${tmdbId}`);
@@ -733,7 +707,7 @@ export default {
                 return jsonResponse(
                   { ...cachedPayload, subjectTitle: subjectTitle || cachedPayload.subjectTitle || "" },
                   200,
-                  { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "HIT" }
+                  { "Cache-Control": seriesCacheHeader, "X-Edge-Cache": "HIT" }
                 );
               }
             }
@@ -742,25 +716,11 @@ export default {
           if (env.ANIME_KV) {
             const kvCached = await env.ANIME_KV.get(kvCacheKey, "json").catch(() => null);
             if (kvCached && typeof kvCached === "object" && Array.isArray(kvCached.relations)) {
-              const bodyStr = JSON.stringify(kvCached);
-              if (edgeCache) {
-                const toStore = new Response(bodyStr, {
-                  status: 200,
-                  headers: {
-                    "Content-Type": "application/json; charset=utf-8",
-                    "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
-                  },
-                });
-                if (ctx && typeof ctx.waitUntil === "function") {
-                  ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
-                } else {
-                  await edgeCache.put(edgeKey, toStore).catch(() => {});
-                }
-              }
+              await putEdgeCache(ctx, edgeCache, edgeKey, JSON.stringify(kvCached), seriesCacheHeader);
               return jsonResponse(
                 { ...kvCached, subjectTitle: subjectTitle || kvCached.subjectTitle || "" },
                 200,
-                { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "KV-HIT" }
+                { "Cache-Control": seriesCacheHeader, "X-Edge-Cache": "KV-HIT" }
               );
             }
           }
@@ -771,24 +731,11 @@ export default {
               if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(kvWrite);
               else await kvWrite;
             }
-            if (edgeCache) {
-              const toStore = new Response(JSON.stringify(cacheablePayload), {
-                status: 200,
-                headers: {
-                  "Content-Type": "application/json; charset=utf-8",
-                  "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
-                },
-              });
-              if (ctx && typeof ctx.waitUntil === "function") {
-                ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
-              } else {
-                await edgeCache.put(edgeKey, toStore).catch(() => {});
-              }
-            }
+            await putEdgeCache(ctx, edgeCache, edgeKey, JSON.stringify(cacheablePayload), seriesCacheHeader);
             return jsonResponse(
               { ...cacheablePayload, subjectTitle: subjectTitle || cacheablePayload.subjectTitle || "" },
               200,
-              { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
+              { "Cache-Control": seriesCacheHeader, "X-Edge-Cache": "MISS" }
             );
           } catch (err) {
             const msg = err?.name === "TimeoutError" || /timeout|aborted/i.test(String(err?.message || ""))
@@ -807,7 +754,7 @@ export default {
               return jsonResponse(
                 { ...cachedPayload, subjectTitle },
                 200,
-                { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "HIT" }
+                { "Cache-Control": seriesCacheHeader, "X-Edge-Cache": "HIT" }
               );
             }
           }
@@ -816,25 +763,11 @@ export default {
         if (env.ANIME_KV) {
           const kvCached = await env.ANIME_KV.get(kvCacheKey, "json").catch(() => null);
           if (kvCached && typeof kvCached === "object" && Array.isArray(kvCached.relations)) {
-            const bodyStr = JSON.stringify(kvCached);
-            if (edgeCache) {
-              const toStore = new Response(bodyStr, {
-                status: 200,
-                headers: {
-                  "Content-Type": "application/json; charset=utf-8",
-                  "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
-                },
-              });
-              if (ctx && typeof ctx.waitUntil === "function") {
-                ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
-              } else {
-                await edgeCache.put(edgeKey, toStore).catch(() => {});
-              }
-            }
+            await putEdgeCache(ctx, edgeCache, edgeKey, JSON.stringify(kvCached), seriesCacheHeader);
             return jsonResponse(
               { ...kvCached, subjectTitle },
               200,
-              { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "KV-HIT" }
+              { "Cache-Control": seriesCacheHeader, "X-Edge-Cache": "KV-HIT" }
             );
           }
         }
@@ -969,24 +902,11 @@ export default {
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(kvWrite);
             else await kvWrite;
           }
-          if (edgeCache) {
-            const toStore = new Response(JSON.stringify(cacheablePayload), {
-              status: 200,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200",
-              },
-            });
-            if (ctx && typeof ctx.waitUntil === "function") {
-              ctx.waitUntil(edgeCache.put(edgeKey, toStore).catch(() => {}));
-            } else {
-              await edgeCache.put(edgeKey, toStore).catch(() => {});
-            }
-          }
+          await putEdgeCache(ctx, edgeCache, edgeKey, JSON.stringify(cacheablePayload), seriesCacheHeader);
           return jsonResponse(
             { ...cacheablePayload, subjectTitle },
             200,
-            { "Cache-Control": "public, max-age=1800, stale-while-revalidate=7200", "X-Edge-Cache": "MISS" }
+            { "Cache-Control": seriesCacheHeader, "X-Edge-Cache": "MISS" }
           );
         } catch (err) {
           const msg = err?.name === "TimeoutError" || /timeout|aborted/i.test(String(err?.message || ""))

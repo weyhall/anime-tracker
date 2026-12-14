@@ -292,11 +292,12 @@ export async function fetchShortDramaDiscoverList(env, collection, meta, start =
   let staleEntry = null;
   if (env.ANIME_KV) {
     const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
-    if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
-      if (!refresh && Date.now() - Number(cached.fetchedAt || 0) < 1800 * 1000) {
-        return cached.data || cached;
+    const cachedPayload = cached && cached.data && typeof cached.data === "object" ? cached.data : cached;
+    if (cachedPayload && Array.isArray(cachedPayload.items) && cachedPayload.items.length > 0) {
+      if (!refresh && Date.now() - Number(cached?.fetchedAt || 0) < 1800 * 1000) {
+        return cachedPayload;
       }
-      staleEntry = cached.data || cached;
+      staleEntry = cachedPayload;
     }
   }
 
@@ -355,7 +356,7 @@ export async function fetchShortDramaDiscoverList(env, collection, meta, start =
           await env.ANIME_KV.put(
             cacheKey,
             JSON.stringify({ fetchedAt: Date.now(), data: payload }),
-            { expirationTtl: 1800 }
+            { expirationTtl: 86400 }
           ).catch(() => {});
         }
         return payload;

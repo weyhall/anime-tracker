@@ -34,7 +34,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         </div>
         <div class="brand-text">
           <h1>云中TV</h1>
-          <span id="summaryLine">云端 KV 实时保存</span>
+          <span id="summaryLine">云端实时同步</span>
         </div>
       </div>
 

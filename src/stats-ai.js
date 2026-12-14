@@ -306,7 +306,7 @@ async function buildRealMediaRecommendations(env, items, stats, aiPicks = []) {
   if (cleanAiPicks.length > 0) {
     const resolvedAi = await Promise.all(
       cleanAiPicks.map(async (r) => {
-        const mt = r.mediaType === "movie" || r.mediaType === "tv" ? r.mediaType : "anime";
+        const mt = r.mediaType === "movie" || r.mediaType === "tv" || r.mediaType === "short" ? r.mediaType : "anime";
         const q = String(r.title || r.query || "").trim();
         if (!q) return null;
         try {

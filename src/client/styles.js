@@ -1,21 +1,21 @@
 export const APP_CSS = `
     :root {
       color-scheme: light;
-      --bg: #f6f7fb;
-      --surface: rgba(255, 255, 255, 0.88);
+      --bg: #f3f5fb;
+      --surface: rgba(255, 255, 255, 0.86);
       --surface-solid: #ffffff;
-      --surface-soft: rgba(241, 245, 249, 0.8);
-      --note-bg: rgba(248, 250, 252, 0.92);
-      --glass-highlight: rgba(255, 255, 255, 0.72);
+      --surface-soft: rgba(241, 245, 252, 0.82);
+      --note-bg: rgba(248, 250, 255, 0.94);
+      --glass-highlight: rgba(255, 255, 255, 0.88);
       --text: #0f172a;
       --text-secondary: #334155;
       --muted: #64748b;
-      --border: rgba(148, 163, 184, 0.24);
-      --border-strong: rgba(148, 163, 184, 0.42);
-      --accent: #5b6cf9;
-      --accent-2: #7c5cff;
-      --accent-grad: linear-gradient(135deg, #5b6cf9 0%, #7c5cff 100%);
-      --accent-soft: rgba(91, 108, 249, 0.12);
+      --border: rgba(148, 163, 184, 0.22);
+      --border-strong: rgba(99, 102, 241, 0.28);
+      --accent: #5263f8;
+      --accent-2: #8b5cf6;
+      --accent-grad: linear-gradient(135deg, #5263f8 0%, #7b5cff 55%, #9353f8 100%);
+      --accent-soft: rgba(82, 99, 248, 0.11);
       --blue: #2563eb;
       --blue-soft: rgba(59, 130, 246, 0.13);
       --amber: #d97706;
@@ -36,29 +36,29 @@ export const APP_CSS = `
       --danger: #e11d48;
       --danger-soft: rgba(225, 29, 72, 0.1);
       --shimmer-base: rgba(148, 163, 184, 0.14);
-      --shimmer-hi: rgba(255, 255, 255, 0.52);
+      --shimmer-hi: rgba(255, 255, 255, 0.56);
       --shadow-sm: inset 0 1px 0 var(--glass-highlight), 0 2px 10px rgba(15, 23, 42, 0.045);
-      --shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 32px rgba(15, 23, 42, 0.07);
-      --shadow-hover: inset 0 1px 0 var(--glass-highlight), 0 18px 42px rgba(91, 108, 249, 0.16);
+      --shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 32px rgba(15, 23, 42, 0.075);
+      --shadow-hover: inset 0 1px 0 var(--glass-highlight), 0 20px 44px rgba(82, 99, 248, 0.17);
       --radius: 16px;
     }
 
     html[data-theme="dark"] {
       color-scheme: dark;
-      --bg: #0b1120;
-      --surface: rgba(23, 33, 54, 0.84);
-      --surface-solid: #172136;
-      --surface-soft: rgba(30, 41, 59, 0.84);
-      --note-bg: rgba(15, 23, 42, 0.6);
-      --glass-highlight: rgba(255, 255, 255, 0.08);
-      --text: #f1f5f9;
+      --bg: #070b14;
+      --surface: rgba(17, 25, 43, 0.78);
+      --surface-solid: #11192b;
+      --surface-soft: rgba(25, 36, 58, 0.82);
+      --note-bg: rgba(11, 17, 32, 0.72);
+      --glass-highlight: rgba(255, 255, 255, 0.09);
+      --text: #f8fafc;
       --text-secondary: #cbd5e1;
-      --muted: #94a3b8;
-      --border: rgba(148, 163, 184, 0.16);
-      --border-strong: rgba(148, 163, 184, 0.3);
+      --muted: #8ea0b8;
+      --border: rgba(148, 163, 184, 0.15);
+      --border-strong: rgba(129, 140, 248, 0.34);
       --accent: #818cf8;
       --accent-2: #a78bfa;
-      --accent-grad: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+      --accent-grad: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #a855f7 100%);
       --accent-soft: rgba(129, 140, 248, 0.16);
       --blue: #60a5fa;
       --blue-soft: rgba(96, 165, 250, 0.17);
@@ -79,11 +79,11 @@ export const APP_CSS = `
       --teal-soft: rgba(45, 212, 191, 0.16);
       --danger: #fb7185;
       --danger-soft: rgba(251, 113, 133, 0.14);
-      --shimmer-base: rgba(148, 163, 184, 0.12);
-      --shimmer-hi: rgba(148, 163, 184, 0.24);
-      --shadow-sm: inset 0 1px 0 var(--glass-highlight), 0 2px 10px rgba(0, 0, 0, 0.24);
-      --shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 32px rgba(0, 0, 0, 0.36);
-      --shadow-hover: inset 0 1px 0 var(--glass-highlight), 0 16px 38px rgba(99, 102, 241, 0.22);
+      --shimmer-base: rgba(148, 163, 184, 0.11);
+      --shimmer-hi: rgba(148, 163, 184, 0.22);
+      --shadow-sm: inset 0 1px 0 var(--glass-highlight), 0 4px 14px rgba(0, 0, 0, 0.32);
+      --shadow: inset 0 1px 0 var(--glass-highlight), 0 16px 38px rgba(0, 0, 0, 0.44);
+      --shadow-hover: inset 0 1px 0 var(--glass-highlight), 0 22px 46px rgba(99, 102, 241, 0.26);
     }
 
     * { box-sizing: border-box; }
@@ -143,15 +143,15 @@ export const APP_CSS = `
       pointer-events: none;
       z-index: -1;
       background-image:
-        radial-gradient(at 8% 4%, rgba(91, 108, 249, 0.14) 0px, transparent 48%),
-        radial-gradient(at 92% 8%, rgba(244, 114, 182, 0.11) 0px, transparent 42%),
-        radial-gradient(at 52% 96%, rgba(56, 189, 248, 0.1) 0px, transparent 52%);
+        radial-gradient(at 6% 4%, rgba(82, 99, 248, 0.15) 0px, transparent 50%),
+        radial-gradient(at 92% 6%, rgba(236, 72, 153, 0.11) 0px, transparent 44%),
+        radial-gradient(at 52% 96%, rgba(56, 189, 248, 0.11) 0px, transparent 54%);
     }
     html[data-theme="dark"] body::before {
       background-image:
-        radial-gradient(at 10% 6%, rgba(99, 102, 241, 0.2) 0px, transparent 46%),
-        radial-gradient(at 90% 10%, rgba(236, 72, 153, 0.12) 0px, transparent 42%),
-        radial-gradient(at 50% 95%, rgba(14, 165, 233, 0.12) 0px, transparent 52%);
+        radial-gradient(at 8% 4%, rgba(99, 102, 241, 0.24) 0px, transparent 48%),
+        radial-gradient(at 90% 10%, rgba(236, 72, 153, 0.13) 0px, transparent 44%),
+        radial-gradient(at 50% 96%, rgba(14, 165, 233, 0.14) 0px, transparent 54%);
     }
     body.modal-open { overflow: hidden; }
 
@@ -224,11 +224,11 @@ export const APP_CSS = `
       color: #fff;
       border-color: transparent;
       font-weight: 600;
-      box-shadow: 0 6px 18px rgba(91, 108, 249, 0.26);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 6px 20px rgba(82, 99, 248, 0.28);
     }
     button.primary:hover:not(:disabled) {
-      box-shadow: 0 8px 22px rgba(91, 108, 249, 0.36);
-      opacity: 0.96;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 10px 26px rgba(82, 99, 248, 0.4);
+      opacity: 0.97;
     }
 
     button.icon-btn {
@@ -372,15 +372,24 @@ export const APP_CSS = `
       height: 100%;
       object-fit: contain;
       display: block;
-      filter: drop-shadow(0 3px 8px rgba(15, 23, 42, 0.18));
+      filter: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.22));
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), filter 0.24s ease;
+    }
+    .brand:hover .brand-icon-img {
+      transform: translateY(-1px) scale(1.04);
+      filter: drop-shadow(0 6px 14px rgba(82, 99, 248, 0.3));
     }
     .brand-logo svg.ico { width: 22px; height: 22px; position: relative; z-index: 1; }
     .brand-text h1 {
       margin: 0;
-      font-size: 21px;
-      font-weight: 750;
-      letter-spacing: -0.02em;
+      font-size: 21.5px;
+      font-weight: 800;
+      letter-spacing: -0.025em;
       line-height: 1.25;
+      background: linear-gradient(135deg, var(--text) 35%, var(--accent) 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
     }
     .brand-text span {
       display: block;
@@ -566,7 +575,7 @@ export const APP_CSS = `
       gap: 10px 16px;
       align-items: center;
       font-size: 13px;
-      color: var(--ink);
+      color: var(--text);
     }
     .sync-check-row label {
       display: inline-flex;
@@ -593,7 +602,7 @@ export const APP_CSS = `
       background: var(--surface-soft);
       font-size: 12.5px;
       line-height: 1.6;
-      color: var(--ink);
+      color: var(--text);
     }
     .sync-result-box.is-error {
       border-color: rgba(239, 68, 68, 0.35);
@@ -644,22 +653,24 @@ export const APP_CSS = `
     .cal-card {
       background: var(--surface-soft);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 13px;
       overflow: hidden;
       cursor: pointer;
       display: flex;
       flex-direction: column;
-      transition: transform 0.16s ease, border-color 0.16s ease;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
     }
     .cal-card:hover {
-      transform: translateY(-2px);
+      transform: translateY(-3px);
       border-color: var(--accent);
+      box-shadow: var(--shadow);
     }
     .cal-cover {
       position: relative;
       width: 100%;
       aspect-ratio: 2 / 3;
-      background: var(--bg-soft);
+      background: var(--surface-soft);
       overflow: hidden;
     }
     .cal-cover img {
@@ -700,7 +711,7 @@ export const APP_CSS = `
     .cal-title {
       font-size: 12.5px;
       font-weight: 650;
-      color: var(--ink);
+      color: var(--text);
       line-height: 1.35;
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -1279,9 +1290,10 @@ export const APP_CSS = `
       padding: 6px;
       border-radius: 18px;
       background: var(--surface);
-      backdrop-filter: blur(16px);
+      backdrop-filter: blur(22px) saturate(1.7);
+      -webkit-backdrop-filter: blur(22px) saturate(1.7);
       border: 1px solid var(--border);
-      box-shadow: var(--shadow-sm);
+      box-shadow: var(--shadow);
     }
     .channel-tabs {
       display: inline-flex;
@@ -1304,7 +1316,7 @@ export const APP_CSS = `
       white-space: nowrap;
       flex-shrink: 0;
       position: relative;
-      transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+      transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, transform 0.16s ease;
     }
     .channel-tab:hover:not(:disabled) {
       color: var(--text);
@@ -1314,7 +1326,7 @@ export const APP_CSS = `
     .channel-tab.active {
       background: var(--accent-grad);
       color: #fff;
-      box-shadow: 0 6px 18px rgba(91, 108, 249, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      box-shadow: 0 6px 20px rgba(82, 99, 248, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.24);
     }
     .subview-tabs {
       display: inline-flex;
@@ -1334,13 +1346,13 @@ export const APP_CSS = `
       font-weight: 600;
       color: var(--muted);
       white-space: nowrap;
-      transition: color 0.18s ease, background 0.18s ease;
+      transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
     }
     .subview-tab:hover:not(:disabled) { color: var(--text); transform: none; background: var(--surface); }
     .subview-tab.active {
       background: var(--surface-solid);
       color: var(--accent);
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07), inset 0 1px 0 var(--glass-highlight);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08), inset 0 1px 0 var(--glass-highlight);
     }
 
     /* Discover panel */
@@ -1466,8 +1478,8 @@ export const APP_CSS = `
       content: "";
       position: absolute;
       inset: auto 0 0 0;
-      height: 46%;
-      background: linear-gradient(180deg, transparent 0%, rgba(15, 23, 42, 0.30) 62%, rgba(15, 23, 42, 0.58) 100%);
+      height: 50%;
+      background: linear-gradient(180deg, transparent 0%, rgba(10, 15, 28, 0.34) 58%, rgba(7, 11, 20, 0.72) 100%);
       pointer-events: none;
       z-index: 1;
     }
@@ -1476,7 +1488,7 @@ export const APP_CSS = `
       height: 100%;
       object-fit: cover;
       display: block;
-      transition: transform 0.25s ease;
+      transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .poster-fallback {
       position: relative;
@@ -1484,7 +1496,7 @@ export const APP_CSS = `
       user-select: none;
     }
     .poster-card:hover .poster-card-cover img {
-      transform: scale(1.045);
+      transform: scale(1.055);
     }
     .poster-year-pill {
       position: absolute;
@@ -1636,10 +1648,10 @@ export const APP_CSS = `
     }
     .stat-card {
       background: var(--surface);
-      backdrop-filter: blur(12px);
+      backdrop-filter: blur(14px);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 13px 15px;
+      padding: 14px 16px;
       display: flex;
       flex-direction: column;
       align-items: flex-start;
@@ -1647,8 +1659,13 @@ export const APP_CSS = `
       box-shadow: var(--shadow-sm);
       position: relative;
       overflow: hidden;
+      transition: transform 0.16s ease, box-shadow 0.18s ease, border-color 0.18s ease;
     }
-    .stat-card:hover { box-shadow: var(--shadow); }
+    .stat-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow);
+      border-color: var(--border-strong);
+    }
     .stat-card.active {
       border-color: var(--accent);
       background: var(--surface-solid);
@@ -1936,9 +1953,9 @@ export const APP_CSS = `
     .progress-text strong { color: var(--text); font-weight: 700; }
     .ep-controls { display: inline-flex; align-items: center; gap: 5px; }
     .ep-btn { padding: 3px 9px; border-radius: 8px; font-size: 12px; font-weight: 650; height: 27px; }
-    .bar-track { height: 7px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; }
-    .bar-fill { height: 100%; background: var(--accent-grad); border-radius: 999px; transition: width 0.25s ease; }
-    .bar-fill.done { background: var(--green-grad); }
+    .bar-track { height: 7px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08); }
+    .bar-fill { height: 100%; background: var(--accent-grad); border-radius: 999px; transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1); box-shadow: 0 0 8px rgba(82, 99, 248, 0.35); }
+    .bar-fill.done { background: var(--green-grad); box-shadow: 0 0 8px rgba(16, 185, 129, 0.35); }
 
     .tags-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .tag {
@@ -2183,8 +2200,9 @@ export const APP_CSS = `
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(15, 23, 42, 0.56);
-      backdrop-filter: blur(6px);
+      background: rgba(7, 11, 20, 0.64);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -2279,7 +2297,7 @@ export const APP_CSS = `
     }
     .detail-banner {
       position: relative;
-      height: 140px;
+      height: 158px;
       overflow: hidden;
       background: var(--accent-grad);
     }
@@ -2289,14 +2307,14 @@ export const APP_CSS = `
       width: calc(100% + 40px);
       height: calc(100% + 40px);
       object-fit: cover;
-      filter: blur(22px) saturate(1.2);
-      opacity: 0.55;
-      transform: scale(1.08);
+      filter: blur(24px) saturate(1.28);
+      opacity: 0.62;
+      transform: scale(1.1);
     }
     .detail-banner-mask {
       position: absolute;
       inset: 0;
-      background: linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, var(--surface-solid) 100%);
+      background: linear-gradient(180deg, rgba(7, 11, 20, 0.12) 0%, var(--surface-solid) 100%);
     }
     .detail-close-btn {
       position: absolute;
@@ -2490,11 +2508,11 @@ export const APP_CSS = `
     /* ---------------- 详情内嵌播放器 ---------------- */
     .dplayer {
       margin-bottom: 16px;
-      border: 1px solid var(--border);
-      border-radius: 16px;
+      border: 1px solid var(--border-strong);
+      border-radius: 17px;
       background: var(--surface-soft);
       overflow: hidden;
-      box-shadow: var(--shadow-sm);
+      box-shadow: var(--shadow);
       animation: dplayerIn 0.26s ease;
     }
     @keyframes dplayerIn {
@@ -2854,13 +2872,15 @@ export const APP_CSS = `
     /* 单集剧情简介 */
     .dplayer-ep-synopsis {
       margin-top: 2px;
-      padding: 9px 11px;
-      border-radius: 9px;
+      padding: 10px 12px;
+      border-radius: 11px;
       background: var(--surface-solid);
       border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
       max-height: 168px;
       overflow-y: auto;
       scrollbar-width: thin;
+      box-shadow: var(--shadow-sm);
     }
     .dplayer-ep-synopsis-head {
       display: flex;
@@ -3037,7 +3057,16 @@ export const APP_CSS = `
       color: var(--text);
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
+    }
+    .detail-section-head h3::before {
+      content: "";
+      display: inline-block;
+      width: 3px;
+      height: 13px;
+      border-radius: 999px;
+      background: var(--accent-grad);
+      flex-shrink: 0;
     }
     .detail-summary {
       margin: 0;
@@ -3286,10 +3315,11 @@ export const APP_CSS = `
     .stats-hist-cnt { font-size: 10px; color: var(--muted); }
     .stats-hist-lbl { font-size: 10.5px; color: var(--text); font-weight: 600; }
     .portrait-card {
-      padding: 16px;
-      border-radius: 14px;
+      padding: 18px;
+      border-radius: 16px;
       border: 1px solid var(--border);
       background: var(--surface-soft);
+      box-shadow: var(--shadow-sm);
       display: flex;
       flex-direction: column;
       gap: 12px;

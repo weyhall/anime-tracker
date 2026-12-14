@@ -37,6 +37,23 @@ export const APP_JS = `
         { key: "short_ai", label: "AI剧" }
       ]
     };
+    const MEDIA_TYPE_META = {
+      anime: { label: "动漫", shortLabel: "番剧", icon: "📺" },
+      movie: { label: "电影", shortLabel: "电影", icon: "🎬" },
+      tv: { label: "电视剧", shortLabel: "剧集", icon: "🎞️" },
+      short: { label: "短剧", shortLabel: "短剧", icon: "📱" }
+    };
+    function getMediaTypeMeta(mt) {
+      return MEDIA_TYPE_META[mt] || MEDIA_TYPE_META.anime;
+    }
+    function setBoundedCache(map, key, val, maxSize = 60) {
+      if (map.has(key)) map.delete(key);
+      map.set(key, val);
+      while (map.size > maxSize) {
+        const oldest = map.keys().next().value;
+        map.delete(oldest);
+      }
+    }
 
     let allItems = [];
     let currentUser = null;
@@ -1038,13 +1055,13 @@ export const APP_JS = `
         st.sourceNote = data.sourceNote || "";
         st.error = "";
         if (st.items.length > 0) {
-          discoverCache.set(col, {
+          setBoundedCache(discoverCache, col, {
             items: st.items.slice(),
             total: st.total,
             source: st.source,
             sourceNote: st.sourceNote,
             fetchedAt: Date.now(),
-          });
+          }, 30);
         }
       } catch (err) {
         if (err && err.name === "AbortError") return;
@@ -2340,7 +2357,7 @@ export const APP_JS = `
         const plat = merged.platform && !["书籍", "音乐", "游戏"].includes(merged.platform) ? " · " + merged.platform : "";
         typePill.textContent = nonVideoLabels[bgmSubjType] + plat;
       } else {
-        typePill.textContent = merged.mediaType === "anime" ? "动漫" : merged.mediaType === "tv" ? "电视剧" : merged.mediaType === "short" ? "短剧" : "电影";
+        typePill.textContent = getMediaTypeMeta(merged.mediaType).label;
       }
       badges.appendChild(typePill);
 
@@ -2531,7 +2548,7 @@ export const APP_JS = `
       )
         .then((data) => {
           const payload = { results: [], errors: [], ...data };
-          playSearchCache.set(cacheKey, payload);
+          setBoundedCache(playSearchCache, cacheKey, payload, 40);
           return payload;
         })
         .finally(() => playSearchInflight.delete(cacheKey));
@@ -3128,7 +3145,7 @@ export const APP_JS = `
       const cacheKey = bgmId + ":" + hit.sort;
       if (episodeDescZhCache.has(cacheKey)) return;
       if (!needsEpisodeZhTranslate(hit.desc)) {
-        episodeDescZhCache.set(cacheKey, hit.desc);
+        setBoundedCache(episodeDescZhCache, cacheKey, hit.desc, 120);
         return;
       }
       try {
@@ -3136,7 +3153,7 @@ export const APP_JS = `
         const zh = data?.episode?.desc;
         if (zh) {
           hit.desc = zh;
-          episodeDescZhCache.set(cacheKey, zh);
+          setBoundedCache(episodeDescZhCache, cacheKey, zh, 120);
           if (playSession && playSession.bgmId === bgmId) {
             const curEp = playSession.eps[playSession.epIndex];
             const list = episodeSynopsisCache.get(bgmId);
@@ -3212,12 +3229,12 @@ export const APP_JS = `
       try {
         const data = await api("/api/episodes?bgmId=" + id);
         const list = Array.isArray(data && data.episodes) ? data.episodes : [];
-        episodeSynopsisCache.set(id, list);
+        setBoundedCache(episodeSynopsisCache, id, list, 40);
         if (seq === episodeSynopsisSeq && playSession && playSession.bgmId === id) {
           renderEpisodeSynopsis();
         }
       } catch {
-        episodeSynopsisCache.set(id, []);
+        setBoundedCache(episodeSynopsisCache, id, [], 40);
         if (seq === episodeSynopsisSeq && playSession && playSession.bgmId === id) {
           renderEpisodeSynopsis();
         }
@@ -3598,9 +3615,9 @@ export const APP_JS = `
       }
       applyPlayRate(currentPlayRate);
 
-      // 每 30 秒把进度回写服务端（跨设备）
+      // 每 30 秒把进度回写服务端（跨设备；隐藏标签页暂停回写）
       setInterval(() => {
-        if (!playSession) return;
+        if (!playSession || document.visibilityState === "hidden") return;
         if (document.getElementById("dplayerVideo")?.paused) return;
         pushProgressToServer({ immediate: true });
       }, 30000);
@@ -3820,7 +3837,7 @@ export const APP_JS = `
             encodeURIComponent(key)
         );
         if (detail && detail.title) {
-          detailCache.set(cacheId, detail);
+          setBoundedCache(detailCache, cacheId, detail, 80);
         }
         if (mySeq === detailReqSeq && activeDetailMode === "discover" && getDiscoverKey(activeDiscoverDetail?.base) === key) {
           activeDiscoverDetail.detail = detail;
@@ -6414,8 +6431,9 @@ export const APP_JS = `
         const recs = Array.isArray(p.recommendations) ? p.recommendations : [];
         const recsHtml = recs.length
           ? recs.map((r, idx) => {
-              const mtLabel = r.mediaType === "movie" ? "电影" : r.mediaType === "tv" ? "剧集" : r.mediaType === "short" ? "短剧" : "番剧";
-              const fallbackIcon = r.mediaType === "movie" ? "🎬" : r.mediaType === "tv" ? "🎞️" : r.mediaType === "short" ? "📱" : "📺";
+              const meta = getMediaTypeMeta(r.mediaType);
+              const mtLabel = meta.shortLabel;
+              const fallbackIcon = meta.icon;
               const coverSrc = isSafeHttpUrl(r.cover) ? toDisplayCover(r.cover) : "";
               const coverHtml = coverSrc
                 ? '<div class="portrait-rec-cover"><img src="' + escapeHtml(coverSrc) + '" alt="" loading="lazy" referrerpolicy="no-referrer"></div>'
@@ -6669,13 +6687,13 @@ export const APP_JS = `
           st.total = Number(initAnime.total || initAnime.items.length);
           st.source = initAnime.source || (initAnime.items[0] && initAnime.items[0].source) || "";
           st.sourceNote = initAnime.sourceNote || "";
-          discoverCache.set("anime_season", {
+          setBoundedCache(discoverCache, "anime_season", {
             items: st.items.slice(),
             total: st.total,
             source: st.source,
             sourceNote: st.sourceNote,
             fetchedAt: Date.now(),
-          });
+          }, 30);
         }
 
         showApp();
