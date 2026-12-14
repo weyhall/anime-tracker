@@ -46,29 +46,120 @@ import {
   writeAnimeList,
 } from "./storage.js";
 
+export function parseCnOrInt(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return 0;
+  if (/^\d+$/.test(s)) return parseInt(s, 10) || 0;
+  const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  if (s === "十") return 10;
+  let total = 0;
+  let cur = 0;
+  for (const ch of s) {
+    if (ch in digits) {
+      cur = digits[ch];
+    } else if (ch === "十") {
+      total += (cur || 1) * 10;
+      cur = 0;
+    } else if (ch === "百") {
+      total += (cur || 1) * 100;
+      cur = 0;
+    } else {
+      return 0;
+    }
+  }
+  return total + cur;
+}
+
+export function extractVodSeriesInfo(rawTitle) {
+  let clean = String(rawTitle || "")
+    .replace(/\u3000/g, " ")
+    .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, " ")
+    .replace(/\s*(?:AI漫剧|Ai漫剧|ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|动态漫|完整版|未删减|合全集|全集|合集)\s*$/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  let seasonNumber = 0;
+  let seasonLabel = "";
+  let isFinal = false;
+  let base = clean;
+
+  const finalRe = /(?:最终季|完结季|大结局篇|终章)$/i;
+  const cnNumRe = /(?:第\s*([0-9]+|[零〇一二三四五六七八九十百两]+)\s*(?:季|部|部分|篇|期|辑|弹|章))\s*$/;
+  const enSeasonRe = /(?:Part\s*\.?\s*(\d+)|Season\s*(\d+)|S(\d{1,2}))\s*$/i;
+
+  const mFinal = finalRe.exec(base);
+  const mCn = !mFinal ? cnNumRe.exec(base) : null;
+  const mEn = !mFinal && !mCn ? enSeasonRe.exec(base) : null;
+
+  if (mFinal) {
+    seasonNumber = 9998;
+    seasonLabel = "最终季";
+    isFinal = true;
+    base = base.slice(0, mFinal.index).trim();
+  } else if (mCn) {
+    const n = parseCnOrInt(mCn[1]);
+    if (n > 0 && n < 500) {
+      seasonNumber = n;
+      seasonLabel = `第 ${n} 季`;
+      base = base.slice(0, mCn.index).trim();
+    }
+  } else if (mEn) {
+    const n = parseInt(mEn[1] || mEn[2] || mEn[3], 10) || 0;
+    if (n > 0 && n < 500) {
+      seasonNumber = n;
+      seasonLabel = `第 ${n} 季`;
+      base = base.slice(0, mEn.index).trim();
+    }
+  }
+
+  // 再清除剥掉季数后裸露的分隔尾缀（如「之」「·」「-」）及残留「Ai漫剧」前缀
+  base = base.replace(/[\s·\-_:：]+$/g, "").trim();
+  const baseTitle = base || clean;
+  const normBase = normalizeTitleForMatch(baseTitle);
+  const zhiIdx = baseTitle.indexOf("之");
+  const franchisePrefix = zhiIdx >= 4 ? baseTitle.slice(0, zhiIdx) : "";
+  return {
+    cleanTitle: clean,
+    baseTitle,
+    normBase,
+    seasonNumber,
+    seasonLabel,
+    isFinal,
+    franchisePrefix,
+  };
+}
+
 export function normalizeTitleForMatch(raw) {
   return String(raw || "")
     .toLowerCase()
     .replace(/[\s\u3000]/g, "")
     .replace(/[：:·・,，.。!！?？'"“”‘’《》()（）\[\]【】\-—–_/\\|~～]/g, "")
-    .replace(/(国语|粤语|日语|英语|中字|高清|蓝光|完整版|未删减|第[一二三四五六七八九十\d]+(?:部分|季度|季|期|部))/g, "")
+    .replace(/(国语|粤语|日语|英语|中字|高清|蓝光|完整版|未删减|ai漫剧|漫剧|短剧|第[一二三四五六七八九十\d]+(?:部分|季度|季|期|部))/g, "")
     .trim();
 }
 
 export function scoreTitleMatch(target, candidate) {
+  const tInfo = extractVodSeriesInfo(target);
+  const cInfo = extractVodSeriesInfo(candidate);
   const a = normalizeTitleForMatch(target);
   const b = normalizeTitleForMatch(candidate);
   if (!a || !b) return 0;
-  if (a === b) return 100;
-  if (b.startsWith(a) || a.startsWith(b)) {
+  let score = 0;
+  if (a === b) score = 100;
+  else if (b.startsWith(a) || a.startsWith(b)) {
     const shorter = Math.min(a.length, b.length);
     const longer = Math.max(a.length, b.length);
-    return 70 + Math.round((shorter / longer) * 25);
+    score = 70 + Math.round((shorter / longer) * 25);
+  } else if (b.includes(a)) {
+    score = 55 + Math.round((a.length / b.length) * 20);
   }
-  if (b.includes(a)) {
-    return 55 + Math.round((a.length / b.length) * 20);
+  if (score > 0 && tInfo.seasonNumber > 0 && cInfo.seasonNumber > 0) {
+    if (tInfo.seasonNumber === cInfo.seasonNumber) {
+      score = Math.min(100, score + 5);
+    } else {
+      score = Math.max(1, score - 15);
+    }
   }
-  return 0;
+  return score;
 }
 
 export function parsePlayEpisodes(vodPlayUrl) {
@@ -465,6 +556,184 @@ export async function searchShortDramas(env, keyword, limit = 12) {
     if (out.length >= limit) break;
   }
   return out;
+}
+
+const VOD_SERIES_SOURCE_KEYS = ["hnzy", "bfzy", "lzzy", "mdzy", "ryzy"];
+
+export async function fetchVodSeries(env, rawTitle) {
+  const targetInfo = extractVodSeriesInfo(rawTitle);
+  const baseTitle = targetInfo.baseTitle || targetInfo.cleanTitle || String(rawTitle || "").trim();
+  const normBase = targetInfo.normBase;
+  if (!baseTitle || !normBase) {
+    return {
+      source: "vod",
+      baseTitle: "",
+      relations: [],
+      groups: {},
+      groupOrder: [],
+      hasRelations: false,
+      seasonCount: 0,
+    };
+  }
+
+  const queryTerm =
+    targetInfo.franchisePrefix && targetInfo.franchisePrefix.length >= 4 && baseTitle.length > 10
+      ? targetInfo.franchisePrefix
+      : baseTitle;
+  const priorityMap = new Map(VOD_SERIES_SOURCE_KEYS.map((k, idx) => [k, VOD_SERIES_SOURCE_KEYS.length - idx]));
+  const sources = VOD_SERIES_SOURCE_KEYS
+    .map((k) => PLAY_SOURCES.find((s) => s.key === k && s.enabled))
+    .filter(Boolean);
+
+  const fetchVodPage = async (src, wd, pg) => {
+    const sep = src.api.includes("?") ? "&" : "?";
+    const url = `${src.api}${sep}ac=videolist&wd=${encodeURIComponent(wd)}&pg=${pg}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": DOUBAN_UA,
+        Accept: "application/json, text/plain, */*",
+      },
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!res.ok) return { list: [], pagecount: 1 };
+    const data = await res.json();
+    return {
+      list: Array.isArray(data?.list) ? data.list : [],
+      pagecount: Number(data?.pagecount || 1),
+    };
+  };
+
+  const settled = await Promise.all(
+    sources.map(async (src) => {
+      try {
+        const p1 = await fetchVodPage(src, queryTerm, 1);
+        const rows = [...p1.list];
+        if ((src.key === "hnzy" || src.key === "bfzy") && p1.pagecount >= 2 && p1.list.length >= 20) {
+          const p2 = await fetchVodPage(src, queryTerm, 2).catch(() => ({ list: [] }));
+          if (Array.isArray(p2.list)) rows.push(...p2.list);
+        }
+        return rows.map((row) => ({ src, row }));
+      } catch {
+        return [];
+      }
+    })
+  );
+
+  const seasonMap = new Map();
+  const collectionList = [];
+  const collectionSeen = new Set();
+  const spinoffMap = new Map();
+
+  const pickBetter = (prev, next) => {
+    if (!prev) return next;
+    const prevScore = (prev.cover ? 10 : 0) + (prev.eps || 0) + (priorityMap.get(prev.sourceKey) || 0) * 3;
+    const nextScore = (next.cover ? 10 : 0) + (next.eps || 0) + (priorityMap.get(next.sourceKey) || 0) * 3;
+    return nextScore > prevScore ? next : prev;
+  };
+
+  for (const bucket of settled) {
+    for (const { src, row } of bucket) {
+      const vodName = sanitizeText(row?.vod_name || "", 140);
+      if (!vodName) continue;
+      const item = normalizeVodDiscoverItem(row, src.key, "short");
+      if (!item || !item.title) continue;
+      const candInfo = extractVodSeriesInfo(vodName);
+      const isMainSeries = candInfo.normBase && candInfo.normBase === normBase;
+      const isFranchiseMatch =
+        !isMainSeries &&
+        targetInfo.franchisePrefix &&
+        candInfo.cleanTitle.startsWith(targetInfo.franchisePrefix) &&
+        /(第|季|篇|部|完结|最终)/.test(candInfo.cleanTitle);
+
+      if (!isMainSeries && !isFranchiseMatch) continue;
+
+      const entry = {
+        source: "vod",
+        id: item.sourceId,
+        sourceId: item.sourceId,
+        sourceKey: src.key,
+        sourceName: src.name,
+        title: candInfo.cleanTitle || item.title,
+        originalTitle: item.remarks || (candInfo.cleanTitle !== item.title ? item.title : ""),
+        cover: item.cover || "",
+        score: item.score || null,
+        airDate: item.airDate || "",
+        eps: item.eps || 0,
+        remarks: item.remarks || "",
+        summary: item.summary || "",
+        tags: item.tags || [],
+        studio: item.studio || "",
+        directors: item.directors || "",
+        actors: item.actors || "",
+        seasonNumber: candInfo.seasonNumber,
+        seasonLabel: candInfo.seasonLabel || "",
+        isFinal: candInfo.isFinal,
+        subjectType: 6,
+      };
+
+      if (isMainSeries) {
+        if (candInfo.seasonNumber > 0) {
+          const sKey = `s:${candInfo.seasonNumber}`;
+          seasonMap.set(sKey, pickBetter(seasonMap.get(sKey), entry));
+        } else {
+          const cKey = `c:${src.key}:${item.title}`;
+          if (!collectionSeen.has(cKey)) {
+            collectionSeen.add(cKey);
+            collectionList.push(entry);
+          }
+        }
+      } else if (isFranchiseMatch) {
+        const spKey = candInfo.normBase + "#" + (candInfo.seasonNumber || candInfo.cleanTitle);
+        spinoffMap.set(spKey, pickBetter(spinoffMap.get(spKey), entry));
+      }
+    }
+  }
+
+  const seasons = [...seasonMap.values()].sort((a, b) => a.seasonNumber - b.seasonNumber);
+  // 若无明确「第1季」，且有同名无季数主条目伴随后续季（第2季起），将其视作第1季置顶
+  const hasSeason1 = seasons.some((x) => x.seasonNumber === 1);
+  let remainingCollections = collectionList;
+  if (!hasSeason1 && seasons.length > 0 && collectionList.length > 0) {
+    const firstCol = collectionList.reduce((best, cur) => pickBetter(best, cur), null);
+    if (firstCol) {
+      seasons.unshift({
+        ...firstCol,
+        seasonNumber: 1,
+        seasonLabel: firstCol.remarks ? `第 1 季` : "第 1 季 / 初始篇",
+      });
+      remainingCollections = collectionList.filter((x) => x.sourceId !== firstCol.sourceId);
+    }
+  }
+
+  const spinoffs = [...spinoffMap.values()]
+    .sort((a, b) => {
+      const baseCmp = String(a.title || "").localeCompare(String(b.title || ""), "zh-CN");
+      if (a.seasonNumber && b.seasonNumber) {
+        const an = extractVodSeriesInfo(a.title).normBase;
+        const bn = extractVodSeriesInfo(b.title).normBase;
+        if (an === bn) return a.seasonNumber - b.seasonNumber;
+      }
+      return baseCmp;
+    })
+    .slice(0, 15);
+
+  const groups = {};
+  if (seasons.length > 0) groups["分季列表"] = seasons;
+  if (remainingCollections.length > 0) groups["系列合集"] = remainingCollections.slice(0, 4);
+  if (spinoffs.length > 0) groups["同系列衍生"] = spinoffs;
+
+  const groupOrder = ["分季列表", "系列合集", "同系列衍生"].filter((k) => groups[k] && groups[k].length);
+  const relations = [...seasons, ...(groups["系列合集"] || []), ...spinoffs];
+  return {
+    source: "vod",
+    baseTitle,
+    normBase,
+    relations,
+    groups,
+    groupOrder,
+    hasRelations: relations.length > 0,
+    seasonCount: seasons.length,
+  };
 }
 
 

@@ -3452,6 +3452,27 @@ export const APP_CSS = `
     .series-item { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; cursor: pointer; transition: background 0.15s; }
     .series-item:hover { background: var(--surface-soft); }
     .series-item.series-item-season { cursor: default; }
+    .series-item.is-current {
+      cursor: default;
+      background: var(--accent-soft);
+      border: 1px solid rgba(91, 108, 249, 0.28);
+    }
+    .series-item-current-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #fff;
+      flex-shrink: 0;
+    }
+    .series-season-pill {
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 650;
+    }
     .series-item-arrow { color: var(--muted); font-size: 16px; line-height: 1; flex-shrink: 0; opacity: 0.55; transition: transform 0.15s ease, opacity 0.15s ease; }
     .series-item:not(.series-item-season):hover .series-item-arrow { opacity: 1; transform: translateX(2px); color: var(--accent); }
     .series-item-cover { width: 36px; height: 50px; border-radius: 6px; overflow: hidden; flex-shrink: 0; background: var(--surface-soft); }

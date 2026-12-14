@@ -2556,6 +2556,14 @@ export const APP_JS = `
       return p;
     }
 
+    function shortPlaySearchKeyword(title) {
+      return String(title || "")
+        .replace(/[（(【\\[][^）)】\\]]*[）)】\\]]/g, " ")
+        .replace(/\\s*(?:AI漫剧|Ai漫剧|ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|完整版|未删减|合全集|全集|合集)\\s*$/gi, "")
+        .replace(/\\s+/g, " ")
+        .trim();
+    }
+
     // 从标题里剥掉「第X季」「剧场版」等噪音，用于提高采集站命中率
     // 注意：本文件整体是一个模板字符串，正则里的反斜杠必须写成双份。
     function playSearchKeyword(title) {
@@ -3632,7 +3640,9 @@ export const APP_JS = `
     async function startPlayByTitle(title, opts = {}) {
       if (requireLogin("使用播放功能")) return;
       const key = opts.key || title || "";
-      const kw = playSearchKeyword(title) || title;
+      const isShort = opts.mediaType === "short";
+      const baseKw = playSearchKeyword(title) || title;
+      const kw = (isShort ? shortPlaySearchKeyword(title) : baseKw) || baseKw;
       if (!kw) {
         showToast("片名为空，无法搜索播放资源");
         return;
@@ -3662,6 +3672,12 @@ export const APP_JS = `
       if (!data) {
         try {
           data = await searchPlay(kw, Boolean(opts.forceRefresh));
+          if (isShort && baseKw && baseKw !== kw && (!data.results || data.results.every((r) => flattenEps(r).length === 0))) {
+            const fallbackData = await searchPlay(baseKw, Boolean(opts.forceRefresh));
+            if (fallbackData && Array.isArray(fallbackData.results) && fallbackData.results.length > 0) {
+              data = fallbackData;
+            }
+          }
           writeSearchCache(kw, data);
         } catch (err) {
           if (seq !== playSearchSeq) return;
@@ -3760,6 +3776,12 @@ export const APP_JS = `
           tmdbType: item.tmdbType || (getItemMediaType(item) === "movie" ? "movie" : "tv"),
           title: item.title,
         });
+      } else if (getItemMediaType(item) === "short" && item.title) {
+        loadSeriesRelations({
+          mediaType: "short",
+          sourceId: item.sourceId || "",
+          title: item.title,
+        });
       }
       // 远程记录返回后刷新按钮文案（跨设备打开详情时第一次读不到服务端数据）
       loadRemoteProgress().then(() => {
@@ -3805,6 +3827,12 @@ export const APP_JS = `
         loadSeriesRelations({
           tmdbId: item.tmdbId,
           tmdbType: item.tmdbType || (item.mediaType === "movie" ? "movie" : "tv"),
+          title: item.title,
+        });
+      } else if ((item.mediaType === "short" || item.source === "vod") && item.title) {
+        loadSeriesRelations({
+          mediaType: "short",
+          sourceId: item.sourceId || "",
           title: item.title,
         });
       }
@@ -6177,6 +6205,34 @@ export const APP_JS = `
       });
     }
 
+    function openDiscoverByVodItem(relItem) {
+      const sourceId = String(relItem?.sourceId || relItem?.id || "");
+      if (!sourceId || relItem?.isCurrent) return;
+      const saved = currentUser ? findSavedMatch(null, relItem.title || "", "short", null) : null;
+      if (saved) {
+        openDetail(saved.id);
+        return;
+      }
+      openDiscoverDetail({
+        source: "vod",
+        sourceId,
+        mediaType: "short",
+        title: relItem.title || "未知短剧",
+        originalTitle: relItem.originalTitle || "",
+        cover: isSafeHttpUrl(relItem.cover) ? relItem.cover : "",
+        score: relItem.score || null,
+        airDate: relItem.airDate || "",
+        eps: relItem.eps || 0,
+        episodesCount: relItem.eps || 0,
+        tags: Array.isArray(relItem.tags) ? relItem.tags : [],
+        studio: relItem.studio || "",
+        directors: relItem.directors || "",
+        actors: relItem.actors || "",
+        summary: relItem.summary || "",
+        remarks: relItem.remarks || "",
+      });
+    }
+
     async function loadSeriesRelations(refOrBgmId, maybeTitle = "") {
       const ref =
         refOrBgmId && typeof refOrBgmId === "object"
@@ -6184,19 +6240,23 @@ export const APP_JS = `
           : { bgmId: refOrBgmId, title: maybeTitle };
       const section = document.getElementById("detailSeriesSection");
       const body = document.getElementById("detailSeriesBody");
-      if (!section || !body || (!ref.bgmId && !ref.tmdbId)) return;
+      if (!section || !body || (!ref.bgmId && !ref.tmdbId && !(ref.mediaType === "short" && ref.title))) return;
       const seq = ++detailSeriesSeq;
       section.classList.remove("hidden");
       body.innerHTML = '<div style="padding:12px;text-align:center;color:var(--muted);font-size:12px;">加载中...</div>';
       try {
         const qs = ref.bgmId
           ? "bgmId=" + encodeURIComponent(ref.bgmId) + "&title=" + encodeURIComponent(ref.title || "")
-          : "tmdbId=" +
-            encodeURIComponent(ref.tmdbId) +
-            "&tmdbType=" +
-            encodeURIComponent(ref.tmdbType || "tv") +
-            "&title=" +
-            encodeURIComponent(ref.title || "");
+          : ref.tmdbId
+            ? "tmdbId=" +
+              encodeURIComponent(ref.tmdbId) +
+              "&tmdbType=" +
+              encodeURIComponent(ref.tmdbType || "tv") +
+              "&title=" +
+              encodeURIComponent(ref.title || "")
+            : "mediaType=short&title=" +
+              encodeURIComponent(ref.title || "") +
+              (ref.sourceId ? "&sourceId=" + encodeURIComponent(ref.sourceId) : "");
         const data = await api("/api/series?" + qs);
         if (seq !== detailSeriesSeq) return;
         renderSeriesRelations(data);
@@ -6220,6 +6280,15 @@ export const APP_JS = `
         const nameHtml = name
           ? '<strong style="color:var(--text);font-weight:650;">《' + escapeHtml(name) + "》</strong> "
           : "该条目";
+        if (data.source === "vod") {
+          body.innerHTML =
+            '<div class="series-empty">' +
+            '<div class="series-empty-icon">🔗</div>' +
+            '<div class="series-empty-title">暂未检索到 ' + nameHtml + "的其他分季</div>" +
+            '<div class="series-empty-desc">各大采集源暂未收录该短剧的前后季或系列合集。</div>' +
+            "</div>";
+          return;
+        }
         if (data.source === "tmdb" && data.tmdbId) {
           const safeTmdbId = Number(data.tmdbId) || 0;
           const safeKind = data.tmdbType === "movie" ? "movie" : "tv";
@@ -6248,7 +6317,7 @@ export const APP_JS = `
         : Object.keys(groups);
       const relationColor = {
         "前传": "#8b5cf6", "续集": "#3b82f6", "番外篇": "#10b981", "衍生": "#f59e0b",
-        "系列合集": "#0d9488", "分季列表": "#6366f1",
+        "系列合集": "#0d9488", "分季列表": "#6366f1", "同系列衍生": "#f59e0b",
         "书籍": "#0ea5e9", "片头曲": "#ec4899", "片尾曲": "#f43f5e", "其他": "#6b7280",
       };
       const typeIcon = { 1: "📖", 2: "📺", 3: "🎵", 4: "🎮", 6: "🎬" };
@@ -6265,20 +6334,32 @@ export const APP_JS = `
         html += '<div class="series-group-title"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + color + ';margin-right:6px;"></span>' + escapeHtml(rel) + "（" + items.length + "）</div>";
         for (let idx = 0; idx < items.length; idx++) {
           const item = items[idx];
-          const itemKey = String(item.source === "tmdb" ? "tmdb_" + idx + "_" + (item.id || item.tmdbId || 0) : Number(item.id) || 0);
+          const itemKey = String(
+            item.source === "vod"
+              ? "vod_" + idx + "_" + (item.sourceId || item.id || idx)
+              : item.source === "tmdb"
+                ? "tmdb_" + idx + "_" + (item.id || item.tmdbId || 0)
+                : Number(item.id) || 0
+          );
           itemMap.set(itemKey, item);
           const safeCover = isSafeHttpUrl(item.cover) ? escapeHtml(toDisplayCover(item.cover)) : "";
           const coverHtml = safeCover
             ? '<div class="series-item-cover"><img src="' + safeCover + '" alt="" referrerpolicy="no-referrer" loading="lazy" class="series-cover-img"></div>'
-            : '<div class="series-item-cover series-item-cover-empty">' + (typeIcon[item.subjectType] || "📄") + "</div>";
+            : '<div class="series-item-cover series-item-cover-empty">' + (item.source === "vod" ? "📱" : (typeIcon[item.subjectType] || "📄")) + "</div>";
           const metaParts = [];
+          if (item.seasonLabel) metaParts.push('<span class="series-season-pill">' + escapeHtml(item.seasonLabel) + "</span>");
           if (item.score) metaParts.push('<span class="series-item-score">★ ' + escapeHtml(item.score) + "</span>");
           if (item.airDate) metaParts.push('<span class="series-item-date">' + escapeHtml(item.airDate) + "</span>");
           if (item.eps) metaParts.push('<span class="series-item-eps">' + Number(item.eps) + " 集</span>");
-          if (item.subjectType !== 2 && !item.isSeason) {
+          if (item.sourceName) metaParts.push('<span>' + escapeHtml(item.sourceName) + "</span>");
+          if (item.source !== "vod" && item.subjectType !== 2 && !item.isSeason) {
             metaParts.push('<span class="series-item-kind">' + (typeIcon[item.subjectType] || "") + " " + ({ 1: "书籍", 3: "音乐", 4: "游戏", 6: "三次元" }[item.subjectType] || "其他") + "</span>");
           }
-          const itemClass = "series-item" + (item.indirect ? " series-item-indirect" : "") + (item.isSeason ? " series-item-season" : "");
+          const itemClass =
+            "series-item" +
+            (item.indirect ? " series-item-indirect" : "") +
+            (item.isSeason ? " series-item-season" : "") +
+            (item.isCurrent ? " is-current" : "");
           html += '<div class="' + itemClass + '" data-rel-key="' + escapeHtml(itemKey) + '">';
           html += coverHtml;
           html += '<div class="series-item-info">';
@@ -6288,8 +6369,9 @@ export const APP_JS = `
           }
           if (metaParts.length) html += '<div class="series-item-meta">' + metaParts.join("") + "</div>";
           html += "</div>";
+          if (item.isCurrent) html += '<span class="series-item-current-tag">当前</span>';
           if (item.indirect) html += '<span class="series-item-indirect-tag">间接</span>';
-          if (!item.isSeason) html += '<span class="series-item-arrow" aria-hidden="true">›</span>';
+          if (!item.isSeason && !item.isCurrent) html += '<span class="series-item-arrow" aria-hidden="true">›</span>';
           html += "</div>";
         }
         html += "</div>";
@@ -6299,8 +6381,10 @@ export const APP_JS = `
       body.querySelectorAll(".series-item").forEach((el) => {
         el.addEventListener("click", () => {
           const relItem = itemMap.get(el.dataset.relKey || "");
-          if (!relItem || relItem.isSeason) return;
-          if (relItem.source === "tmdb") {
+          if (!relItem || relItem.isSeason || relItem.isCurrent) return;
+          if (relItem.source === "vod") {
+            openDiscoverByVodItem(relItem);
+          } else if (relItem.source === "tmdb") {
             openDiscoverByTmdbItem(relItem);
           } else if (relItem.id) {
             openDiscoverByBgmId(Number(relItem.id), relItem);

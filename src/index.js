@@ -66,6 +66,7 @@ import {
   buildInitialBootstrap,
   buildUserBroadcastCalendar,
   ensureChineseSummary,
+  extractVodSeriesInfo,
   fetchBangumiUserCollections,
   fetchBgmDiscoverDetail,
   fetchBgmDiscoverList,
@@ -75,6 +76,7 @@ import {
   fetchTmdbDiscoverList,
   fetchTmdbSeries,
   fetchVodDiscoverDetail,
+  fetchVodSeries,
   handlePosterProxy,
   mapBangumiCollectionToItem,
   mergeBgmMetadata,
@@ -692,10 +694,82 @@ export default {
         const tmdbId = sanitizePositiveIntOrNull(url.searchParams.get("tmdbId"));
         const rawTmdbType = (url.searchParams.get("tmdbType") || "tv").trim().toLowerCase();
         const tmdbType = rawTmdbType === "movie" ? "movie" : "tv";
-        if (!bgmId && !tmdbId) return jsonResponse({ error: "缺少 Bangumi 或 TMDB ID" }, 400);
+        const mediaType = (url.searchParams.get("mediaType") || "").trim().toLowerCase();
+        const sourceId = sanitizeText(url.searchParams.get("sourceId") || "", 80);
         const subjectTitle = sanitizeText(url.searchParams.get("title") || "", 120);
+        if (!bgmId && !tmdbId && !(mediaType === "short" && subjectTitle)) {
+          return jsonResponse({ error: "缺少 Bangumi 或 TMDB ID" }, 400);
+        }
         const edgeCache = getEdgeCache();
         const seriesCacheHeader = "public, max-age=1800, stale-while-revalidate=7200";
+
+        if (!bgmId && !tmdbId && mediaType === "short") {
+          const curInfo = extractVodSeriesInfo(subjectTitle);
+          const markCurrentVod = (payload) => {
+            if (!payload || !payload.groups) return payload;
+            const targetSeason = curInfo.seasonNumber || 0;
+            const markItem = (x) => ({
+              ...x,
+              isCurrent: Boolean(
+                (sourceId && x.sourceId === sourceId) ||
+                (targetSeason > 0 && curInfo.normBase && x.seasonNumber === targetSeason &&
+                  extractVodSeriesInfo(x.title).normBase === curInfo.normBase)
+              ),
+            });
+            const groups = {};
+            for (const k of Object.keys(payload.groups)) {
+              groups[k] = (payload.groups[k] || []).map(markItem);
+            }
+            return {
+              ...payload,
+              subjectTitle,
+              groups,
+              relations: (payload.relations || []).map(markItem),
+            };
+          };
+          const seriesHash = fnv1aHex(curInfo.normBase || curInfo.baseTitle || subjectTitle);
+          const edgeKey = new Request(`${url.origin}/__edge_cache__/series?v=vod1&h=${seriesHash}`);
+          if (edgeCache) {
+            const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
+            if (edgeHit) {
+              const cachedPayload = await edgeHit.json().catch(() => null);
+              if (cachedPayload) {
+                return jsonResponse(markCurrentVod(cachedPayload), 200, {
+                  "Cache-Control": seriesCacheHeader,
+                  "X-Edge-Cache": "HIT",
+                });
+              }
+            }
+          }
+          const kvCacheKey = `cache_vod_series_v1_${seriesHash}`;
+          if (env.ANIME_KV) {
+            const kvCached = await env.ANIME_KV.get(kvCacheKey, "json").catch(() => null);
+            if (kvCached && typeof kvCached === "object" && Array.isArray(kvCached.relations)) {
+              await putEdgeCache(ctx, edgeCache, edgeKey, JSON.stringify(kvCached), seriesCacheHeader);
+              return jsonResponse(markCurrentVod(kvCached), 200, {
+                "Cache-Control": seriesCacheHeader,
+                "X-Edge-Cache": "KV-HIT",
+              });
+            }
+          }
+          try {
+            const cacheablePayload = await fetchVodSeries(env, subjectTitle);
+            if (env.ANIME_KV && cacheablePayload.hasRelations) {
+              const kvWrite = env.ANIME_KV.put(kvCacheKey, JSON.stringify(cacheablePayload), { expirationTtl: 21600 }).catch(() => {});
+              if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(kvWrite);
+              else await kvWrite;
+            }
+            if (cacheablePayload.hasRelations) {
+              await putEdgeCache(ctx, edgeCache, edgeKey, JSON.stringify(cacheablePayload), seriesCacheHeader);
+            }
+            return jsonResponse(markCurrentVod(cacheablePayload), 200, {
+              "Cache-Control": seriesCacheHeader,
+              "X-Edge-Cache": "MISS",
+            });
+          } catch (err) {
+            return jsonResponse({ error: err?.message || "短剧系列聚合失败" }, 502);
+          }
+        }
 
         if (!bgmId && tmdbId) {
           const edgeKey = new Request(`${url.origin}/__edge_cache__/series?tmdbType=${tmdbType}&tmdbId=${tmdbId}`);
