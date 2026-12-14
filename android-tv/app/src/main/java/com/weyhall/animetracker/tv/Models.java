@@ -100,7 +100,8 @@ public final class Models {
             m.bgmId = o.optLong("bgmId", 0L);
             m.tmdbId = o.optLong("tmdbId", 0L);
             m.tmdbType = o.optString("tmdbType", "");
-            m.source = m.tmdbId > 0 ? "tmdb" : "bgm";
+            m.sourceId = o.optString("sourceId", "");
+            m.source = "short".equals(m.mediaType) ? "vod" : (m.tmdbId > 0 ? "tmdb" : "bgm");
             return m;
         }
 
@@ -170,6 +171,8 @@ public final class Models {
         public long tmdbId = 0L;
         public String tmdbType = "";
         public String source = "bgm";
+        public String sourceId = "";
+        public String sourceName = "";
         public String title = "";
         public String originalTitle = "";
         public String cover = "";
@@ -178,11 +181,27 @@ public final class Models {
         public Double score = null;
         public String airDate = "";
         public int eps = 0;
+        public int seasonNumber = 0;
+        public String seasonLabel = "";
+        public boolean isCurrent = false;
+        public String remarks = "";
+        public String summary = "";
+        public String studio = "";
+        public String directors = "";
+        public String actors = "";
         public boolean isSeason = false;
 
         public MediaItem toMediaItem() {
             MediaItem m = new MediaItem();
-            if ("tmdb".equals(source)) {
+            if ("vod".equals(source)) {
+                m.source = "vod";
+                m.sourceId = sourceId;
+                m.mediaType = "short";
+                m.summary = summary;
+                m.studio = studio;
+                m.directors = directors;
+                m.actors = actors;
+            } else if ("tmdb".equals(source)) {
                 m.source = "tmdb";
                 m.tmdbId = tmdbId;
                 m.tmdbType = tmdbType;

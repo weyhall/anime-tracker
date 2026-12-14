@@ -7,8 +7,8 @@ enum AppConfig {
 
     static var appVersion: String {
         let info = Bundle.main.infoDictionary
-        let ver = info?["CFBundleShortVersionString"] as? String ?? "1.1.0"
-        let build = info?["CFBundleVersion"] as? String ?? "2"
+        let ver = info?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        let build = info?["CFBundleVersion"] as? String ?? "3"
         return "\(ver) (\(build))"
     }
 
@@ -55,12 +55,12 @@ enum AppConfig {
 }
 
 enum AppPalette {
-    static let darkBg = UIColor(red: 13.0 / 255.0, green: 17.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
-    static let darkCard = UIColor(red: 21.0 / 255.0, green: 28.0 / 255.0, blue: 44.0 / 255.0, alpha: 0.94)
-    static let lightBg = UIColor(red: 244.0 / 255.0, green: 246.0 / 255.0, blue: 251.0 / 255.0, alpha: 1.0)
+    static let darkBg = UIColor(red: 7.0 / 255.0, green: 11.0 / 255.0, blue: 20.0 / 255.0, alpha: 1.0)
+    static let darkCard = UIColor(red: 17.0 / 255.0, green: 25.0 / 255.0, blue: 43.0 / 255.0, alpha: 0.94)
+    static let lightBg = UIColor(red: 243.0 / 255.0, green: 245.0 / 255.0, blue: 251.0 / 255.0, alpha: 1.0)
     static let lightCard = UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
-    static let accentStart = UIColor(red: 91.0 / 255.0, green: 108.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0)
-    static let accentEnd = UIColor(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
-    static let mutedDark = UIColor(red: 148.0 / 255.0, green: 163.0 / 255.0, blue: 184.0 / 255.0, alpha: 1.0)
+    static let accentStart = UIColor(red: 82.0 / 255.0, green: 99.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
+    static let accentEnd = UIColor(red: 139.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+    static let mutedDark = UIColor(red: 142.0 / 255.0, green: 160.0 / 255.0, blue: 184.0 / 255.0, alpha: 1.0)
     static let mutedLight = UIColor(red: 100.0 / 255.0, green: 116.0 / 255.0, blue: 139.0 / 255.0, alpha: 1.0)
 }

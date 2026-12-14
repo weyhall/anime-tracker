@@ -34,8 +34,8 @@ final class SplashOverlayView: UIView {
 
     private func setupView() {
         bgGradient.colors = [
-            UIColor(red: 10.0 / 255.0, green: 15.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0).cgColor,
-            UIColor(red: 19.0 / 255.0, green: 27.0 / 255.0, blue: 46.0 / 255.0, alpha: 1.0).cgColor
+            AppPalette.darkBg.cgColor,
+            UIColor(red: 17.0 / 255.0, green: 25.0 / 255.0, blue: 43.0 / 255.0, alpha: 1.0).cgColor
         ]
         bgGradient.startPoint = CGPoint(x: 0.2, y: 0.0)
         bgGradient.endPoint = CGPoint(x: 0.8, y: 1.0)

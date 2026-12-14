@@ -274,6 +274,11 @@ public class ApiClient {
                                 ? item.tmdbType
                                 : ("movie".equals(item.mediaType) ? "movie" : "tv");
                         qs = "tmdbId=" + item.tmdbId + "&tmdbType=" + encode(tt) + "&title=" + encode(item.title);
+                    } else if (("short".equals(item.mediaType) || "vod".equals(item.source))
+                            && item.title != null && !item.title.isEmpty()) {
+                        String dk = item.discoverKey();
+                        qs = "mediaType=short&title=" + encode(item.title)
+                                + (dk != null && !dk.isEmpty() ? "&sourceId=" + encode(dk) : "");
                     } else {
                         postSuccess(cb, new ArrayList<>());
                         return;
@@ -290,6 +295,8 @@ public class ApiClient {
                             sr.tmdbId = o.optLong("tmdbId", 0L);
                             sr.tmdbType = o.optString("tmdbType", "");
                             sr.source = o.optString("source", "bgm");
+                            sr.sourceId = o.optString("sourceId", "");
+                            sr.sourceName = o.optString("sourceName", "");
                             sr.title = o.optString("title", "");
                             sr.originalTitle = o.optString("originalTitle", "");
                             sr.cover = o.optString("cover", "");
@@ -298,6 +305,14 @@ public class ApiClient {
                             if (!o.isNull("score")) sr.score = o.optDouble("score");
                             sr.airDate = o.optString("airDate", "");
                             sr.eps = o.optInt("eps", 0);
+                            sr.seasonNumber = o.optInt("seasonNumber", 0);
+                            sr.seasonLabel = o.optString("seasonLabel", "");
+                            sr.isCurrent = o.optBoolean("isCurrent", false);
+                            sr.remarks = o.optString("remarks", "");
+                            sr.summary = o.optString("summary", "");
+                            sr.studio = o.optString("studio", "");
+                            sr.directors = o.optString("directors", "");
+                            sr.actors = o.optString("actors", "");
                             out.add(sr);
                         }
                     }

@@ -309,22 +309,45 @@ public class DetailActivity extends Activity {
         });
     }
 
+    private String cleanPlaySearchKeyword(String rawTitle, boolean keepSeason) {
+        String s = rawTitle == null ? "" : rawTitle;
+        s = s.replaceAll("[（(【\\[][^）)】\\]]*[）)】\\]]", " ");
+        s = s.replaceAll("(?i)\\s*(?:AI漫剧|Ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|完整版|未删减|合全集|全集|合集)\\s*$", " ");
+        if (!keepSeason) {
+            s = s.replaceAll("\\s*第\\s*[0-9一二三四五六七八九十百两]+\\s*(?:部分|季度|季|期|部|篇|辑|弹|章)\\s*", " ");
+            s = s.replaceAll("(?i)\\s*(?:Part\\s*\\.?\\s*\\d+|Season\\s*\\d+|Cour\\s*\\d+)\\s*", " ");
+            s = s.replaceAll("(?i)\\s*(剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD)\\s*", " ");
+        }
+        s = s.replaceAll("\\s+", " ").trim();
+        return s.isEmpty() ? (rawTitle == null ? "" : rawTitle.trim()) : s;
+    }
+
     private void loadPlaySourcesAndPlay(final boolean autoPlay) {
         if (autoPlay) btnPlay.setText("正在搜源...");
-        api.searchPlaySources(item.title, new ApiClient.Callback<List<Models.PlaySourceResult>>() {
+        final boolean isShort = "short".equals(item.mediaType) || "vod".equals(item.source);
+        final String primaryKw = cleanPlaySearchKeyword(item.title, isShort);
+        final String fallbackKw = cleanPlaySearchKeyword(item.title, false);
+        api.searchPlaySources(primaryKw, new ApiClient.Callback<List<Models.PlaySourceResult>>() {
             @Override
             public void onSuccess(List<Models.PlaySourceResult> results) {
-                playSources.clear();
-                if (results != null) playSources.addAll(results);
-                updatePlayButtonLabel();
-                renderPlaySources();
-                if (autoPlay) {
-                    if (playSources.isEmpty()) {
-                        Toast.makeText(DetailActivity.this, "暂未搜到可用播放源", Toast.LENGTH_LONG).show();
-                    } else {
-                        launchPreferredOrFirstEpisode();
-                    }
+                if ((results == null || results.isEmpty()) && isShort && !fallbackKw.equals(primaryKw)) {
+                    api.searchPlaySources(fallbackKw, new ApiClient.Callback<List<Models.PlaySourceResult>>() {
+                        @Override
+                        public void onSuccess(List<Models.PlaySourceResult> fallbackResults) {
+                            handlePlaySourcesLoaded(fallbackResults, autoPlay);
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            updatePlayButtonLabel();
+                            if (autoPlay) {
+                                Toast.makeText(DetailActivity.this, "搜源失败：" + message, Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    });
+                    return;
                 }
+                handlePlaySourcesLoaded(results, autoPlay);
             }
 
             @Override
@@ -335,6 +358,20 @@ public class DetailActivity extends Activity {
                 }
             }
         });
+    }
+
+    private void handlePlaySourcesLoaded(List<Models.PlaySourceResult> results, boolean autoPlay) {
+        playSources.clear();
+        if (results != null) playSources.addAll(results);
+        updatePlayButtonLabel();
+        renderPlaySources();
+        if (autoPlay) {
+            if (playSources.isEmpty()) {
+                Toast.makeText(DetailActivity.this, "暂未搜到可用播放源", Toast.LENGTH_LONG).show();
+            } else {
+                launchPreferredOrFirstEpisode();
+            }
+        }
     }
 
     private void renderPlaySources() {
@@ -449,15 +486,22 @@ public class DetailActivity extends Activity {
             seriesScroll.setVisibility(View.GONE);
             return;
         }
+        tvSeriesHeader.setText("系列关系 (" + relations.size() + ")");
         tvSeriesHeader.setVisibility(View.VISIBLE);
         seriesScroll.setVisibility(View.VISIBLE);
         for (final Models.SeriesRelation sr : relations) {
             Button btn = new Button(this);
-            String tag = sr.relation == null || sr.relation.isEmpty() ? "" : "[" + sr.relation + "] ";
-            btn.setText(tag + sr.title);
+            String tag = "";
+            if (sr.seasonLabel != null && !sr.seasonLabel.isEmpty()) {
+                tag = "[" + sr.seasonLabel + "] ";
+            } else if (sr.relation != null && !sr.relation.isEmpty()) {
+                tag = "[" + sr.relation + "] ";
+            }
+            btn.setText(tag + sr.title + (sr.isCurrent ? " (当前)" : ""));
             btn.setTextSize(12.5f);
             btn.setTextColor(getResources().getColor(R.color.tv_text));
             btn.setBackgroundResource(R.drawable.bg_chip);
+            btn.setSelected(sr.isCurrent);
             btn.setFocusable(true);
             btn.setPadding(dp(12), dp(6), dp(12), dp(6));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -467,6 +511,7 @@ public class DetailActivity extends Activity {
             btn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    if (sr.isCurrent) return;
                     Intent i = new Intent(DetailActivity.this, DetailActivity.class);
                     i.putExtra(DetailActivity.EXTRA_ITEM, sr.toMediaItem());
                     startActivity(i);

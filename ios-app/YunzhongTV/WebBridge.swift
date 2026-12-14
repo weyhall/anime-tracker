@@ -158,7 +158,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
       });
 
       document.addEventListener('click', function(ev) {
-        var t = ev.target && ev.target.closest ? ev.target.closest('.dock-btn, .filter-chip, .subview-tab, .view-switch-btn, button.primary') : null;
+        var t = ev.target && ev.target.closest ? ev.target.closest('.dock-btn, .filter-chip, .subview-tab, .view-switch-btn, .series-item, button.primary') : null;
         if (!t) return;
         var isPrimary = t.classList.contains('primary');
         post({ type: 'haptic', style: isPrimary ? 'light' : 'selection' });

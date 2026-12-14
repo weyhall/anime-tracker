@@ -76,7 +76,7 @@ final class MainWebViewController: UIViewController {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.isOpaque = false
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/1.1"
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/1.2"
 
         refreshControl.tintColor = AppPalette.accentStart
         refreshControl.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
