@@ -51,7 +51,7 @@ export function normalizeTitleForMatch(raw) {
     .toLowerCase()
     .replace(/[\s\u3000]/g, "")
     .replace(/[：:·・,，.。!！?？'"“”‘’《》()（）\[\]【】\-—–_/\\|~～]/g, "")
-    .replace(/(国语|粤语|日语|英语|中字|高清|蓝光|完整版|未删减|第[一二三四五六七八九十\d]+季)/g, "")
+    .replace(/(国语|粤语|日语|英语|中字|高清|蓝光|完整版|未删减|第[一二三四五六七八九十\d]+(?:部分|季度|季|期|部))/g, "")
     .trim();
 }
 
@@ -96,8 +96,9 @@ export function parsePlayEpisodes(vodPlayUrl) {
 }
 
 export async function searchOnePlaySource(source, keyword) {
+  const sep = source.api.includes("?") ? "&" : "?";
   const target =
-    source.api + "?ac=videolist&wd=" + encodeURIComponent(keyword) + "&pg=1";
+    source.api + sep + "ac=videolist&wd=" + encodeURIComponent(keyword) + "&pg=1";
   let res;
   try {
     res = await fetch(target, {
@@ -134,6 +135,7 @@ export async function searchOnePlaySource(source, keyword) {
     out.push({
       source: source.key,
       sourceName: source.name,
+      globalCdn: Boolean(source.globalCdn),
       title,
       year: String(row.vod_year || "").trim(),
       area: String(row.vod_area || "").trim(),
@@ -146,7 +148,7 @@ export async function searchOnePlaySource(source, keyword) {
     });
   }
   out.sort((a, b) => b.score - a.score || b.epCount - a.epCount);
-  return out.slice(0, 3);
+  return out.slice(0, 2);
 }
 
 export async function searchPlaySources(env, keyword, refresh = false) {
@@ -162,7 +164,7 @@ export async function searchPlaySources(env, keyword, refresh = false) {
     }
   }
 
-  const active = PLAY_SOURCES.filter((s) => s.enabled);
+  const active = PLAY_SOURCES.filter((s) => s.enabled && s.searchable !== false);
   const settled = await Promise.all(
     active.map((s) =>
       searchOnePlaySource(s, kw).catch(() => [])
@@ -174,11 +176,18 @@ export async function searchPlaySources(env, keyword, refresh = false) {
     if (list.length === 0) errors.push(active[idx].name);
     else results.push(...list);
   });
-  // 跨源统一按「标题相似度」排序，同分时按总集数降序
-  results.sort((a, b) => b.score - a.score || (b.epCount || 0) - (a.epCount || 0));
+  // 跨源优先高匹配度；分差 <= 5 时优先海内外双通源，再按总集数降序
+  results.sort((a, b) => {
+    const scoreDiff = (b.score || 0) - (a.score || 0);
+    if (Math.abs(scoreDiff) > 5) return scoreDiff;
+    const cdnDiff = (b.globalCdn ? 1 : 0) - (a.globalCdn ? 1 : 0);
+    if (cdnDiff !== 0) return cdnDiff;
+    if (scoreDiff !== 0) return scoreDiff;
+    return (b.epCount || 0) - (a.epCount || 0);
+  });
   const payload = {
     keyword: kw,
-    results: results.slice(0, 24),
+    results: results.slice(0, 36),
     errors,
     fetchedAt: Date.now(),
   };

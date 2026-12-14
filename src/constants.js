@@ -74,21 +74,35 @@ export const DISCOVER_COLLECTIONS = {
 // 新增/替换源只需改这个数组；enabled:false 可临时下线某一家。
 // ---------------------------------------------------------------------------
 export const PLAY_SOURCES = [
+  // 海内外双通高速 CDN 优先（代理/海外环境也能稳定 200 + CORS *）
+  { key: "mdzy", name: "魔都动漫", api: "https://www.mdzyapi.com/api.php/provide/vod/", enabled: true, globalCdn: true },
+  { key: "hnzy", name: "红牛资源", api: "https://www.hongniuzy2.com/api.php/provide/vod/", enabled: true, globalCdn: true },
+  { key: "jyzy", name: "金鹰资源", api: "https://jyzyapi.com/provide/vod/from/jinyingm3u8/at/json/", enabled: true, globalCdn: true },
+  { key: "ikzy", name: "爱坤资源", api: "https://ikunzyapi.com/api.php/provide/vod/", enabled: true, globalCdn: true },
+  { key: "360zy", name: "360资源", api: "https://360zy.com/api.php/provide/vod/", enabled: true, globalCdn: true },
+  { key: "ryzy", name: "如意资源", api: "https://cj.rycjapi.com/api.php/provide/vod/", enabled: true, globalCdn: true },
+  { key: "tpzy", name: "淘片资源", api: "https://taopianapi.com/cjapi/mc10/vod/json/m3u8.html", enabled: true, globalCdn: true },
+  // 国内直连高速源
   { key: "bfzy", name: "暴风资源", api: "https://bfzyapi.com/api.php/provide/vod/", enabled: true },
   // 飞飞(api.ffzyapi.com/from/ffm3u8/at/json) / 非凡资源(cj.ffzyapi.com) / 非凡影视new(api.ffzyapi.com) 同源镜像，合并为单条直出 ffm3u8 JSON 避免重复片源
   { key: "ffzy", name: "非凡资源", api: "https://api.ffzyapi.com/api.php/provide/vod/from/ffm3u8/at/json/", enabled: true },
-  { key: "ryzy", name: "如意资源", api: "https://cj.rycjapi.com/api.php/provide/vod/", enabled: true },
   { key: "dytt", name: "电影天堂", api: "https://caiji.dyttzyapi.com/api.php/provide/vod/", enabled: true },
   // 量子资源使用 lzm3u8 JSON 入口（原 XML 入口改为 /at/json/）
   { key: "lzzy", name: "量子资源", api: "https://cj.lziapi.com/api.php/provide/vod/from/lzm3u8/at/json/", enabled: true },
-  { key: "wjzy", name: "无尽资源", api: "https://api.wujinapi.net/api.php/provide/vod/", enabled: true },
+  { key: "jszy", name: "极速资源", api: "https://jszyapi.com/api.php/provide/vod/from/jsm3u8/at/json/", enabled: true },
+  { key: "hhzy", name: "豪华资源", api: "https://hhzyapi.com/api.php/provide/vod/from/hhm3u8/at/json/", enabled: true },
+  { key: "gszy", name: "光速资源", api: "https://api.guangsuapi.com/api.php/provide/vod/from/gsm3u8/", enabled: true },
+  { key: "yzzy", name: "优质资源", api: "https://api.1080zyku.com/inc/apijson.php", enabled: true },
+  { key: "uku", name: "U酷资源", api: "https://api.ukuapi88.com/api.php/provide/vod/", enabled: true },
+  // 无尽资源 wd 搜索已失效（返回 0 命中），仅保留供短剧「漫剧」分类目录使用
+  { key: "wjzy", name: "无尽资源", api: "https://api.wujinapi.net/api.php/provide/vod/", enabled: true, searchable: false },
   // 实测天涯资源接口返回「暂不支持搜索」
   { key: "tyys", name: "天涯资源", api: "https://tyyszy.com/api.php/provide/vod/", enabled: false },
   // 实测最大资源忽略 wd 搜索参数，始终返回最新 20 条无关片单
   { key: "zuid", name: "最大资源", api: "https://api.zuidapi.com/api.php/provide/vod/", enabled: false },
 ];
 // 源开关变更时递增，作为缓存命名空间的一部分，避免旧缓存继续返回已下线源的地址
-export const PLAY_SOURCES_VERSION = "v4";
+export const PLAY_SOURCES_VERSION = "v5";
 export const PLAY_SEARCH_CACHE_KEY = "cache_play_search_" + PLAY_SOURCES_VERSION + ":";
 export const PLAY_SEARCH_TTL_SECONDS = 21600; // 6 小时
 
