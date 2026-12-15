@@ -105,6 +105,17 @@ import { APP_JS } from "./client/app.js";
 import { renderHtml } from "./client/html.js";
 import { computeDetailedStats, generateAiTastePortrait } from "./stats-ai.js";
 import { authenticateApiToken, handleMcpRequest, handleRestV1 } from "./mcp.js";
+import {
+  clearBainiaosheSession,
+  fetchBainiaosheCaptcha,
+  loginBainiaosheWithPassword,
+  readBainiaosheSession,
+  resolveBainiaosheEpisode,
+  saveManualBainiaosheSession,
+  searchBainiaosheAnime,
+  toPublicBnsStatus,
+  verifyBainiaosheSlider,
+} from "./bainiaoshe.js";
 
 const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS + "\n" + PWA_ICON_192_B64.slice(0, 64));
 
@@ -531,13 +542,116 @@ export default {
         if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
         if (kw.length > 60) return jsonResponse({ error: "关键词过长" }, 400);
         const refresh = url.searchParams.get("refresh") === "1";
+        const includeBns = url.searchParams.get("includeBns") === "1";
+        const mediaType = (url.searchParams.get("mediaType") || "").trim().toLowerCase();
+        const wantBns = includeBns && (!mediaType || mediaType === "anime");
         try {
-          const data = await searchPlaySources(env, kw, refresh);
-          return jsonResponse(data, 200, {
-            "Cache-Control": "private, max-age=120",
-          });
+          if (!wantBns) {
+            const data = await searchPlaySources(env, kw, refresh);
+            return jsonResponse(data, 200, {
+              "Cache-Control": "private, max-age=120",
+            });
+          }
+          const [baseData, bnsResults, bnsSession] = await Promise.all([
+            searchPlaySources(env, kw, refresh),
+            searchBainiaosheAnime(env, kw, refresh).catch(() => []),
+            readBainiaosheSession(env, user).catch(() => null),
+          ]);
+          const bnsConnected = Boolean(bnsSession && (bnsSession.token || bnsSession.cookie));
+          const list = Array.isArray(bnsResults) ? bnsResults : [];
+          const baseList = Array.isArray(baseData?.results) ? baseData.results : [];
+          const merged = bnsConnected ? [...list, ...baseList] : [...baseList, ...list];
+          return jsonResponse(
+            {
+              ...baseData,
+              results: merged.slice(0, 40),
+              bnsConnected,
+            },
+            200,
+            {
+              "Cache-Control": "no-store",
+            }
+          );
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
+        }
+      }
+
+      if (pathname.startsWith("/api/bainiaoshe/")) {
+        if (!user) {
+          return jsonResponse({ error: "请先登录或注册后再使用白鸟社源" }, 401);
+        }
+        if (pathname === "/api/bainiaoshe/status" && method === "GET") {
+          const session = await readBainiaosheSession(env, user).catch(() => null);
+          return jsonResponse(toPublicBnsStatus(session), 200, { "Cache-Control": "no-store" });
+        }
+        if (pathname === "/api/bainiaoshe/captcha" && method === "GET") {
+          try {
+            const cap = await fetchBainiaosheCaptcha();
+            return jsonResponse(cap, 200, { "Cache-Control": "no-store" });
+          } catch (err) {
+            return jsonResponse({ error: err.message || "获取验证码失败" }, 502);
+          }
+        }
+        if (pathname === "/api/bainiaoshe/verify-slider" && method === "POST") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          try {
+            const res = await verifyBainiaosheSlider({
+              captchaId: body.captchaId,
+              slideX: body.slideX,
+              trajectory: body.trajectory,
+            });
+            return jsonResponse(res, res.ok ? 200 : 400, { "Cache-Control": "no-store" });
+          } catch (err) {
+            return jsonResponse({ error: err.message || "拼图验证失败" }, 502);
+          }
+        }
+        if (pathname === "/api/bainiaoshe/login" && method === "POST") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          try {
+            if (body.mode === "manual") {
+              const status = await saveManualBainiaosheSession(env, user, {
+                token: body.token,
+                cookie: body.cookie,
+                label: body.label,
+              });
+              return jsonResponse({ ok: true, status }, 200, { "Cache-Control": "no-store" });
+            }
+            const res = await loginBainiaosheWithPassword(env, user, {
+              account: body.account,
+              password: body.password,
+              captchaTicket: body.captchaTicket,
+              emailVerifyCode: body.emailVerifyCode,
+              deviceId: body.deviceId,
+            });
+            return jsonResponse(res, res.ok ? 200 : 400, { "Cache-Control": "no-store" });
+          } catch (err) {
+            return jsonResponse({ error: err.message || "白鸟社登录失败" }, 400);
+          }
+        }
+        if (pathname === "/api/bainiaoshe/logout" && method === "POST") {
+          const status = await clearBainiaosheSession(env, user);
+          return jsonResponse({ ok: true, status }, 200, { "Cache-Control": "no-store" });
+        }
+        if (pathname === "/api/bainiaoshe/resolve" && method === "POST") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const workId = String(body.workId || "").trim();
+          if (!workId) return jsonResponse({ error: "缺少作品 ID" }, 400);
+          try {
+            const out = await resolveBainiaosheEpisode(env, user, {
+              workId,
+              workTitle: body.workTitle || "",
+              epName: body.epName || "",
+              epIndex: body.epIndex || 0,
+            });
+            const code = out.ok ? 200 : out.loginRequired ? 401 : 502;
+            return jsonResponse(out, code, { "Cache-Control": "no-store" });
+          } catch (err) {
+            return jsonResponse({ ok: false, message: err.message || "白鸟社解析失败" }, 502);
+          }
         }
       }
 

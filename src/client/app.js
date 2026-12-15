@@ -290,12 +290,14 @@ export const APP_JS = `
     }
 
     function syncBodyScrollLock() {
+      const bnsBd = document.getElementById("bnsBackdrop");
       const anyOpen =
         !detailBackdrop.classList.contains("hidden") ||
         !modalBackdrop.classList.contains("hidden") ||
         !authBackdrop.classList.contains("hidden") ||
         !adminBackdrop.classList.contains("hidden") ||
         !changePwBackdrop.classList.contains("hidden") ||
+        (bnsBd && !bnsBd.classList.contains("hidden")) ||
         (annualReviewBackdrop && !annualReviewBackdrop.classList.contains("hidden")) ||
         (bgmSyncBackdrop && !bgmSyncBackdrop.classList.contains("hidden")) ||
         (calendarBackdrop && !calendarBackdrop.classList.contains("hidden")) ||
@@ -429,6 +431,7 @@ export const APP_JS = `
         regInviteCode.required = false;
         submitBtn.disabled = false;
       }
+      if (typeof syncBnsUI === "function") syncBnsUI();
     }
 
     function switchAuthTab(tab) {
@@ -2537,15 +2540,21 @@ export const APP_JS = `
       return btn;
     }
 
-    async function searchPlay(keyword, refresh = false) {
+    async function searchPlay(keyword, refresh = false, mediaType = "") {
       const kw = String(keyword || "").trim();
       if (!kw) return { keyword: "", results: [], errors: [] };
-      const cacheKey = kw.toLowerCase();
+      const mt = String(mediaType || "").trim().toLowerCase();
+      const includeBns = !mt || mt === "anime";
+      const cacheKey = (mt || "any") + ":" + kw.toLowerCase();
       if (!refresh && playSearchCache.has(cacheKey)) return playSearchCache.get(cacheKey);
       if (playSearchInflight.has(cacheKey)) return playSearchInflight.get(cacheKey);
-      const p = api(
-        "/api/play/search?kw=" + encodeURIComponent(kw) + (refresh ? "&refresh=1" : "")
-      )
+      const qs =
+        "/api/play/search?kw=" +
+        encodeURIComponent(kw) +
+        (mt ? "&mediaType=" + encodeURIComponent(mt) : "") +
+        (includeBns ? "&includeBns=1" : "") +
+        (refresh ? "&refresh=1" : "");
+      const p = api(qs)
         .then((data) => {
           const payload = { results: [], errors: [], ...data };
           setBoundedCache(playSearchCache, cacheKey, payload, 40);
@@ -2579,7 +2588,7 @@ export const APP_JS = `
     /* ================= 播放核心（详情内嵌播放器） ================= */
 
     // 源开关一变就换命名空间，旧缓存自然失效（与后端 PLAY_SOURCES_VERSION 保持同值）
-    const PLAY_CACHE_VERSION = "v5";
+    const PLAY_CACHE_VERSION = "v6";
     const PLAY_CACHE_PREFIX = "anime_play_cache_" + PLAY_CACHE_VERSION + ":";
     const PLAY_PROGRESS_LS = "anime_play_progress_v1";
     const PLAY_SEEN_PREFIX = "anime_ep_seen_v1:";
@@ -2928,10 +2937,37 @@ export const APP_JS = `
       }
     }
 
-    function setOverlay(text, isError = false, showSpinner = true) {
+    function setOverlay(text, isError = false, showSpinner = true, actions = null) {
       const ov = document.getElementById("dplayerOverlay");
       const spinner = ov.querySelector(".dplayer-spinner");
       document.getElementById("dplayerOverlayText").textContent = text;
+      const actBox = document.getElementById("dplayerOverlayActions");
+      if (actBox) {
+        actBox.innerHTML = "";
+        if (Array.isArray(actions) && actions.length > 0) {
+          for (const act of actions) {
+            if (act.href) {
+              const a = document.createElement("a");
+              a.href = act.href;
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              a.className = act.primary ? "primary" : "dplayer-tool-btn";
+              a.textContent = act.label || "打开链接";
+              actBox.appendChild(a);
+            } else if (typeof act.onClick === "function") {
+              const b = document.createElement("button");
+              b.type = "button";
+              b.className = act.primary ? "primary" : "dplayer-tool-btn";
+              b.textContent = act.label || "操作";
+              b.addEventListener("click", act.onClick);
+              actBox.appendChild(b);
+            }
+          }
+          actBox.classList.remove("hidden");
+        } else {
+          actBox.classList.add("hidden");
+        }
+      }
       ov.classList.toggle("is-error", Boolean(isError));
       ov.classList.remove("hidden");
       if (spinner) spinner.style.display = showSpinner && !isError ? "" : "none";
@@ -3100,16 +3136,37 @@ export const APP_JS = `
         const count = flattenEps(r).length;
         const isActive = i === playSession.srcIndex;
         const isFailed = !!(playSession.triedSources && playSession.triedSources.has(i) && !isActive);
+        const isBns = r.source === "bainiaoshe";
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "dplayer-source" + (isActive ? " active" : "") + (isFailed ? " failed" : "");
+        btn.className =
+          "dplayer-source" +
+          (isActive ? " active" : "") +
+          (isFailed ? " failed" : "") +
+          (isBns ? " is-bns" : "");
         btn.textContent = r.sourceName;
         const badge = document.createElement("span");
-        badge.className = "dplayer-source-badge";
+        badge.className =
+          "dplayer-source-badge" + (isBns && bnsStatus.connected ? " ok" : "");
         const dup = (nameCounts.get(r.sourceName) || 0) > 1;
-        badge.textContent = (dup && r.year ? r.year + " · " : "") + count + "集";
+        if (isBns) {
+          badge.textContent =
+            (dup && r.year ? r.year + " · " : "") +
+            count +
+            "集 · " +
+            (bnsStatus.connected ? "已登录" : "需登录");
+        } else {
+          badge.textContent = (dup && r.year ? r.year + " · " : "") + count + "集";
+        }
         btn.appendChild(badge);
-        btn.title = r.title + (r.remarks ? " · " + r.remarks : "") + " · " + count + " 集" + (isFailed ? "（线路异常）" : "");
+        btn.title =
+          r.title +
+          (r.remarks ? " · " + r.remarks : "") +
+          " · " +
+          count +
+          " 集" +
+          (isBns ? (bnsStatus.connected ? "（白鸟社账号已连接）" : "（需登录白鸟社账号播放）") : "") +
+          (isFailed ? "（线路异常）" : "");
         btn.addEventListener("click", () => switchSource(i));
         box.appendChild(btn);
       });
@@ -3368,7 +3425,7 @@ export const APP_JS = `
       pickEpisode(startEp, { startAt });
     }
 
-    function pickEpisode(flatIdx, opts = {}) {
+    async function pickEpisode(flatIdx, opts = {}) {
       if (!playSession) return;
       const cur = playSession.results[playSession.srcIndex];
       const ep = playSession.eps[flatIdx];
@@ -3397,8 +3454,7 @@ export const APP_JS = `
       renderResumeBar();
       refreshDetailPlayBtn(playSession.key, playSession.title);
 
-      playUrl(ep.url, playSession.title, sub, (detail) => {
-        // 当前线路不可用：自动找个没试过的源
+      const fallbackSwitch = (detail) => {
         const tried = playSession.triedSources || (playSession.triedSources = new Set());
         tried.add(playSession.srcIndex);
         const total = playSession.results.length;
@@ -3418,7 +3474,98 @@ export const APP_JS = `
         tip.textContent = cur.sourceName + " 线路不可用，正在自动切换到下一个片源…";
         setOverlay("线路不可用，正在切换片源…", false, true);
         switchSource(next < 0 ? 0 : next);
-      }, startAt);
+      };
+
+      const rawUrl = String(ep.url || "");
+      const isBns = cur.source === "bainiaoshe" || rawUrl.startsWith("bns://");
+      if (isBns) {
+        const bnsTitle = playSession.title;
+        setFsHead(bnsTitle, sub);
+        setOverlay("正在解析白鸟社视频流…", false, true);
+        const m = /^bns:\\/\\/([^/]+)\\/(\\d+)/i.exec(rawUrl);
+        const workId = cur.bainiaosheWorkId || (m && m[1]) || "";
+        const epIdxForBns = m ? Number(m[2]) : flatIdx;
+        let resolved = null;
+        let resErr = "";
+        try {
+          const r = await fetch("/api/bainiaoshe/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              workId,
+              workTitle: cur.title || bnsTitle,
+              epName: ep.epName || ep.label || "",
+              epIndex: epIdxForBns,
+            }),
+          });
+          resolved = await r.json().catch(() => ({}));
+          if (!r.ok && !resolved.loginRequired) {
+            resErr = resolved.message || "解析失败";
+          }
+        } catch (err) {
+          resErr = err.message || "网络异常";
+        }
+        if (!playSession || playSession.epIndex !== flatIdx || playSession.results[playSession.srcIndex] !== cur) {
+          return;
+        }
+        if (!resolved || !resolved.ok) {
+          const needLogin = Boolean(resolved && resolved.loginRequired);
+          const msg = (resolved && resolved.message) || resErr || "白鸟社解析失败";
+          const tip = document.getElementById("dplayerTip");
+          if (tip) {
+            tip.textContent = msg;
+            tip.classList.add("error");
+          }
+          if (needLogin) {
+            bnsStatus = { connected: false, nickname: "", email: "", mode: "", updatedAt: 0 };
+            syncBnsUI();
+            renderSourceTabs();
+            const actions = [
+              {
+                label: "登录白鸟社账号",
+                primary: true,
+                onClick: () =>
+                  openBnsModal(() => {
+                    if (playSession) pickEpisode(playSession.epIndex, { startAt });
+                  }),
+              },
+              {
+                label: "前往白鸟社 ↗",
+                href: "https://bainiaoshe.com/#/search?q=" + encodeURIComponent(bnsTitle || "") + "&type=anime",
+              },
+            ];
+            if (playSession.results.length > 1) {
+              actions.push({
+                label: "切换其他线路",
+                onClick: () => fallbackSwitch("白鸟社未登录"),
+              });
+            }
+            setOverlay(msg, true, false, actions);
+            return;
+          }
+          fallbackSwitch(msg);
+          return;
+        }
+        const candidates = [resolved.video, ...(resolved.backups || [])].filter(Boolean);
+        const tryPlayCandidate = (cIdx) => {
+          const candUrl = candidates[cIdx];
+          if (!candUrl) {
+            fallbackSwitch("白鸟社线路均加载失败");
+            return;
+          }
+          playUrl(candUrl, bnsTitle, sub, (detail) => {
+            if (cIdx + 1 < candidates.length) {
+              tryPlayCandidate(cIdx + 1);
+            } else {
+              fallbackSwitch(detail);
+            }
+          }, startAt);
+        };
+        tryPlayCandidate(0);
+        return;
+      }
+
+      playUrl(ep.url, playSession.title, sub, fallbackSwitch, startAt);
     }
 
     /** 连播下一集 */
@@ -3648,6 +3795,16 @@ export const APP_JS = `
         return;
       }
 
+      const mt = opts.mediaType || "anime";
+      const isAnime = mt === "anime";
+      const bnsLoginBtn = document.getElementById("dplayerBnsLoginBtn");
+      const bnsWebLink = document.getElementById("dplayerBnsWebLink");
+      if (bnsLoginBtn) bnsLoginBtn.classList.toggle("hidden", !isAnime);
+      if (bnsWebLink) {
+        bnsWebLink.classList.toggle("hidden", !isAnime);
+        bnsWebLink.href = "https://bainiaoshe.com/#/search?q=" + encodeURIComponent(title || kw) + "&type=anime";
+      }
+
       openDetailPlayer();
       bindPlayerEvents();
       epListReversed = false;
@@ -3666,19 +3823,20 @@ export const APP_JS = `
       setOverlay("正在搜索播放资源…", false, true);
 
       const seq = ++playSearchSeq;
+      const cacheScopeKey = mt + ":" + kw;
 
       // 已缓存则秒开；手动点「刷新源」时强制绕过缓存
-      let data = opts.forceRefresh ? null : readSearchCache(kw);
+      let data = opts.forceRefresh ? null : readSearchCache(cacheScopeKey);
       if (!data) {
         try {
-          data = await searchPlay(kw, Boolean(opts.forceRefresh));
+          data = await searchPlay(kw, Boolean(opts.forceRefresh), mt);
           if (isShort && baseKw && baseKw !== kw && (!data.results || data.results.every((r) => flattenEps(r).length === 0))) {
-            const fallbackData = await searchPlay(baseKw, Boolean(opts.forceRefresh));
+            const fallbackData = await searchPlay(baseKw, Boolean(opts.forceRefresh), mt);
             if (fallbackData && Array.isArray(fallbackData.results) && fallbackData.results.length > 0) {
               data = fallbackData;
             }
           }
-          writeSearchCache(kw, data);
+          writeSearchCache(cacheScopeKey, data);
         } catch (err) {
           if (seq !== playSearchSeq) return;
           setOverlay("搜索播放资源失败", true, false);
@@ -3688,6 +3846,10 @@ export const APP_JS = `
         }
       }
       if (seq !== playSearchSeq) return; // 期间切了别的片子
+      if (typeof data.bnsConnected === "boolean") {
+        bnsStatus.connected = data.bnsConnected;
+        syncBnsUI();
+      }
 
       const results = (data.results || []).filter((r) => flattenEps(r).length > 0);
       if (results.length === 0) {
@@ -4915,6 +5077,11 @@ export const APP_JS = `
         }
         if (!changePwBackdrop.classList.contains("hidden")) {
           closeChangePwModal();
+          return;
+        }
+        const bnsBd = document.getElementById("bnsBackdrop");
+        if (bnsBd && !bnsBd.classList.contains("hidden")) {
+          closeBnsModal();
           return;
         }
         if (!adminBackdrop.classList.contains("hidden")) {
@@ -6803,6 +6970,7 @@ export const APP_JS = `
           openAuthModal("register", inviteParam);
         }
         setTimeout(() => {
+          if (currentUser) loadBnsStatus();
           if (currentUser && !rankingState.loaded && !rankingState.loading) {
             loadRankings(false, true);
           }
@@ -6820,6 +6988,7 @@ export const APP_JS = `
       }
       syncAuthUI();
       if (currentUser) {
+        loadBnsStatus();
         activeChannel = hashRoute ? hashRoute.channel : "anime";
         activeSubView = hashRoute && hashRoute.subView === "discover" ? "discover" : (activeChannel === "anime" ? "mine" : "discover");
         await loadList();
@@ -6839,6 +7008,346 @@ export const APP_JS = `
         }
       }
     }
+
+    // ==================== 白鸟社动漫源预留登录与滑块拼图 ====================
+    let bnsStatus = { connected: false, nickname: "", email: "", mode: "", updatedAt: 0 };
+    let bnsTab = "password";
+    let bnsCaptcha = null;
+    let bnsTicket = "";
+    let bnsOnLoginSuccess = null;
+
+    function syncBnsUI() {
+      const menuBadge = document.getElementById("bnsMenuBadge");
+      if (menuBadge) {
+        menuBadge.textContent = bnsStatus.connected ? (bnsStatus.nickname || "已登录") : "未登录";
+        menuBadge.classList.toggle("ok", Boolean(bnsStatus.connected));
+      }
+      const playLoginBtn = document.getElementById("dplayerBnsLoginBtn");
+      if (playLoginBtn) {
+        playLoginBtn.textContent = bnsStatus.connected ? "白鸟社已连" : "白鸟社登录";
+        playLoginBtn.classList.toggle("active", Boolean(bnsStatus.connected));
+      }
+      const card = document.getElementById("bnsConnectedBox");
+      if (card) {
+        card.classList.toggle("hidden", !bnsStatus.connected);
+        if (bnsStatus.connected) {
+          const nameEl = document.getElementById("bnsConnectedName");
+          const metaEl = document.getElementById("bnsConnectedMeta");
+          if (nameEl) nameEl.textContent = "已连接：" + (bnsStatus.nickname || "白鸟社读者");
+          if (metaEl) {
+            metaEl.textContent =
+              (bnsStatus.email ? bnsStatus.email + " · " : "") +
+              (bnsStatus.mode === "manual" ? "Token/Cookie 绑定" : "账号密码登录");
+          }
+        }
+      }
+    }
+
+    async function loadBnsStatus() {
+      if (!currentUser) {
+        bnsStatus = { connected: false, nickname: "", email: "", mode: "", updatedAt: 0 };
+        syncBnsUI();
+        return;
+      }
+      try {
+        const res = await api("/api/bainiaoshe/status");
+        bnsStatus = {
+          connected: Boolean(res && res.connected),
+          nickname: (res && res.nickname) || "",
+          email: (res && res.email) || "",
+          mode: (res && res.mode) || "",
+          updatedAt: Number((res && res.updatedAt) || 0),
+        };
+      } catch {
+      }
+      syncBnsUI();
+    }
+
+    function setBnsTab(tab) {
+      bnsTab = tab === "manual" ? "manual" : "password";
+      document.getElementById("bnsTabPassword")?.classList.toggle("active", bnsTab === "password");
+      document.getElementById("bnsTabManual")?.classList.toggle("active", bnsTab === "manual");
+      document.getElementById("bnsLoginForm")?.classList.toggle("hidden", bnsTab !== "password");
+      document.getElementById("bnsManualForm")?.classList.toggle("hidden", bnsTab !== "manual");
+    }
+
+    function resetBnsSliderVisual() {
+      bnsTicket = "";
+      const track = document.getElementById("bnsSliderTrack");
+      const thumb = document.getElementById("bnsSliderThumb");
+      const fill = document.getElementById("bnsSliderFill");
+      const hint = document.getElementById("bnsSliderHint");
+      const piece = document.getElementById("bnsPuzzlePiece");
+      if (track) track.classList.remove("verified");
+      if (thumb) {
+        thumb.style.left = "2px";
+        thumb.textContent = "⇥";
+      }
+      if (fill) fill.style.width = "0px";
+      if (hint) hint.textContent = "向右拖动滑块拼合";
+      if (piece) piece.style.left = "0px";
+    }
+
+    async function loadBnsCaptcha() {
+      const bg = document.getElementById("bnsPuzzleBg");
+      const piece = document.getElementById("bnsPuzzlePiece");
+      const loading = document.getElementById("bnsPuzzleLoading");
+      resetBnsSliderVisual();
+      bnsCaptcha = null;
+      if (bg) bg.classList.add("hidden");
+      if (piece) piece.classList.add("hidden");
+      if (loading) {
+        loading.textContent = "正在加载白鸟社拼图…";
+        loading.classList.remove("hidden");
+      }
+      try {
+        const cap = await api("/api/bainiaoshe/captcha");
+        bnsCaptcha = cap;
+        if (bg && cap.bgImg) {
+          bg.src = cap.bgImg;
+          bg.classList.remove("hidden");
+        }
+        if (piece && cap.pieceImg) {
+          piece.src = cap.pieceImg;
+          piece.classList.remove("hidden");
+        }
+        if (loading) loading.classList.add("hidden");
+      } catch (err) {
+        if (loading) loading.textContent = (err && err.message) || "拼图加载失败，点击右侧「换一张」重试";
+      }
+    }
+
+    function openBnsModal(onSuccessCb = null) {
+      if (requireLogin("管理白鸟社动漫源")) return;
+      bnsOnLoginSuccess = typeof onSuccessCb === "function" ? onSuccessCb : null;
+      const bd = document.getElementById("bnsBackdrop");
+      if (!bd) return;
+      const err1 = document.getElementById("bnsLoginError");
+      const err2 = document.getElementById("bnsManualError");
+      if (err1) err1.textContent = "";
+      if (err2) err2.textContent = "";
+      document.getElementById("bnsEmailCodeWrap")?.classList.add("hidden");
+      setBnsTab("password");
+      syncBnsUI();
+      bd.classList.remove("hidden");
+      syncBodyScrollLock();
+      loadBnsStatus();
+      loadBnsCaptcha();
+    }
+
+    function closeBnsModal() {
+      const bd = document.getElementById("bnsBackdrop");
+      if (bd) bd.classList.add("hidden");
+      bnsOnLoginSuccess = null;
+      syncBodyScrollLock();
+    }
+
+    (function bindBnsModalEvents() {
+      const bd = document.getElementById("bnsBackdrop");
+      if (!bd) return;
+      document.getElementById("bnsAccountBtn")?.addEventListener("click", () => {
+        moreMenu.classList.add("hidden");
+        openBnsModal();
+      });
+      document.getElementById("dplayerBnsLoginBtn")?.addEventListener("click", () => {
+        openBnsModal(() => {
+          if (playSession) {
+            const bnsIdx = playSession.results.findIndex((r) => r.source === "bainiaoshe");
+            if (bnsIdx >= 0) switchSource(bnsIdx);
+          }
+        });
+      });
+      document.getElementById("closeBnsX")?.addEventListener("click", closeBnsModal);
+      bd.addEventListener("click", (e) => {
+        if (e.target === bd) closeBnsModal();
+      });
+      document.getElementById("bnsTabPassword")?.addEventListener("click", () => setBnsTab("password"));
+      document.getElementById("bnsTabManual")?.addEventListener("click", () => setBnsTab("manual"));
+      document.getElementById("bnsRefreshCaptchaBtn")?.addEventListener("click", loadBnsCaptcha);
+
+      const thumb = document.getElementById("bnsSliderThumb");
+      const track = document.getElementById("bnsSliderTrack");
+      const fill = document.getElementById("bnsSliderFill");
+      const hint = document.getElementById("bnsSliderHint");
+      const piece = document.getElementById("bnsPuzzlePiece");
+      if (thumb && track) {
+        let dragging = false;
+        let startX = 0;
+        let startTs = 0;
+        let curOffset = 0;
+        let traj = [];
+
+        const maxSlide = () => Math.max(10, track.clientWidth - thumb.offsetWidth - 4);
+        const puzzleMax = () => Math.max(10, ((bnsCaptcha && bnsCaptcha.width) || 280) - ((bnsCaptcha && bnsCaptcha.puzzleSize) || 45));
+
+        thumb.addEventListener("pointerdown", (e) => {
+          if (!bnsCaptcha || bnsTicket) return;
+          dragging = true;
+          startX = e.clientX;
+          startTs = Date.now();
+          curOffset = 0;
+          traj = [{ x: 0, y: 0, t: 0 }];
+          try { thumb.setPointerCapture(e.pointerId); } catch {}
+        });
+        window.addEventListener("pointermove", (e) => {
+          if (!dragging) return;
+          const mSlide = maxSlide();
+          curOffset = Math.max(0, Math.min(mSlide, e.clientX - startX));
+          const ratio = curOffset / mSlide;
+          const pieceX = Math.round(ratio * puzzleMax());
+          thumb.style.left = (2 + curOffset) + "px";
+          if (fill) fill.style.width = (curOffset + thumb.offsetWidth / 2) + "px";
+          if (piece) piece.style.left = pieceX + "px";
+          if (traj.length < 240) {
+            traj.push({ x: pieceX, y: 0, t: Date.now() - startTs });
+          }
+        });
+        const finishDrag = async () => {
+          if (!dragging) return;
+          dragging = false;
+          if (!bnsCaptcha) return;
+          const mSlide = maxSlide();
+          const slideX = Math.round((curOffset / mSlide) * puzzleMax());
+          if (slideX < 5) {
+            resetBnsSliderVisual();
+            return;
+          }
+          if (hint) hint.textContent = "正在核验拼图…";
+          try {
+            const vRes = await fetch("/api/bainiaoshe/verify-slider", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                captchaId: bnsCaptcha.captchaId,
+                slideX,
+                trajectory: traj,
+              }),
+            });
+            const vData = await vRes.json().catch(() => ({}));
+            if (vRes.ok && vData.verifiedTicket) {
+              bnsTicket = vData.verifiedTicket;
+              track.classList.add("verified");
+              thumb.textContent = "✓";
+              if (hint) hint.textContent = "拼图验证通过";
+            } else {
+              if (hint) hint.textContent = (vData && vData.message) || "拼图未对齐，请重试";
+              setTimeout(() => loadBnsCaptcha(), 500);
+            }
+          } catch {
+            if (hint) hint.textContent = "验证超时，请重试";
+            setTimeout(() => loadBnsCaptcha(), 500);
+          }
+        };
+        thumb.addEventListener("pointerup", finishDrag);
+        thumb.addEventListener("pointercancel", finishDrag);
+      }
+
+      document.getElementById("bnsLoginForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const errEl = document.getElementById("bnsLoginError");
+        if (errEl) errEl.textContent = "";
+        const account = (document.getElementById("bnsAccountInput")?.value || "").trim();
+        const password = document.getElementById("bnsPasswordInput")?.value || "";
+        const emailVerifyCode = (document.getElementById("bnsEmailCodeInput")?.value || "").trim();
+        if (!account || !password) {
+          if (errEl) errEl.textContent = "请输入白鸟社邮箱/账号和密码";
+          return;
+        }
+        if (!bnsTicket) {
+          if (errEl) errEl.textContent = "请先向右拖动滑块完成拼图验证";
+          return;
+        }
+        const btn = document.getElementById("bnsLoginSubmitBtn");
+        if (btn) btn.disabled = true;
+        try {
+          const r = await fetch("/api/bainiaoshe/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              mode: "password",
+              account,
+              password,
+              captchaTicket: bnsTicket,
+              emailVerifyCode,
+            }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            if (data.requireNewIpVerification) {
+              document.getElementById("bnsEmailCodeWrap")?.classList.remove("hidden");
+            }
+            if (errEl) errEl.textContent = data.message || data.error || "白鸟社登录失败";
+            loadBnsCaptcha();
+            return;
+          }
+          bnsStatus = data.status || { connected: true, nickname: account, email: "", mode: "password", updatedAt: Date.now() };
+          syncBnsUI();
+          playSearchCache.clear();
+          if (playSession) renderSourceTabs();
+          const cb = bnsOnLoginSuccess;
+          closeBnsModal();
+          showToast("白鸟社账号已登录并绑定");
+          if (typeof cb === "function") cb();
+        } catch (err) {
+          if (errEl) errEl.textContent = err.message || "网络异常";
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+
+      document.getElementById("bnsManualForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const errEl = document.getElementById("bnsManualError");
+        if (errEl) errEl.textContent = "";
+        const token = (document.getElementById("bnsTokenInput")?.value || "").trim();
+        const cookie = (document.getElementById("bnsCookieInput")?.value || "").trim();
+        const label = (document.getElementById("bnsLabelInput")?.value || "").trim();
+        if (!token && !cookie) {
+          if (errEl) errEl.textContent = "请至少填写 Bearer Token 或 Cookie";
+          return;
+        }
+        const btn = document.getElementById("bnsManualSubmitBtn");
+        if (btn) btn.disabled = true;
+        try {
+          const r = await fetch("/api/bainiaoshe/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: "manual", token, cookie, label }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            if (errEl) errEl.textContent = data.message || data.error || "保存失败";
+            return;
+          }
+          bnsStatus = data.status || { connected: true, nickname: label || "白鸟社账号", email: "", mode: "manual", updatedAt: Date.now() };
+          syncBnsUI();
+          playSearchCache.clear();
+          if (playSession) renderSourceTabs();
+          const cb = bnsOnLoginSuccess;
+          closeBnsModal();
+          showToast("白鸟社凭据已绑定");
+          if (typeof cb === "function") cb();
+        } catch (err) {
+          if (errEl) errEl.textContent = err.message || "网络异常";
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+
+      document.getElementById("bnsLogoutBtn")?.addEventListener("click", async () => {
+        try {
+          await api("/api/bainiaoshe/logout", { method: "POST", body: "{}" });
+          bnsStatus = { connected: false, nickname: "", email: "", mode: "", updatedAt: 0 };
+          syncBnsUI();
+          playSearchCache.clear();
+          if (playSession) renderSourceTabs();
+          showToast("已退出白鸟社账号");
+          loadBnsCaptcha();
+        } catch (err) {
+          showToast(err.message || "退出失败");
+        }
+      });
+    })();
 
     // 年度回顾年份选择器：填充最近 5 年并绑定切换事件
     (function initReviewYearPicker() {

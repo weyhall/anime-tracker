@@ -110,6 +110,11 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <svg class="ico" viewBox="0 0 24 24"><path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></svg>
               <span>集成中心 (Webhook / MCP)</span>
             </button>
+            <button type="button" id="bnsAccountBtn" class="dropdown-item">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>白鸟社动漫源</span>
+              <span id="bnsMenuBadge" class="bns-menu-badge">未登录</span>
+            </button>
             <button type="button" id="installAppBtn" class="dropdown-item hidden">
               <svg class="ico" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
               <span>安装到桌面 App</span>
@@ -313,6 +318,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
             <div id="dplayerOverlay" class="dplayer-overlay">
               <div class="dplayer-spinner"></div>
               <span id="dplayerOverlayText">正在搜索播放资源…</span>
+              <div id="dplayerOverlayActions" class="dplayer-overlay-actions hidden"></div>
             </div>
             <div id="dplayerFsHead" class="dplayer-fs-head">
               <span id="dplayerFsTitle" class="dplayer-fs-title"></span>
@@ -354,6 +360,8 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                 <button type="button" id="dplayerPipBtn" class="dplayer-tool-btn hidden" title="画中画">画中画</button>
               </div>
               <div class="dplayer-tool-group">
+                <button type="button" id="dplayerBnsLoginBtn" class="dplayer-tool-btn hidden" title="登录白鸟社账号以播放白鸟社动漫源">白鸟社登录</button>
+                <a id="dplayerBnsWebLink" class="dplayer-tool-btn hidden" href="https://bainiaoshe.com/#/anime" target="_blank" rel="noopener noreferrer" title="在白鸟社网页版查看或播放">白鸟社 ↗</a>
                 <button type="button" id="dplayerRefreshSrcBtn" class="dplayer-tool-btn" title="重新搜索最新片源">刷新源</button>
                 <button type="button" id="dplayerReverseBtn" class="dplayer-tool-btn" title="切换选集正序/倒序">倒序</button>
               </div>
@@ -878,6 +886,95 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
       <div>
         <label class="field-label">最近打卡记录</label>
         <div id="webhookLogsList" class="wh-logs"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 白鸟社动漫源登录与绑定弹窗（预留登录界面） -->
+  <div id="bnsBackdrop" class="modal-backdrop hidden">
+    <div id="bnsModal" class="modal bns-modal">
+      <div class="modal-header">
+        <h2>白鸟社动漫源 · 账号登录</h2>
+        <button type="button" id="closeBnsX" class="ghost-btn" aria-label="关闭">
+          <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div id="bnsConnectedBox" class="bns-status-card hidden">
+        <div class="bns-status-row">
+          <div>
+            <div class="bns-status-title">
+              <span class="bns-online-dot"></span>
+              <span id="bnsConnectedName">已连接白鸟社账号</span>
+            </div>
+            <div id="bnsConnectedMeta" class="bns-status-meta"></div>
+          </div>
+          <div class="bns-status-actions">
+            <a class="dplayer-tool-btn" href="https://bainiaoshe.com/#/anime" target="_blank" rel="noopener noreferrer">打开白鸟社 ↗</a>
+            <button type="button" id="bnsLogoutBtn" class="ghost-btn danger">退出登录</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" id="bnsTabPassword" class="auth-tab active" data-bns-tab="password">账号密码登录</button>
+        <button type="button" id="bnsTabManual" class="auth-tab" data-bns-tab="manual">Token / Cookie 绑定</button>
+      </div>
+
+      <form id="bnsLoginForm" class="login-form">
+        <div>
+          <label class="field-label" for="bnsAccountInput">白鸟社邮箱或账号 *</label>
+          <input id="bnsAccountInput" type="text" placeholder="请输入白鸟社注册邮箱或账号" autocomplete="username" required />
+        </div>
+        <div>
+          <label class="field-label" for="bnsPasswordInput">登录密码 *</label>
+          <input id="bnsPasswordInput" type="password" placeholder="请输入白鸟社登录密码" autocomplete="current-password" required />
+        </div>
+        <div id="bnsEmailCodeWrap" class="hidden">
+          <label class="field-label" for="bnsEmailCodeInput">邮箱验证码（新设备验证）</label>
+          <input id="bnsEmailCodeInput" type="text" placeholder="请输入邮箱收到的验证码" autocomplete="one-time-code" />
+        </div>
+        <div id="bnsSliderBox" class="bns-slider-box">
+          <div class="bns-slider-head">
+            <span>安全验证：请向右拖动滑块完成拼图</span>
+            <button type="button" id="bnsRefreshCaptchaBtn" class="ghost-btn" style="padding:2px 8px;font-size:12px;">换一张</button>
+          </div>
+          <div id="bnsPuzzleStage" class="bns-puzzle-stage">
+            <img id="bnsPuzzleBg" class="bns-puzzle-bg hidden" alt="拼图背景" />
+            <img id="bnsPuzzlePiece" class="bns-puzzle-piece hidden" alt="滑块拼图" />
+            <div id="bnsPuzzleLoading" class="bns-puzzle-loading">正在加载拼图…</div>
+          </div>
+          <div id="bnsSliderTrack" class="bns-slider-track">
+            <div id="bnsSliderFill" class="bns-slider-fill"></div>
+            <span id="bnsSliderHint" class="bns-slider-hint">向右拖动滑块拼合</span>
+            <button type="button" id="bnsSliderThumb" class="bns-slider-thumb" aria-label="拖动拼图滑块">⇥</button>
+          </div>
+        </div>
+        <button type="submit" id="bnsLoginSubmitBtn" class="primary">登录并绑定白鸟社</button>
+        <div id="bnsLoginError" class="error-msg"></div>
+      </form>
+
+      <form id="bnsManualForm" class="login-form hidden">
+        <div class="auth-hint">若已在浏览器登录白鸟社，也可直接填入从请求头或 Cookie 中获取的凭据（仅服务端加密隔离保存于你个人账号名下）。</div>
+        <div>
+          <label class="field-label" for="bnsTokenInput">Bearer Token（Authorization 去掉 Bearer）</label>
+          <textarea id="bnsTokenInput" rows="2" placeholder="可选：粘贴白鸟社 Bearer Token"></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="bnsCookieInput">Cookie（可选，至少填写 Token 或 Cookie 之一）</label>
+          <textarea id="bnsCookieInput" rows="2" placeholder="可选：粘贴 Cookie 字符串"></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="bnsLabelInput">备注昵称（可选）</label>
+          <input id="bnsLabelInput" type="text" placeholder="如：白鸟社主号" />
+        </div>
+        <button type="submit" id="bnsManualSubmitBtn" class="primary">保存白鸟社凭据</button>
+        <div id="bnsManualError" class="error-msg"></div>
+      </form>
+
+      <div class="bns-modal-foot">
+        <span>播放源指向白鸟社动漫站，需有效登录态方可解析流媒体。</span>
+        <a class="ext-link" href="https://bainiaoshe.com/#/anime" target="_blank" rel="noopener noreferrer">前往白鸟社动漫站 ↗</a>
       </div>
     </div>
   </div>
