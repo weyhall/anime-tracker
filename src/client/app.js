@@ -3479,6 +3479,7 @@ export const APP_JS = `
       const rawUrl = String(ep.url || "");
       const isBns = cur.source === "bainiaoshe" || rawUrl.startsWith("bns://");
       if (isBns) {
+        destroyPlayer();
         const bnsTitle = playSession.title;
         setFsHead(bnsTitle, sub);
         setOverlay("正在解析白鸟社视频流…", false, true);
