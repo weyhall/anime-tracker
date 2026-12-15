@@ -2616,6 +2616,7 @@ export const APP_JS = `
     let crossTabListenersBound = false;
     let playStallTimer = null;
     let epListReversed = false;
+    let sourcesExpanded = false;
     let episodeSynopsisSeq = 0;
     const episodeSynopsisCache = new Map();
     const episodeDescZhCache = new Map();
@@ -3126,8 +3127,25 @@ export const APP_JS = `
 
     function renderSourceTabs() {
       const box = document.getElementById("dplayerSources");
+      const countEl = document.getElementById("dplayerSrcCount");
+      const toggleBtn = document.getElementById("dplayerSourcesToggleBtn");
       box.innerHTML = "";
-      if (!playSession) return;
+      if (!playSession) {
+        if (countEl) countEl.textContent = "";
+        if (toggleBtn) toggleBtn.classList.add("hidden");
+        box.classList.remove("expanded");
+        return;
+      }
+      if (countEl) {
+        countEl.textContent = playSession.results.length ? "共 " + playSession.results.length + " 条" : "";
+      }
+      if (toggleBtn) {
+        const showToggle = playSession.results.length > 6;
+        toggleBtn.classList.toggle("hidden", !showToggle);
+        toggleBtn.textContent = sourcesExpanded ? "收起 ▴" : "展开全部 ▾";
+        toggleBtn.classList.toggle("active", sourcesExpanded);
+      }
+      box.classList.toggle("expanded", Boolean(sourcesExpanded));
       const nameCounts = new Map();
       playSession.results.forEach((r) => {
         nameCounts.set(r.sourceName, (nameCounts.get(r.sourceName) || 0) + 1);
@@ -3170,6 +3188,10 @@ export const APP_JS = `
         btn.addEventListener("click", () => switchSource(i));
         box.appendChild(btn);
       });
+      const activeTab = box.querySelector(".dplayer-source.active");
+      if (activeTab && typeof activeTab.scrollIntoView === "function") {
+        try { activeTab.scrollIntoView({ block: "nearest" }); } catch {}
+      }
     }
 
     /* ---------- 单集剧情简介（Bangumi） ---------- */
@@ -3659,11 +3681,19 @@ export const APP_JS = `
       hlsInstance = null;
       onPlayFatal = null;
       playSession = null;
+      sourcesExpanded = false;
       remoteProgressSyncTimer = null;
       const box = document.getElementById("dplayerEps");
       if (box) box.innerHTML = "";
       const src = document.getElementById("dplayerSources");
-      if (src) src.innerHTML = "";
+      if (src) {
+        src.innerHTML = "";
+        src.classList.remove("expanded");
+      }
+      const srcCnt = document.getElementById("dplayerSrcCount");
+      if (srcCnt) srcCnt.textContent = "";
+      const srcToggle = document.getElementById("dplayerSourcesToggleBtn");
+      if (srcToggle) srcToggle.classList.add("hidden");
       setSynopsisEmpty("");
       const resume = document.getElementById("dplayerResume");
       if (resume) resume.classList.add("hidden");
@@ -3809,12 +3839,17 @@ export const APP_JS = `
       openDetailPlayer();
       bindPlayerEvents();
       epListReversed = false;
+      sourcesExpanded = false;
 
       const tip = document.getElementById("dplayerTip");
       const epsBox = document.getElementById("dplayerEps");
       const srcBox = document.getElementById("dplayerSources");
       epsBox.innerHTML = "";
       srcBox.innerHTML = "";
+      srcBox.classList.remove("expanded");
+      const srcCnt = document.getElementById("dplayerSrcCount");
+      if (srcCnt) srcCnt.textContent = "";
+      document.getElementById("dplayerSourcesToggleBtn")?.classList.add("hidden");
       tip.textContent = "";
       tip.classList.remove("error");
       document.getElementById("dplayerEpCount").textContent = "";
@@ -4983,6 +5018,11 @@ export const APP_JS = `
       if (!playSession) return;
       epListReversed = !epListReversed;
       renderEpisodeGrid();
+    });
+    document.getElementById("dplayerSourcesToggleBtn")?.addEventListener("click", () => {
+      if (!playSession) return;
+      sourcesExpanded = !sourcesExpanded;
+      renderSourceTabs();
     });
 
     detailBackdrop.addEventListener("click", (e) => {

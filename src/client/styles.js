@@ -2572,13 +2572,13 @@ export const APP_CSS = `
       text-decoration: none;
     }
     .dplayer-source.is-bns {
-      border-color: rgba(139, 92, 246, 0.38);
+      border-color: rgba(139, 92, 246, 0.48);
     }
-    .dplayer-source.is-bns .dplayer-source-badge {
+    .dplayer-source.is-bns:not(.active) .dplayer-source-badge {
       background: var(--accent-soft);
       color: var(--accent);
     }
-    .dplayer-source.is-bns .dplayer-source-badge.ok {
+    .dplayer-source.is-bns:not(.active) .dplayer-source-badge.ok {
       background: var(--green-soft);
       color: var(--green);
     }
@@ -2958,47 +2958,115 @@ export const APP_CSS = `
       color: var(--accent);
     }
 
-    .dplayer-sources {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      flex: 1;
-      min-width: 0;
-      max-height: 82px;
-      overflow-y: auto;
-      padding-right: 2px;
-      scrollbar-width: thin;
+    .dplayer-sources-row {
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px 14px 13px;
+      border-radius: 13px;
+      background: var(--note-bg);
+      border: 1px solid var(--border);
     }
-    .dplayer-source {
+    .dplayer-sources-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+    .dplayer-sources-head .dplayer-label {
+      padding-top: 0;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .dplayer-sources-head .dplayer-label-sub {
+      margin-left: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      opacity: 0.9;
+    }
+    .dplayer-sources-toggle {
       font-size: 12px;
       font-weight: 650;
-      padding: 4px 12px;
-      border-radius: 999px;
+      padding: 4px 11px;
+      border-radius: 8px;
       background: var(--surface-solid);
       border: 1px solid var(--border);
       color: var(--text-secondary);
       transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
     }
-    .dplayer-source:hover { border-color: var(--border-strong); color: var(--text); }
-    .dplayer-source.active {
-      background: var(--accent-soft);
-      border-color: rgba(91, 108, 249, 0.4);
+    .dplayer-sources-toggle:hover {
+      border-color: var(--accent);
       color: var(--accent);
     }
+    .dplayer-sources {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      width: 100%;
+      flex: none;
+      min-width: 0;
+      max-height: 158px;
+      overflow-y: auto;
+      padding: 2px 4px 4px 2px;
+      scrollbar-width: thin;
+      transition: max-height 0.22s ease;
+    }
+    .dplayer-sources.expanded {
+      max-height: 360px;
+    }
+    .dplayer-source {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 40px;
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1.25;
+      padding: 8px 15px;
+      border-radius: 12px;
+      background: var(--surface-solid);
+      border: 1.5px solid var(--border-strong);
+      color: var(--text);
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+    }
+    .dplayer-source:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px rgba(82, 99, 248, 0.16);
+    }
+    .dplayer-source.active {
+      background: var(--accent-grad);
+      border-color: transparent;
+      color: #fff;
+      box-shadow: 0 6px 18px rgba(82, 99, 248, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    }
+    .dplayer-source.active:hover {
+      color: #fff;
+    }
     .dplayer-source.failed {
-      opacity: 0.5;
+      opacity: 0.48;
+      border-style: dashed;
       text-decoration: line-through;
     }
     .dplayer-source .dplayer-source-badge {
-      display: inline-block;
-      margin-left: 5px;
-      font-size: 10px;
-      font-weight: 700;
-      padding: 0 4px;
-      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      margin-left: 0;
+      font-size: 12px;
+      font-weight: 650;
+      line-height: 1.3;
+      padding: 2px 8px;
+      border-radius: 7px;
       background: var(--green-soft);
       color: var(--green);
-      vertical-align: 1px;
+      vertical-align: middle;
+    }
+    .dplayer-source.active .dplayer-source-badge {
+      background: rgba(255, 255, 255, 0.22);
+      color: #fff;
     }
 
     /* 剧集网格 */
@@ -3119,6 +3187,10 @@ export const APP_CSS = `
       /* 竖排时子项必须占满宽度，否则 flex:1 会塌成 0 宽 */
       .dplayer-row > .dplayer-sources,
       .dplayer-row > .dplayer-eps { width: 100%; flex: none; }
+      .dplayer-sources-row { padding: 10px 11px 11px; gap: 8px; }
+      .dplayer-sources { gap: 8px; max-height: 152px; }
+      .dplayer-source { min-height: 40px; padding: 8px 13px; font-size: 13.5px; }
+      .dplayer-source .dplayer-source-badge { font-size: 11.5px; padding: 2px 7px; }
       .dplayer-eps {
         grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
         max-height: 132px;

@@ -366,8 +366,14 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                 <button type="button" id="dplayerReverseBtn" class="dplayer-tool-btn" title="切换选集正序/倒序">倒序</button>
               </div>
             </div>
-            <div class="dplayer-row">
-              <span class="dplayer-label">线路</span>
+            <div class="dplayer-row dplayer-sources-row">
+              <div class="dplayer-sources-head">
+                <span class="dplayer-label">
+                  线路
+                  <em id="dplayerSrcCount" class="dplayer-label-sub"></em>
+                </span>
+                <button type="button" id="dplayerSourcesToggleBtn" class="dplayer-sources-toggle hidden">展开全部 ▾</button>
+              </div>
               <div id="dplayerSources" class="dplayer-sources"></div>
             </div>
 
