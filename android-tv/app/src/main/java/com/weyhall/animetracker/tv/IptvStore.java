@@ -10,7 +10,9 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -26,6 +28,11 @@ public class IptvStore {
     private final OkHttpClient httpClient;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    public static class CloudIptvPayload {
+        public final List<IptvModels.IptvSource> sources = new ArrayList<>();
+        public String activeId = "";
+    }
 
     public IptvStore(Context context, ApiClient apiClient) {
         this.prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
@@ -147,6 +154,70 @@ public class IptvStore {
         for (String s : set) arr.put(s);
         prefs.edit().putString("favorites", arr.toString()).apply();
         return added;
+    }
+
+    public void clearPlaylistCache() {
+        SharedPreferences.Editor ed = prefs.edit();
+        for (String key : prefs.getAll().keySet()) {
+            if (key != null && key.startsWith("cache_")) {
+                ed.remove(key);
+            }
+        }
+        ed.apply();
+    }
+
+    /** Overwrites local IPTV source list from authoritative cloud state while preserving a valid active ID. */
+    public void applyCloudSources(List<IptvModels.IptvSource> cloudSources, String cloudActiveId) {
+        List<IptvModels.IptvSource> clean = new ArrayList<>();
+        if (cloudSources != null) {
+            for (IptvModels.IptvSource s : cloudSources) {
+                if (s != null && s.url != null && !s.url.trim().isEmpty()) {
+                    clean.add(s);
+                }
+            }
+        }
+        saveSources(clean);
+        String nextActive = cloudActiveId == null ? "" : cloudActiveId.trim();
+        boolean validActive = false;
+        if (!nextActive.isEmpty()) {
+            for (IptvModels.IptvSource s : clean) {
+                if (nextActive.equals(s.id)) {
+                    validActive = true;
+                    break;
+                }
+            }
+        }
+        if (!validActive && !clean.isEmpty()) {
+            nextActive = clean.get(0).id;
+        }
+        setActiveSourceId(clean.isEmpty() ? "" : nextActive);
+    }
+
+    /** Merges cloud sources with any local-only URLs so existing local playlists are never lost during sync. */
+    public static List<IptvModels.IptvSource> mergeLocalWithCloud(
+            List<IptvModels.IptvSource> cloudSources,
+            List<IptvModels.IptvSource> localSources
+    ) {
+        Map<String, IptvModels.IptvSource> byUrl = new LinkedHashMap<>();
+        if (cloudSources != null) {
+            for (IptvModels.IptvSource s : cloudSources) {
+                if (s == null || s.url == null) continue;
+                String k = s.url.trim().toLowerCase();
+                if (!k.isEmpty() && !byUrl.containsKey(k)) {
+                    byUrl.put(k, s);
+                }
+            }
+        }
+        if (localSources != null) {
+            for (IptvModels.IptvSource s : localSources) {
+                if (s == null || s.url == null) continue;
+                String k = s.url.trim().toLowerCase();
+                if (!k.isEmpty() && !byUrl.containsKey(k)) {
+                    byUrl.put(k, s);
+                }
+            }
+        }
+        return new ArrayList<>(byUrl.values());
     }
 
     public String getDecoderMode() {

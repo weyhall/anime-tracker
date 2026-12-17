@@ -1460,3 +1460,84 @@ export async function computeCommunityRankings(env, refresh = false) {
   }
   return payload;
 }
+
+/* ---------------- Per-User Cloud IPTV Sources ---------------- */
+export function normalizeIptvSourcesPayload(raw) {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  const listRaw = Array.isArray(obj.sources) ? obj.sources : [];
+  const seenUrls = new Set();
+  const seenIds = new Set();
+  const sources = [];
+  for (const item of listRaw) {
+    if (!item || typeof item !== "object") continue;
+    const url = typeof item.url === "string" ? item.url.trim().slice(0, 1000) : "";
+    if (!url || (!/^https?:\/\//i.test(url))) continue;
+    const urlKey = url.toLowerCase();
+    if (seenUrls.has(urlKey)) continue;
+    seenUrls.add(urlKey);
+    let id = typeof item.id === "string" ? item.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) : "";
+    if (!id || seenIds.has(id)) {
+      id = randomHexToken(4);
+    }
+    seenIds.add(id);
+    const name = sanitizeText(item.name || "自定义直播源", 40) || "自定义直播源";
+    const enabled = item.enabled !== false;
+    const createdAt = typeof item.createdAt === "string" && item.createdAt ? item.createdAt.slice(0, 40) : new Date().toISOString();
+    sources.push({ id, name, url, enabled, createdAt });
+    if (sources.length >= 30) break;
+  }
+  let activeId = typeof obj.activeId === "string" ? obj.activeId.trim() : "";
+  if (activeId && !sources.some((s) => s.id === activeId)) {
+    activeId = "";
+  }
+  if (!activeId && sources.length > 0) {
+    const firstEnabled = sources.find((s) => s.enabled);
+    activeId = (firstEnabled || sources[0]).id;
+  }
+  return {
+    sources,
+    activeId,
+    updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
+  };
+}
+
+export async function readUserIptvSources(env, uid) {
+  const key = `iptv_sources:${uid || "admin"}`;
+  if (env && env.DB) {
+    try {
+      const row = await env.DB.prepare("SELECT value FROM app_config WHERE key = ?").bind(key).first();
+      if (row && row.value) {
+        return normalizeIptvSourcesPayload(JSON.parse(row.value));
+      }
+    } catch {}
+  }
+  if (env && env.ANIME_KV) {
+    try {
+      const raw = await env.ANIME_KV.get(key, "json");
+      if (raw && typeof raw === "object") {
+        return normalizeIptvSourcesPayload(raw);
+      }
+    } catch {}
+  }
+  return normalizeIptvSourcesPayload(null);
+}
+
+export async function writeUserIptvSources(env, uid, payload) {
+  const key = `iptv_sources:${uid || "admin"}`;
+  const norm = normalizeIptvSourcesPayload({
+    ...(payload && typeof payload === "object" ? payload : {}),
+    updatedAt: new Date().toISOString(),
+  });
+  const val = JSON.stringify(norm);
+  if (env && env.DB) {
+    await env.DB.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)")
+      .bind(key, val)
+      .run();
+    return norm;
+  }
+  if (!env || !env.ANIME_KV) {
+    throw new Error("未绑定 D1 或 ANIME_KV 存储，无法保存直播源");
+  }
+  await env.ANIME_KV.put(key, val);
+  return norm;
+}

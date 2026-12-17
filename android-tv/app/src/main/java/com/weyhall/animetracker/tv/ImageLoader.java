@@ -34,6 +34,10 @@ public class ImageLoader {
         };
     }
 
+    public void clearCache() {
+        memoryCache.evictAll();
+    }
+
     public void load(final ImageView view, final String rawUrl, final int targetWidthPx) {
         if (view == null) return;
         final String url = apiClient.resolveImageUrl(rawUrl);

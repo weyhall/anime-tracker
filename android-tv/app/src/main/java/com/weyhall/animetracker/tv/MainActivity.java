@@ -2,12 +2,18 @@ package com.weyhall.animetracker.tv;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -46,6 +52,13 @@ public class MainActivity extends Activity {
     private static final int DISCOVER_MAX_ITEMS = 300;
     private static final String PREF_SEARCH_HISTORY = "tv_search_history_v1";
     private static final String KEY_SEARCH_QUERIES = "queries";
+    private static final String PREF_UI = "tv_ui_prefs_v1";
+    private static final String KEY_OVERSCAN_LEVEL = "overscan_level";
+    private static final String PREF_VOD = "tv_vod_prefs_v1";
+    private static final String KEY_DECODER_MODE = "decoder_mode";
+    private static final String KEY_SKIP_INTRO_GLOBAL = "skip_intro_global";
+    private static final String KEY_SKIP_OUTRO_GLOBAL = "skip_outro_global";
+    private static final int[] SKIP_OPTIONS = new int[]{0, 60, 85, 90, 120};
 
     private ApiClient api;
     private IptvStore iptvStore;
@@ -53,6 +66,7 @@ public class MainActivity extends Activity {
     private IptvAdapter iptvAdapter;
     private GridLayoutManager gridLayoutManager;
 
+    private View mainRoot;
     private LinearLayout navContainer;
     private TextView tvUserStatus;
     private TextView tvPageTitle;
@@ -92,6 +106,7 @@ public class MainActivity extends Activity {
         api = TvApp.get().getApiClient();
         iptvStore = new IptvStore(this, api);
 
+        mainRoot = findViewById(R.id.mainRoot);
         navContainer = findViewById(R.id.navContainer);
         tvUserStatus = findViewById(R.id.tvUserStatus);
         tvPageTitle = findViewById(R.id.tvPageTitle);
@@ -102,7 +117,8 @@ public class MainActivity extends Activity {
         filterBar = findViewById(R.id.filterBar);
         posterGrid = findViewById(R.id.posterGrid);
 
-        gridLayoutManager = new GridLayoutManager(this, 5);
+        applyOverscanPadding();
+        gridLayoutManager = new GridLayoutManager(this, resolvePosterSpanCount());
         posterGrid.setLayoutManager(gridLayoutManager);
         posterAdapter = new PosterAdapter(TvApp.get().getImageLoader(), new PosterAdapter.OnItemClickListener() {
             @Override
@@ -257,6 +273,27 @@ public class MainActivity extends Activity {
         );
     }
 
+    private int resolvePosterSpanCount() {
+        int sw = getResources().getConfiguration().screenWidthDp;
+        if (sw >= 1080) return 6;
+        if (sw >= 820) return 5;
+        return 4;
+    }
+
+    private int getOverscanLevel() {
+        SharedPreferences ui = getSharedPreferences(PREF_UI, MODE_PRIVATE);
+        int lvl = ui.getInt(KEY_OVERSCAN_LEVEL, 1);
+        return Math.max(0, Math.min(3, lvl));
+    }
+
+    private void applyOverscanPadding() {
+        if (mainRoot == null) return;
+        int lvl = getOverscanLevel();
+        int padHDp = lvl == 0 ? 12 : lvl == 2 ? 44 : lvl == 3 ? 60 : 28;
+        int padVDp = lvl == 0 ? 10 : lvl == 2 ? 24 : lvl == 3 ? 32 : 16;
+        mainRoot.setPadding(dp(padHDp), dp(padVDp), dp(padHDp), dp(padVDp));
+    }
+
     private void buildNavRail() {
         navContainer.removeAllViews();
         List<NavEntry> entries = Arrays.asList(
@@ -271,25 +308,27 @@ public class MainActivity extends Activity {
                 new NavEntry(NAV_CALENDAR, "放送日历"),
                 new NavEntry(NAV_IPTV, "IPTV 直播"),
                 new NavEntry(NAV_SEARCH, "搜索影视"),
-                new NavEntry(NAV_ACCOUNT, "账号设置")
+                new NavEntry(NAV_ACCOUNT, "账号与设置")
         );
-        int dp8 = dp(8);
-        int dp12 = dp(12);
         int dp4 = dp(4);
+        int dp10 = dp(10);
+        int dp2 = dp(2);
         boolean firstFocusRequested = false;
         for (final NavEntry entry : entries) {
             Button b = new Button(this);
             b.setText(entry.label);
-            b.setTextSize(14f);
+            b.setTextSize(13.5f);
+            b.setSingleLine(true);
+            b.setEllipsize(TextUtils.TruncateAt.END);
             b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            b.setPadding(dp12, dp8, dp12, dp8);
+            b.setPadding(dp10, dp4, dp10, dp4);
             b.setTextColor(getResources().getColor(R.color.tv_text));
             b.setBackgroundResource(R.drawable.bg_nav_item);
             b.setFocusable(true);
             b.setSelected(entry.key.equals(currentNav));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
-            lp.setMargins(0, dp4, 0, dp4);
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
+            lp.setMargins(0, dp2, 0, dp2);
             b.setLayoutParams(lp);
             b.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -341,7 +380,7 @@ public class MainActivity extends Activity {
     }
 
     private void switchGridMode(boolean isIptv) {
-        int targetSpan = isIptv ? 4 : 5;
+        int targetSpan = isIptv ? 4 : resolvePosterSpanCount();
         if (gridLayoutManager.getSpanCount() != targetSpan) {
             gridLayoutManager.setSpanCount(targetSpan);
         }
@@ -531,14 +570,60 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadIptvMode(boolean forceRefresh) {
+    private void loadIptvMode(final boolean forceRefresh) {
+        if (api.isLoggedInHint()) {
+            tvPageTitle.setText("IPTV 直播");
+            tvStatusHint.setVisibility(View.VISIBLE);
+            tvStatusHint.setText("正在从云端同步账号直播源...");
+            api.fetchIptvSources(new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                @Override
+                public void onSuccess(IptvStore.CloudIptvPayload payload) {
+                    if (!NAV_IPTV.equals(currentNav)) return;
+                    List<IptvModels.IptvSource> local = iptvStore.getSources();
+                    List<IptvModels.IptvSource> merged = IptvStore.mergeLocalWithCloud(payload.sources, local);
+                    if (merged.size() > payload.sources.size()) {
+                        String wantActive = (payload.activeId != null && !payload.activeId.isEmpty())
+                                ? payload.activeId : iptvStore.getActiveSourceId();
+                        api.syncIptvSources(merged, wantActive, false, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                            @Override
+                            public void onSuccess(IptvStore.CloudIptvPayload synced) {
+                                iptvStore.applyCloudSources(synced.sources, synced.activeId);
+                                loadIptvPlaylistFromActive(forceRefresh);
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                                iptvStore.applyCloudSources(merged, wantActive);
+                                loadIptvPlaylistFromActive(forceRefresh);
+                            }
+                        });
+                    } else {
+                        iptvStore.applyCloudSources(payload.sources, payload.activeId);
+                        loadIptvPlaylistFromActive(forceRefresh);
+                    }
+                }
+
+                @Override
+                public void onError(String message) {
+                    if (!NAV_IPTV.equals(currentNav)) return;
+                    loadIptvPlaylistFromActive(forceRefresh);
+                }
+            });
+            return;
+        }
+        loadIptvPlaylistFromActive(forceRefresh);
+    }
+
+    private void loadIptvPlaylistFromActive(boolean forceRefresh) {
         IptvModels.IptvSource active = iptvStore.getActiveSource();
         if (active == null) {
             tvPageTitle.setText("IPTV 直播");
             cachedIptvAll.clear();
             iptvAdapter.submitList(null, null);
             tvStatusHint.setVisibility(View.VISIBLE);
-            tvStatusHint.setText("暂无直播源，请点击右上角「管理直播源」或此处添加您的 M3U / TXT 订阅地址");
+            tvStatusHint.setText(api.isLoggedInHint()
+                    ? "暂无云端直播源，可在网页端添加自动同步，或在此输入 M3U / TXT 订阅地址"
+                    : "暂无直播源，请点击右上角「管理直播源」或登录后自动同步网页端直播源");
             filterScroll.setVisibility(View.VISIBLE);
             filterBar.removeAllViews();
             addFilterChip("+ 添加直播源", true, new View.OnClickListener() {
@@ -669,13 +754,31 @@ public class MainActivity extends Activity {
                                         if (action == 0) {
                                             iptvStore.setActiveSourceId(picked.id);
                                             selectedIptvGroup = "全部";
-                                            loadIptvMode(true);
+                                            if (api.isLoggedInHint()) {
+                                                api.syncIptvSources(iptvStore.getSources(), picked.id, false, null);
+                                            }
+                                            loadIptvPlaylistFromActive(true);
                                         } else if (action == 1) {
                                             showEditIptvSourceDialog(picked);
                                         } else if (action == 2) {
                                             iptvStore.deleteSource(picked.id);
                                             selectedIptvGroup = "全部";
-                                            loadIptvMode(false);
+                                            if (api.isLoggedInHint()) {
+                                                api.deleteIptvSource(picked.id, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                                                    @Override
+                                                    public void onSuccess(IptvStore.CloudIptvPayload p) {
+                                                        iptvStore.applyCloudSources(p.sources, p.activeId);
+                                                        loadIptvPlaylistFromActive(false);
+                                                    }
+
+                                                    @Override
+                                                    public void onError(String message) {
+                                                        loadIptvPlaylistFromActive(false);
+                                                    }
+                                                });
+                                            } else {
+                                                loadIptvPlaylistFromActive(false);
+                                            }
                                         }
                                     }
                                 })
@@ -700,18 +803,36 @@ public class MainActivity extends Activity {
                 .setPositiveButton("保存并加载", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        String name = etName.getText().toString().trim();
-                        String url = etUrl.getText().toString().trim();
+                        final String name = etName.getText().toString().trim();
+                        final String url = etUrl.getText().toString().trim();
                         if (url.isEmpty() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
                             Toast.makeText(MainActivity.this, "请输入以 http:// 或 https:// 开头的有效地址", Toast.LENGTH_LONG).show();
                             return;
                         }
-                        iptvStore.addOrUpdateSource(existing != null ? existing.id : null, name, url);
+                        final String editId = existing != null ? existing.id : null;
+                        iptvStore.addOrUpdateSource(editId, name, url);
                         selectedIptvGroup = "全部";
                         currentNav = NAV_IPTV;
                         buildNavRail();
                         switchGridMode(true);
-                        loadIptvMode(true);
+                        if (api.isLoggedInHint()) {
+                            api.saveIptvSource(editId, name, url, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                                @Override
+                                public void onSuccess(IptvStore.CloudIptvPayload p) {
+                                    iptvStore.applyCloudSources(p.sources, p.activeId);
+                                    Toast.makeText(MainActivity.this, "直播源已保存并同步到账号云端", Toast.LENGTH_SHORT).show();
+                                    loadIptvPlaylistFromActive(true);
+                                }
+
+                                @Override
+                                public void onError(String message) {
+                                    Toast.makeText(MainActivity.this, "本地已保存（云同步失败：" + message + "）", Toast.LENGTH_LONG).show();
+                                    loadIptvPlaylistFromActive(true);
+                                }
+                            });
+                        } else {
+                            loadIptvPlaylistFromActive(true);
+                        }
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -970,69 +1091,296 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static String decoderModeText(String mode) {
+        if ("exo_hw".equals(mode)) return "Exo硬解";
+        if ("exo_sw".equals(mode)) return "Exo软解";
+        if ("system".equals(mode)) return "系统内核";
+        return "自动";
+    }
+
+    private static String overscanLabel(int level) {
+        if (level == 0) return "紧凑 (12dp)";
+        if (level == 2) return "大边距 (44dp)";
+        if (level == 3) return "超大 (60dp)";
+        return "标准 (28dp)";
+    }
+
+    private void showChangePasswordDialog() {
+        final Dialog pwdDialog = new Dialog(this, android.R.style.Theme_Holo_Dialog_NoActionBar);
+        pwdDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        View view = getLayoutInflater().inflate(R.layout.dialog_tv_change_password, null);
+        pwdDialog.setContentView(view);
+        Window win = pwdDialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = win.getAttributes();
+            lp.width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.56f);
+            win.setAttributes(lp);
+        }
+
+        final EditText etCur = view.findViewById(R.id.etCurPwd);
+        final EditText etNew = view.findViewById(R.id.etNewPwd);
+        final EditText etConfirm = view.findViewById(R.id.etConfirmPwd);
+        Button btnCancel = view.findViewById(R.id.btnCancelChangePwd);
+        final Button btnConfirm = view.findViewById(R.id.btnConfirmChangePwd);
+
+        btnCancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pwdDialog.dismiss();
+            }
+        });
+        btnConfirm.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String cur = etCur.getText().toString();
+                String np = etNew.getText().toString();
+                String cf = etConfirm.getText().toString();
+                if (np.length() < 6 || np.length() > 72) {
+                    Toast.makeText(MainActivity.this, "新密码长度须为 6-72 位", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!np.equals(cf)) {
+                    Toast.makeText(MainActivity.this, "两次输入的新密码不一致", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                btnConfirm.setEnabled(false);
+                api.changePassword(cur, np, new ApiClient.Callback<Boolean>() {
+                    @Override
+                    public void onSuccess(Boolean ok) {
+                        Toast.makeText(MainActivity.this, "登录密码已更新", Toast.LENGTH_SHORT).show();
+                        pwdDialog.dismiss();
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        btnConfirm.setEnabled(true);
+                        Toast.makeText(MainActivity.this, "修改失败：" + message, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
+        pwdDialog.show();
+    }
+
     private void showAccountDialog() {
-        View view = getLayoutInflater().inflate(R.layout.dialog_login, null);
+        final Dialog dialog = new Dialog(this, android.R.style.Theme_Holo_Dialog_NoActionBar);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        View view = getLayoutInflater().inflate(R.layout.dialog_tv_settings, null);
+        dialog.setContentView(view);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = win.getAttributes();
+            lp.width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.80f);
+            win.setAttributes(lp);
+        }
+
+        final SharedPreferences vodPrefs = getSharedPreferences(PREF_VOD, MODE_PRIVATE);
+        final SharedPreferences uiPrefs = getSharedPreferences(PREF_UI, MODE_PRIVATE);
+
+        TextView tvBadge = view.findViewById(R.id.tvSettingsUserBadge);
         final EditText etUrl = view.findViewById(R.id.etServerUrl);
+        final Button btnTestServer = view.findViewById(R.id.btnTestServer);
+        final TextView tvHealthResult = view.findViewById(R.id.tvHealthResult);
         final EditText etUser = view.findViewById(R.id.etUsername);
         final EditText etPwd = view.findViewById(R.id.etPassword);
+        final Button btnLoginSync = view.findViewById(R.id.btnLoginSync);
+        Button btnChangePwd = view.findViewById(R.id.btnChangePassword);
+        Button btnLogout = view.findViewById(R.id.btnLogoutAccount);
+        final Button btnDecoder = view.findViewById(R.id.btnSettingDecoder);
+        final Button btnOverscan = view.findViewById(R.id.btnSettingOverscan);
+        final Button btnSkipIntro = view.findViewById(R.id.btnSettingSkipIntro);
+        final Button btnSkipOutro = view.findViewById(R.id.btnSettingSkipOutro);
+        Button btnClearCache = view.findViewById(R.id.btnSettingClearCache);
+        TextView tvVersion = view.findViewById(R.id.tvSettingsVersion);
+        Button btnClose = view.findViewById(R.id.btnCloseSettings);
+
+        boolean loggedIn = api.isLoggedInHint();
+        tvBadge.setText(loggedIn ? "已登录：" + api.getSavedUsername() : "未登录（游客）");
         etUrl.setText(api.getBaseUrl());
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
+        btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
+        btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
+        String verStr = "1.6.0";
+        try {
+            verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
+        tvVersion.setText("云中TV Android TV v" + verStr);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(api.isLoggedInHint() ? "账号设置（当前：" + api.getSavedUsername() + "）" : "登录云中TV")
-                .setView(view)
-                .setPositiveButton("登录并同步", new DialogInterface.OnClickListener() {
+        btnDecoder.setText("默认解码：" + decoderModeText(vodPrefs.getString(KEY_DECODER_MODE, "auto")));
+        btnOverscan.setText("安全边距：" + overscanLabel(getOverscanLevel()));
+        int curIntro = Math.max(0, vodPrefs.getInt(KEY_SKIP_INTRO_GLOBAL, 0));
+        int curOutro = Math.max(0, vodPrefs.getInt(KEY_SKIP_OUTRO_GLOBAL, 0));
+        btnSkipIntro.setText(curIntro > 0 ? "全局跳片头：" + curIntro + "s" : "全局跳片头：关");
+        btnSkipOutro.setText(curOutro > 0 ? "全局跳片尾：" + curOutro + "s" : "全局跳片尾：关");
+
+        btnTestServer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                btnTestServer.setEnabled(false);
+                tvHealthResult.setVisibility(View.VISIBLE);
+                tvHealthResult.setTextColor(getResources().getColor(R.color.tv_muted));
+                tvHealthResult.setText("正在测试 /api/health ...");
+                api.checkHealth(etUrl.getText().toString(), new ApiClient.Callback<String>() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String uUrl = etUrl.getText().toString().trim();
-                        String uName = etUser.getText().toString().trim();
-                        String uPwd = etPwd.getText().toString();
-                        tvStatusHint.setVisibility(View.VISIBLE);
-                        tvStatusHint.setText("正在登录...");
-                        api.login(uUrl, uName, uPwd, new ApiClient.Callback<Models.UserInfo>() {
+                    public void onSuccess(String msg) {
+                        btnTestServer.setEnabled(true);
+                        tvHealthResult.setTextColor(getResources().getColor(R.color.tv_green));
+                        tvHealthResult.setText(msg);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        btnTestServer.setEnabled(true);
+                        tvHealthResult.setTextColor(getResources().getColor(R.color.tv_red));
+                        tvHealthResult.setText("连接失败：" + message);
+                    }
+                });
+            }
+        });
+
+        btnLoginSync.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String uUrl = etUrl.getText().toString().trim();
+                String uName = etUser.getText().toString().trim();
+                String uPwd = etPwd.getText().toString();
+                btnLoginSync.setEnabled(false);
+                btnLoginSync.setText("登录中...");
+                api.login(uUrl, uName, uPwd, new ApiClient.Callback<Models.UserInfo>() {
+                    @Override
+                    public void onSuccess(Models.UserInfo user) {
+                        Toast.makeText(MainActivity.this, "登录成功：" + user.username, Toast.LENGTH_SHORT).show();
+                        updateUserLabel();
+                        api.fetchIptvSources(new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
                             @Override
-                            public void onSuccess(Models.UserInfo user) {
-                                Toast.makeText(MainActivity.this, "登录成功：" + user.username, Toast.LENGTH_SHORT).show();
-                                updateUserLabel();
-                                currentNav = NAV_MY_ANIME;
-                                buildNavRail();
-                                loadCurrentNav();
+                            public void onSuccess(IptvStore.CloudIptvPayload p) {
+                                iptvStore.applyCloudSources(p.sources, p.activeId);
                             }
 
                             @Override
                             public void onError(String message) {
-                                Toast.makeText(MainActivity.this, "登录失败：" + message, Toast.LENGTH_LONG).show();
-                                tvStatusHint.setText("登录失败：" + message);
                             }
                         });
+                        dialog.dismiss();
+                        currentNav = NAV_MY_ANIME;
+                        buildNavRail();
+                        loadCurrentNav();
                     }
-                })
-                .setNegativeButton("取消", null);
 
-        if (api.isLoggedInHint()) {
-            builder.setNeutralButton("退出登录", new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface dialog, int which) {
-                    api.logout(new ApiClient.Callback<Boolean>() {
-                        @Override
-                        public void onSuccess(Boolean result) {
-                            updateUserLabel();
-                            currentNav = NAV_DISC_ANIME_HOT;
-                            activeDiscoverCollection = "anime_hot";
-                            activeDiscoverLabel = "年度热门";
-                            buildNavRail();
-                            loadCurrentNav();
-                            Toast.makeText(MainActivity.this, "已退出登录", Toast.LENGTH_SHORT).show();
-                        }
+                    @Override
+                    public void onError(String message) {
+                        btnLoginSync.setEnabled(true);
+                        btnLoginSync.setText("登录并同步");
+                        Toast.makeText(MainActivity.this, "登录失败：" + message, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
 
-                        @Override
-                        public void onError(String message) {
-                        }
-                    });
+        btnChangePwd.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showChangePasswordDialog();
+            }
+        });
+
+        btnLogout.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                api.logout(new ApiClient.Callback<Boolean>() {
+                    @Override
+                    public void onSuccess(Boolean result) {
+                        dialog.dismiss();
+                        updateUserLabel();
+                        currentNav = NAV_DISC_ANIME_HOT;
+                        activeDiscoverCollection = "anime_hot";
+                        activeDiscoverLabel = "年度热门";
+                        buildNavRail();
+                        loadCurrentNav();
+                        Toast.makeText(MainActivity.this, "已退出登录", Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                    }
+                });
+            }
+        });
+
+        btnDecoder.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String cur = vodPrefs.getString(KEY_DECODER_MODE, "auto");
+                String next = "auto".equals(cur) ? "exo_hw"
+                        : "exo_hw".equals(cur) ? "exo_sw"
+                        : "exo_sw".equals(cur) ? "system" : "auto";
+                vodPrefs.edit().putString(KEY_DECODER_MODE, next).apply();
+                btnDecoder.setText("默认解码：" + decoderModeText(next));
+            }
+        });
+
+        btnOverscan.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int next = (getOverscanLevel() + 1) % 4;
+                uiPrefs.edit().putInt(KEY_OVERSCAN_LEVEL, next).apply();
+                applyOverscanPadding();
+                btnOverscan.setText("安全边距：" + overscanLabel(next));
+            }
+        });
+
+        btnSkipIntro.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int cur = Math.max(0, vodPrefs.getInt(KEY_SKIP_INTRO_GLOBAL, 0));
+                int next = SKIP_OPTIONS[0];
+                for (int i = 0; i < SKIP_OPTIONS.length; i++) {
+                    if (SKIP_OPTIONS[i] == cur) {
+                        next = SKIP_OPTIONS[(i + 1) % SKIP_OPTIONS.length];
+                        break;
+                    }
                 }
-            });
-        }
-        builder.show();
+                vodPrefs.edit().putInt(KEY_SKIP_INTRO_GLOBAL, next).apply();
+                btnSkipIntro.setText(next > 0 ? "全局跳片头：" + next + "s" : "全局跳片头：关");
+            }
+        });
+
+        btnSkipOutro.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int cur = Math.max(0, vodPrefs.getInt(KEY_SKIP_OUTRO_GLOBAL, 0));
+                int next = SKIP_OPTIONS[0];
+                for (int i = 0; i < SKIP_OPTIONS.length; i++) {
+                    if (SKIP_OPTIONS[i] == cur) {
+                        next = SKIP_OPTIONS[(i + 1) % SKIP_OPTIONS.length];
+                        break;
+                    }
+                }
+                vodPrefs.edit().putInt(KEY_SKIP_OUTRO_GLOBAL, next).apply();
+                btnSkipOutro.setText(next > 0 ? "全局跳片尾：" + next + "s" : "全局跳片尾：关");
+            }
+        });
+
+        btnClearCache.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                TvApp.get().getImageLoader().clearCache();
+                iptvStore.clearPlaylistCache();
+                Toast.makeText(MainActivity.this, "已清理本地图片与直播歌单缓存", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnClose.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+
+        dialog.show();
     }
 
     private int dp(int v) {

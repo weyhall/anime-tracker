@@ -63,6 +63,7 @@ import {
   readPlaySourcesConfig,
   readTotalItemsCount,
   readUserByUsername,
+  readUserIptvSources,
   readWatchHistory,
   recordLoginFailure,
   recordTransitionEvent,
@@ -78,6 +79,7 @@ import {
   writeInvites,
   writeMetaConfig,
   writePlaySourcesConfig,
+  writeUserIptvSources,
   writeUserRecord,
 } from "./storage.js";
 import {
@@ -130,7 +132,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261217-8";
+const ASSET_VER = "20261217-10";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1261,6 +1263,165 @@ async function handleRequest(request, env, ctx) {
           webhookLogs: cfg.webhookLogs || [],
           origin: url.origin,
         });
+      }
+
+      if (pathname === "/api/iptv/sources" && method === "GET") {
+        const data = await readUserIptvSources(env, user.uid);
+        return jsonResponse(data);
+      }
+
+      if (pathname === "/api/iptv/sources" && method === "POST") {
+        const body = await parseJsonBody(request);
+        if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+        const urlCheck = validateExternalHttpUrl(body.url);
+        if (!urlCheck.ok) return jsonResponse({ error: urlCheck.error }, 400);
+        const name = sanitizeText(body.name || "自定义直播源", 40) || "自定义直播源";
+        const cur = await readUserIptvSources(env, user.uid);
+        const nextList = [...cur.sources];
+        const reqId = typeof body.id === "string" ? body.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) : "";
+        const enabled = body.enabled !== false;
+        let savedSource = null;
+        if (reqId) {
+          const idx = nextList.findIndex((s) => s.id === reqId);
+          if (idx >= 0) {
+            nextList[idx] = { ...nextList[idx], name, url: urlCheck.url, enabled };
+            savedSource = nextList[idx];
+          }
+        }
+        if (!savedSource) {
+          const dupIdx = nextList.findIndex((s) => s.url.toLowerCase() === urlCheck.url.toLowerCase());
+          if (dupIdx >= 0) {
+            nextList[dupIdx] = { ...nextList[dupIdx], name, url: urlCheck.url, enabled };
+            savedSource = nextList[dupIdx];
+          } else {
+            savedSource = {
+              id: reqId || randomHexToken(4),
+              name,
+              url: urlCheck.url,
+              enabled,
+              createdAt: new Date().toISOString(),
+            };
+            nextList.push(savedSource);
+          }
+        }
+        const saved = await writeUserIptvSources(env, user.uid, {
+          sources: nextList,
+          activeId: savedSource.id,
+        });
+        return jsonResponse({ ok: true, source: savedSource, ...saved }, 201);
+      }
+
+      if (pathname === "/api/iptv/sources" && method === "PUT") {
+        const body = await parseJsonBody(request);
+        if (!body || !Array.isArray(body.sources)) {
+          return jsonResponse({ error: "无效的直播源列表" }, 400);
+        }
+        const validated = [];
+        for (const item of body.sources.slice(0, 30)) {
+          if (!item || typeof item !== "object") continue;
+          const urlCheck = validateExternalHttpUrl(item.url);
+          if (!urlCheck.ok) {
+            return jsonResponse({ error: `无效的直播源地址 (${String(item.url || "")})：${urlCheck.error}` }, 400);
+          }
+          validated.push({
+            id: typeof item.id === "string" ? item.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) : "",
+            name: sanitizeText(item.name || "自定义直播源", 40) || "自定义直播源",
+            url: urlCheck.url,
+            enabled: item.enabled !== false,
+            createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+          });
+        }
+        const cur = await readUserIptvSources(env, user.uid);
+        let merged = validated;
+        if (body.merge === true) {
+          const seen = new Set(cur.sources.map((s) => s.url.toLowerCase()));
+          merged = [...cur.sources];
+          for (const s of validated) {
+            if (!seen.has(s.url.toLowerCase())) {
+              seen.add(s.url.toLowerCase());
+              merged.push(s);
+            }
+          }
+        }
+        const activeId = typeof body.activeId === "string" && body.activeId.trim()
+          ? body.activeId.trim()
+          : (cur.activeId || "");
+        const saved = await writeUserIptvSources(env, user.uid, { sources: merged, activeId });
+        return jsonResponse({ ok: true, ...saved });
+      }
+
+      if (pathname.startsWith("/api/iptv/sources/")) {
+        const srcId = decodeURIComponent(pathname.slice("/api/iptv/sources/".length)).trim();
+        if (!srcId || srcId.includes("/")) return jsonResponse({ error: "Not Found" }, 404);
+        const cur = await readUserIptvSources(env, user.uid);
+        const idx = cur.sources.findIndex((s) => s.id === srcId);
+        if (idx < 0) return jsonResponse({ error: "未找到该直播源" }, 404);
+
+        if (method === "PATCH") {
+          const body = (await parseJsonBody(request)) || {};
+          const nextList = [...cur.sources];
+          const prev = nextList[idx];
+          let nextUrl = prev.url;
+          if (typeof body.url === "string" && body.url.trim()) {
+            const urlCheck = validateExternalHttpUrl(body.url);
+            if (!urlCheck.ok) return jsonResponse({ error: urlCheck.error }, 400);
+            nextUrl = urlCheck.url;
+          }
+          nextList[idx] = {
+            ...prev,
+            name: typeof body.name === "string" && body.name.trim() ? sanitizeText(body.name, 40) : prev.name,
+            url: nextUrl,
+            enabled: typeof body.enabled === "boolean" ? body.enabled : prev.enabled,
+          };
+          const activeId = body.setActive ? srcId : cur.activeId;
+          const saved = await writeUserIptvSources(env, user.uid, { sources: nextList, activeId });
+          return jsonResponse({ ok: true, ...saved });
+        }
+
+        if (method === "DELETE") {
+          const nextList = cur.sources.filter((s) => s.id !== srcId);
+          const nextActive = cur.activeId === srcId ? (nextList[0]?.id || "") : cur.activeId;
+          const saved = await writeUserIptvSources(env, user.uid, { sources: nextList, activeId: nextActive });
+          return jsonResponse({ ok: true, ...saved });
+        }
+      }
+
+      if (pathname === "/api/iptv/proxy" && method === "GET") {
+        const targetRaw = (url.searchParams.get("url") || "").trim();
+        const urlCheck = validateExternalHttpUrl(targetRaw);
+        if (!urlCheck.ok) {
+          return jsonResponse({ error: urlCheck.error }, 400);
+        }
+        try {
+          const res = await fetch(urlCheck.url, {
+            headers: {
+              "User-Agent": "YunzhongTV/1.6",
+              Accept: "text/plain, application/vnd.apple.mpegurl, audio/x-mpegurl, */*",
+            },
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!res.ok) {
+            return jsonResponse({ error: `上游直播源响应异常 (${res.status})` }, 502);
+          }
+          const cl = Number(res.headers.get("content-length") || 0);
+          if (cl > 8 * 1024 * 1024) {
+            return jsonResponse({ error: "直播源歌单超过 8MB 限制" }, 413);
+          }
+          const text = await res.text();
+          if (text.length > 8 * 1024 * 1024) {
+            return jsonResponse({ error: "直播源歌单超过 8MB 限制" }, 413);
+          }
+          return new Response(text, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Cache-Control": "private, max-age=120",
+              ...SECURITY_HEADERS,
+            },
+          });
+        } catch (err) {
+          return jsonResponse({ error: err?.message || "获取直播源失败" }, 502);
+        }
       }
 
       if (pathname.startsWith("/api/admin/")) {

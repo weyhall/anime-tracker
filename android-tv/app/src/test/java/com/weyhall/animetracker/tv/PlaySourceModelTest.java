@@ -118,4 +118,36 @@ public class PlaySourceModelTest {
         Assert.assertEquals(2, idx);
         Assert.assertNotEquals(bfPart2.uniqueKey(), bfPart1.uniqueKey());
     }
+
+    @Test
+    public void parsesIptvPlaylistsAndMergesCloudWithLocal() {
+        String txt = "央视频道,#genre#\nCCTV1,http://live.example.com/1.m3u8#https://live.example.com/1b.m3u8\n";
+        List<IptvModels.IptvChannel> chs = IptvParser.parse(txt);
+        Assert.assertEquals(1, chs.size());
+        Assert.assertEquals("央视频道", chs.get(0).group);
+        Assert.assertEquals(2, chs.get(0).urls.size());
+
+        IptvModels.IptvSource cloud1 = new IptvModels.IptvSource();
+        cloud1.id = "c1";
+        cloud1.name = "网页源";
+        cloud1.url = "https://tv.example.com/list.m3u";
+
+        IptvModels.IptvSource localDup = new IptvModels.IptvSource();
+        localDup.id = "l1";
+        localDup.name = "本地重复";
+        localDup.url = "HTTPS://tv.example.com/list.m3u";
+
+        IptvModels.IptvSource localOnly = new IptvModels.IptvSource();
+        localOnly.id = "l2";
+        localOnly.name = "本地独有";
+        localOnly.url = "http://local.example.com/live.txt";
+
+        List<IptvModels.IptvSource> merged = IptvStore.mergeLocalWithCloud(
+                Arrays.asList(cloud1),
+                Arrays.asList(localDup, localOnly)
+        );
+        Assert.assertEquals(2, merged.size());
+        Assert.assertEquals("c1", merged.get(0).id);
+        Assert.assertEquals("l2", merged.get(1).id);
+    }
 }

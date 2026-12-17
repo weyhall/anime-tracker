@@ -146,6 +146,12 @@ public class ApiClient {
             rb.patch(RequestBody.create(JSON_MEDIA, body != null ? body.toString() : "{}"));
         } else if ("PUT".equals(method)) {
             rb.put(RequestBody.create(JSON_MEDIA, body != null ? body.toString() : "{}"));
+        } else if ("DELETE".equals(method)) {
+            if (body != null) {
+                rb.delete(RequestBody.create(JSON_MEDIA, body.toString()));
+            } else {
+                rb.delete();
+            }
         } else {
             rb.get();
         }
@@ -718,6 +724,147 @@ public class ApiClient {
                     body.put("duration", progress.duration);
                     executeJson("PUT", "/api/play/progress", body);
                 } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    public void checkHealth(final String serverUrl, final Callback<String> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                Response res = null;
+                try {
+                    String base = serverUrl == null || serverUrl.trim().isEmpty() ? getBaseUrl() : serverUrl.trim();
+                    while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+                    long t0 = System.currentTimeMillis();
+                    Request req = new Request.Builder()
+                            .url(base + "/api/health")
+                            .header("Accept", "application/json")
+                            .get()
+                            .build();
+                    res = apiHttpClient.newCall(req).execute();
+                    long ms = System.currentTimeMillis() - t0;
+                    String bodyStr = res.body() != null ? res.body().string() : "{}";
+                    if (!res.isSuccessful()) {
+                        throw new IllegalStateException("HTTP " + res.code());
+                    }
+                    JSONObject json = bodyStr.trim().startsWith("{") ? new JSONObject(bodyStr) : new JSONObject();
+                    String storage = json.optString("storage", "d1").toUpperCase();
+                    boolean r2 = json.optBoolean("posterR2Bound", false);
+                    postSuccess(cb, "连接正常 · " + ms + "ms · 存储 " + storage + " · " + (r2 ? "R2已挂载" : "R2未挂载"));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage() == null ? "连接失败" : e.getMessage());
+                } finally {
+                    if (res != null) {
+                        try { res.close(); } catch (Exception ignored) {}
+                    }
+                }
+            }
+        });
+    }
+
+    public void changePassword(final String currentPassword, final String newPassword, final Callback<Boolean> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("currentPassword", currentPassword == null ? "" : currentPassword);
+                    body.put("newPassword", newPassword == null ? "" : newPassword);
+                    executeJson("POST", "/api/account/password", body);
+                    postSuccess(cb, true);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    private static IptvStore.CloudIptvPayload parseCloudIptvPayload(JSONObject res) {
+        IptvStore.CloudIptvPayload out = new IptvStore.CloudIptvPayload();
+        if (res == null) return out;
+        out.activeId = res.optString("activeId", "");
+        JSONArray arr = res.optJSONArray("sources");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                IptvModels.IptvSource s = IptvModels.IptvSource.fromJson(arr.optJSONObject(i));
+                if (s != null) out.sources.add(s);
+            }
+        }
+        return out;
+    }
+
+    public void fetchIptvSources(final Callback<IptvStore.CloudIptvPayload> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("GET", "/api/iptv/sources", null);
+                    postSuccess(cb, parseCloudIptvPayload(res));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void saveIptvSource(final String id, final String name, final String url, final Callback<IptvStore.CloudIptvPayload> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    if (id != null && !id.isEmpty()) body.put("id", id);
+                    body.put("name", name == null ? "" : name);
+                    body.put("url", url == null ? "" : url);
+                    JSONObject res = executeJson("POST", "/api/iptv/sources", body);
+                    postSuccess(cb, parseCloudIptvPayload(res));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void syncIptvSources(
+            final List<IptvModels.IptvSource> sources,
+            final String activeId,
+            final boolean merge,
+            final Callback<IptvStore.CloudIptvPayload> cb
+    ) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    JSONArray arr = new JSONArray();
+                    if (sources != null) {
+                        for (IptvModels.IptvSource s : sources) {
+                            if (s != null) arr.put(s.toJson());
+                        }
+                    }
+                    body.put("sources", arr);
+                    body.put("activeId", activeId == null ? "" : activeId);
+                    body.put("merge", merge);
+                    JSONObject res = executeJson("PUT", "/api/iptv/sources", body);
+                    postSuccess(cb, parseCloudIptvPayload(res));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void deleteIptvSource(final String id, final Callback<IptvStore.CloudIptvPayload> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("DELETE", "/api/iptv/sources/" + encode(id == null ? "" : id), null);
+                    postSuccess(cb, parseCloudIptvPayload(res));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
                 }
             }
         });

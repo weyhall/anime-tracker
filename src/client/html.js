@@ -161,6 +161,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <button type="button" class="channel-tab" data-channel="movie">最新电影</button>
         <button type="button" class="channel-tab" data-channel="tv">最新电视剧</button>
         <button type="button" class="channel-tab" data-channel="short">热门短剧</button>
+        <button type="button" class="channel-tab" data-channel="iptv">IPTV 直播</button>
         <button type="button" class="channel-tab" data-channel="ranking">站内排行</button>
       </div>
       <div id="subViewTabs" class="subview-tabs">
@@ -224,6 +225,69 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
       <div id="rankingList" class="ranking-list"></div>
     </div>
 
+    <!-- IPTV 电视直播视图（直播源按账号云端同步） -->
+    <div id="iptvView" class="hidden">
+      <div id="iptvGuestCta" class="guest-cta-card hidden">
+        <div class="login-badge">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+        </div>
+        <div class="iptv-guest-pill">云端 IPTV 直播 · 账号同步</div>
+        <h2>登录后同步您的专属直播源</h2>
+        <p>在网页端添加或编辑 M3U / #genre# TXT 直播源后，登录同一账号的电视端（Android TV）会自动云端同步显示，多端共享无需电视打字输入。</p>
+        <div class="guest-cta-actions">
+          <button type="button" id="iptvGuestLoginBtn" class="primary">立即登录 / 注册</button>
+        </div>
+      </div>
+
+      <div id="iptvMainWrap" class="hidden">
+        <div class="iptv-src-card">
+          <div class="iptv-src-head">
+            <div class="iptv-src-title-wrap">
+              <h3>云端同步直播源</h3>
+              <span class="iptv-src-sub">在此添加或切换后，电视端（Android TV）打开 IPTV 直播将自动同步</span>
+            </div>
+            <button type="button" id="iptvRefreshBtn">刷新歌单</button>
+          </div>
+          <form id="iptvAddSourceForm" class="iptv-add-form">
+            <input id="iptvSrcNameInput" type="text" placeholder="名称（如：家庭直播源）" maxlength="40" />
+            <input id="iptvSrcUrlInput" type="url" placeholder="粘贴 M3U / M3U8 / #genre# TXT 订阅链接（https://... 或 http://...）" maxlength="1000" required />
+            <button type="submit" id="iptvAddSrcBtn" class="primary">保存并云同步</button>
+          </form>
+          <div id="iptvSourcesList" class="iptv-src-pills"></div>
+        </div>
+
+        <div class="iptv-layout">
+          <div class="iptv-stage-card">
+            <div class="iptv-stage-head">
+              <div class="iptv-now-info">
+                <h3 id="iptvNowTitle">请先从右侧选择频道</h3>
+                <span id="iptvNowGroup" class="iptv-now-group"></span>
+              </div>
+              <div class="iptv-stage-actions">
+                <button type="button" id="iptvReloadStreamBtn" class="hidden">重新加载</button>
+                <button type="button" id="iptvCopyStreamBtn" class="hidden">复制流地址</button>
+              </div>
+            </div>
+            <div class="iptv-video-box">
+              <video id="iptvVideo" controls playsinline></video>
+              <div id="iptvOverlay" class="iptv-overlay">点击右侧频道开始观看直播</div>
+            </div>
+            <div id="iptvLinesBar" class="iptv-lines-bar hidden"></div>
+            <div id="iptvStreamHint" class="iptv-stream-hint">提示：网页端受浏览器混合内容策略限制，HTTPS 页面仅可直接播放 HTTPS 直播流；纯 HTTP 流添加后仍可正常同步到电视端流畅播放。</div>
+          </div>
+
+          <div class="iptv-sidebar-card">
+            <div class="iptv-side-tools">
+              <input id="iptvChannelSearchInput" type="search" placeholder="搜索频道名称或分组..." autocomplete="off" />
+              <span id="iptvChannelCount" class="iptv-channel-count">0 个频道</span>
+            </div>
+            <div id="iptvGroupsBar" class="iptv-groups-bar"></div>
+            <div id="iptvChannelList" class="iptv-channel-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 我的追番 / 影单 / 追剧清单视图 -->
     <div id="libraryView">
       <div id="guestLibraryCta" class="guest-cta-card hidden">
@@ -283,6 +347,10 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
     <button type="button" class="dock-btn" data-channel="short">
       <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><polygon points="10.5 9.5 15.5 12 10.5 14.5 10.5 9.5"/></svg>
       <span>短剧</span>
+    </button>
+    <button type="button" class="dock-btn" data-channel="iptv">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+      <span>直播</span>
     </button>
     <button type="button" class="dock-btn" data-channel="ranking">
       <svg class="ico" viewBox="0 0 24 24"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2z"/></svg>
