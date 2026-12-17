@@ -470,10 +470,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == currentSourceIndex) return;
+                        String prevLabel = (playSource != null
+                                && playSource.episodes != null
+                                && currentEpIndex >= 0
+                                && currentEpIndex < playSource.episodes.size())
+                                ? playSource.episodes.get(currentEpIndex).label
+                                : "";
                         long resumePos = Math.max(pendingSeekMs, getCurrentPlaybackPositionMs());
                         currentSourceIndex = which;
                         playSource = allSources.get(which);
-                        int safeEp = Math.min(currentEpIndex, Math.max(0, playSource.episodes.size() - 1));
+                        int safeEp = Models.PlaySourceResult.findMatchingEpisodeIndex(
+                                playSource.episodes, prevLabel, currentEpIndex);
                         episodeDrawer.setVisibility(View.GONE);
                         Toast.makeText(PlayerActivity.this, "已切换到：" + playSource.sourceName, Toast.LENGTH_SHORT).show();
                         playEpisode(safeEp, resumePos);
@@ -642,12 +649,14 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private void playEpisode(int epIndex, long seekMs) {
         currentEpIndex = epIndex;
         pendingSeekMs = seekMs;
+        lastSyncAtMs = System.currentTimeMillis();
         int introSec = getEffectiveSkipSeconds(true);
         introSkippedThisEp = seekMs > 5000L && (introSec <= 0 || seekMs >= introSec * 1000L);
         outroTriggeredThisEp = false;
         hevcWarnedThisEp = false;
         triedSystemFallbackToExo = false;
         triedExoSwFallbackToHw = false;
+        syncProgressToServer(true, seekMs);
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
         String engine = resolveEffectiveEngine(ep.url);
         startEpisodeWithEngine(ep, seekMs, engine);
@@ -998,21 +1007,32 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void syncProgressToServer() {
-        if (progressKey == null || progressKey.isEmpty()) return;
-        if ("system".equals(activeEngine)) {
-            if (systemPlayer == null || !systemPrepared) return;
-        } else if (player == null) {
+        syncProgressToServer(false, -1L);
+    }
+
+    private void syncProgressToServer(boolean forceImmediate, long explicitPosMs) {
+        if (progressKey == null || progressKey.isEmpty() || playSource == null
+                || playSource.episodes == null || currentEpIndex < 0 || currentEpIndex >= playSource.episodes.size()) {
             return;
         }
+        if (!forceImmediate) {
+            if ("system".equals(activeEngine)) {
+                if (systemPlayer == null || !systemPrepared) return;
+            } else if (player == null) {
+                return;
+            }
+        }
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
+        long posMs = explicitPosMs >= 0L ? explicitPosMs : getCurrentPlaybackPositionMs();
+        long durMs = forceImmediate && explicitPosMs >= 0L ? 0L : getCurrentDurationMs();
         Models.PlayProgress p = new Models.PlayProgress();
         p.key = progressKey;
         p.source = playSource.source;
         p.sourceTitle = mediaTitle;
         p.epIndex = currentEpIndex;
         p.epLabel = ep.label;
-        p.position = getCurrentPlaybackPositionMs() / 1000.0;
-        p.duration = getCurrentDurationMs() / 1000.0;
+        p.position = Math.max(0L, posMs) / 1000.0;
+        p.duration = durMs > 0L ? durMs / 1000.0 : 0.0;
         api.savePlayProgress(p);
     }
 

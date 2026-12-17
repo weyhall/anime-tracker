@@ -247,6 +247,93 @@ public final class Models {
             return String.format(java.util.Locale.US, "%.1fs", latencyMs / 1000.0);
         }
 
+        /** Stable identifier combining source key and title for preserving user selection across re-sorts. */
+        public String uniqueKey() {
+            return (source == null ? "" : source) + "|" + (title == null ? "" : title);
+        }
+
+        /**
+         * Resolves which source tab should remain active: explicit user selection always overrides resumeSource.
+         */
+        public static int resolveSelectedSourceIndex(
+                List<PlaySourceResult> sources,
+                boolean userLocked,
+                String lockedKey,
+                String resumeSource,
+                int currentIdx
+        ) {
+            if (sources == null || sources.isEmpty()) return 0;
+            int maxIdx = sources.size() - 1;
+            if (userLocked) {
+                if (lockedKey != null && !lockedKey.isEmpty()) {
+                    for (int i = 0; i <= maxIdx; i++) {
+                        PlaySourceResult sr = sources.get(i);
+                        if (sr != null && lockedKey.equals(sr.uniqueKey())) {
+                            return i;
+                        }
+                    }
+                }
+                return Math.max(0, Math.min(currentIdx, maxIdx));
+            }
+            if (resumeSource != null && !resumeSource.isEmpty()) {
+                for (int i = 0; i <= maxIdx; i++) {
+                    PlaySourceResult sr = sources.get(i);
+                    if (sr != null && resumeSource.equals(sr.source)) {
+                        return i;
+                    }
+                }
+            }
+            return Math.max(0, Math.min(currentIdx, maxIdx));
+        }
+
+        /** Extracts the first positive integer episode number from a label, or -1 if none exists. */
+        public static int extractEpisodeNumber(String label) {
+            if (label == null || label.isEmpty()) return -1;
+            int len = label.length();
+            for (int i = 0; i < len; i++) {
+                char c = label.charAt(i);
+                if (c >= '0' && c <= '9') {
+                    int end = i + 1;
+                    while (end < len && label.charAt(end) >= '0' && label.charAt(end) <= '9') {
+                        end++;
+                    }
+                    try {
+                        int val = Integer.parseInt(label.substring(i, end));
+                        if (val > 0) return val;
+                    } catch (NumberFormatException ignored) {
+                        return -1;
+                    }
+                    i = end - 1;
+                }
+            }
+            return -1;
+        }
+
+        /** Matches target episode across sources by trimmed label first, then episode number, then clamped index. */
+        public static int findMatchingEpisodeIndex(List<PlayEpisode> eps, String targetLabel, int fallbackIdx) {
+            if (eps == null || eps.isEmpty()) return 0;
+            int maxIdx = eps.size() - 1;
+            String trimmed = targetLabel != null ? targetLabel.trim() : "";
+            if (!trimmed.isEmpty()) {
+                for (int i = 0; i <= maxIdx; i++) {
+                    PlayEpisode ep = eps.get(i);
+                    if (ep != null && ep.label != null && trimmed.equals(ep.label.trim())) {
+                        return i;
+                    }
+                }
+                int targetNum = extractEpisodeNumber(trimmed);
+                if (targetNum > 0) {
+                    for (int i = 0; i <= maxIdx; i++) {
+                        PlayEpisode ep = eps.get(i);
+                        if (ep != null && extractEpisodeNumber(ep.label) == targetNum) {
+                            return i;
+                        }
+                    }
+                }
+            }
+            return Math.max(0, Math.min(fallbackIdx, maxIdx));
+        }
+
         public static int compare(PlaySourceResult a, PlaySourceResult b) {
             if (a == b) return 0;
             if (a == null) return 1;

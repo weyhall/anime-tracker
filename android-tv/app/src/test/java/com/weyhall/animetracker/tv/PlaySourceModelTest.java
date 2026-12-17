@@ -60,4 +60,44 @@ public class PlaySourceModelTest {
         Assert.assertEquals("non_cdn", list.get(3).source);
         Assert.assertEquals("low", list.get(4).source);
     }
+
+    @Test
+    public void keepsUserSelectedSourceOverResumeSource() {
+        Models.PlaySourceResult hongniu = makeSource("hongniu", 95, true, 171, 287);
+        Models.PlaySourceResult jinying = makeSource("jinying", 95, true, 171, 365);
+        Models.PlaySourceResult ikun = makeSource("ikun", 90, false, 171, 720);
+        List<Models.PlaySourceResult> list = Arrays.asList(hongniu, jinying, ikun);
+
+        // User explicitly tapped jinying even though resumeProgress points to hongniu
+        int idx = Models.PlaySourceResult.resolveSelectedSourceIndex(
+                list, true, jinying.uniqueKey(), "hongniu", 1);
+        Assert.assertEquals(1, idx);
+
+        // Even after a streaming re-sort moves jinying to index 2, userLocked keeps jinying selected
+        List<Models.PlaySourceResult> reordered = Arrays.asList(hongniu, ikun, jinying);
+        int idxAfterSort = Models.PlaySourceResult.resolveSelectedSourceIndex(
+                reordered, true, jinying.uniqueKey(), "hongniu", 1);
+        Assert.assertEquals(2, idxAfterSort);
+    }
+
+    @Test
+    public void defaultsToResumeSourceWhenNotUserLocked() {
+        Models.PlaySourceResult modu = makeSource("modu", 95, true, 171, 238);
+        Models.PlaySourceResult hongniu = makeSource("hongniu", 95, true, 171, 287);
+        List<Models.PlaySourceResult> list = Arrays.asList(modu, hongniu);
+
+        int idx = Models.PlaySourceResult.resolveSelectedSourceIndex(
+                list, false, "", "hongniu", 0);
+        Assert.assertEquals(1, idx);
+    }
+
+    @Test
+    public void matchesEpisodesByLabelNumberAndFallback() {
+        Models.PlaySourceResult src = makeSource("jinying", 95, true, 171, 365);
+        src.episodes.get(170).label = "第0171集";
+
+        Assert.assertEquals(170, Models.PlaySourceResult.findMatchingEpisodeIndex(src.episodes, "第171集", 0));
+        Assert.assertEquals(170, Models.PlaySourceResult.findMatchingEpisodeIndex(src.episodes, "EP171", 0));
+        Assert.assertEquals(170, Models.PlaySourceResult.findMatchingEpisodeIndex(src.episodes, "", 999));
+    }
 }
