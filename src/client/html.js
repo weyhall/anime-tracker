@@ -7,15 +7,18 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>云中TV</title>
   <link rel="manifest" href="/manifest.webmanifest" />
-  <meta name="theme-color" content="#5b6cf9" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#0d111a" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f4f7f8" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0f1116" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="云中TV" />
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=${assetVer}" />
-  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=${assetVer}" />
-  <script>(function(){try{var s=localStorage.getItem("anime_theme"),d=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:(d?"dark":"light"));}catch(e){}})();</script>
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=${assetVer}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;700&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap" />
+  <script>(function(){try{var s=localStorage.getItem("anime_theme");document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:"dark");}catch(e){document.documentElement.setAttribute("data-theme","dark");}})();</script>
   <link rel="stylesheet" href="/assets/app.css?v=${assetVer}" />
 </head>
 <body>
@@ -168,6 +171,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
 
     <!-- 最新动漫 / 电影 / 电视剧榜单视图 -->
     <div id="discoverView" class="hidden">
+      <section id="discoverHero" class="sx-hero hidden" aria-label="精选推荐"></section>
       <div class="discover-toolbar">
         <div id="discoverCats" class="discover-cats"></div>
         <div class="discover-tools">

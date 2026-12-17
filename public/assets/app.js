@@ -324,18 +324,17 @@
     function initTheme() {
       let stored = null;
       try { stored = localStorage.getItem("anime_theme"); } catch {}
-      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-      const saved = stored === "dark" || stored === "light" ? stored : (prefersDark ? "dark" : "light");
+      const saved = stored === "dark" || stored === "light" ? stored : "dark";
       document.documentElement.setAttribute("data-theme", saved);
       updateThemeIcon();
       updateViewButtons();
     }
 
     function toggleTheme() {
-      const cur = document.documentElement.getAttribute("data-theme") || "light";
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
       const next = cur === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", next);
-      localStorage.setItem("anime_theme", next);
+      try { localStorage.setItem("anime_theme", next); } catch {}
       updateThemeIcon();
     }
 
@@ -578,6 +577,7 @@
 
       const showDiscover = !isRanking && activeSubView === "discover";
       const showLibrary = !isRanking && activeSubView === "mine";
+      if (!showDiscover) clearDiscoverHeroTimer();
       rankingView.classList.toggle("hidden", !isRanking);
       discoverView.classList.toggle("hidden", !showDiscover);
       libraryView.classList.toggle("hidden", !showLibrary);
@@ -1132,6 +1132,213 @@
       return sk;
     }
 
+    let heroItems = [];
+    let heroIndex = 0;
+    let heroTimer = null;
+    let heroPaused = false;
+    let heroEventsBound = false;
+
+    function clearDiscoverHeroTimer() {
+      if (heroTimer) {
+        clearInterval(heroTimer);
+        heroTimer = null;
+      }
+    }
+
+    function paintDiscoverHeroSlide(heroEl, catLabel, srcLabel) {
+      if (!heroEl || heroItems.length === 0) return;
+      if (heroIndex >= heroItems.length || heroIndex < 0) heroIndex = 0;
+      const { item, saved } = heroItems[heroIndex];
+      const coverUrl = toDisplayCover(item.cover);
+
+      heroEl.innerHTML = "";
+      const bgWrap = document.createElement("div");
+      bgWrap.className = "sx-hero-backdrop";
+      const bgImg = document.createElement("img");
+      bgImg.src = coverUrl;
+      bgImg.alt = item.title || "";
+      bgImg.referrerPolicy = "no-referrer";
+      bgWrap.appendChild(bgImg);
+
+      const overlay = document.createElement("div");
+      overlay.className = "sx-hero-overlay";
+
+      const inner = document.createElement("div");
+      inner.className = "sx-hero-inner";
+
+      const content = document.createElement("div");
+      content.className = "sx-hero-content";
+
+      const badges = document.createElement("div");
+      badges.className = "sx-hero-badges";
+      const mainBadge = document.createElement("span");
+      mainBadge.className = "sx-hero-badge";
+      mainBadge.textContent = catLabel || "精选推荐";
+      badges.appendChild(mainBadge);
+      if (srcLabel) {
+        const subBadge = document.createElement("span");
+        subBadge.className = "sx-hero-subbadge";
+        subBadge.textContent = srcLabel;
+        badges.appendChild(subBadge);
+      }
+      if (saved) {
+        const stBadge = document.createElement("span");
+        stBadge.className = "sx-hero-subbadge";
+        stBadge.textContent = "已在清单 · " + saved.status;
+        badges.appendChild(stBadge);
+      }
+
+      const h2 = document.createElement("h2");
+      h2.className = "sx-hero-title";
+      h2.textContent = item.title || "";
+
+      const meta = document.createElement("div");
+      meta.className = "sx-hero-meta";
+      const metaParts = [];
+      if (item.score) {
+        const star = document.createElement("span");
+        star.className = "sx-star";
+        star.textContent = "★ " + item.score;
+        meta.appendChild(star);
+      }
+      if (item.airDate && /^\d{4}/.test(item.airDate)) metaParts.push(item.airDate.slice(0, 4));
+      if (item.studio) metaParts.push(item.studio);
+      else if (item.directors) metaParts.push(item.directors);
+      if (Array.isArray(item.tags) && item.tags.length > 0) metaParts.push(item.tags.slice(0, 3).join(" / "));
+      if (metaParts.length > 0) {
+        const txt = document.createElement("span");
+        txt.textContent = (item.score ? " · " : "") + metaParts.join(" · ");
+        meta.appendChild(txt);
+      }
+
+      const desc = document.createElement("p");
+      desc.className = "sx-hero-desc";
+      desc.textContent = item.summary || item.subtitle || "点击查看详细剧情与在线播放源。";
+
+      const actions = document.createElement("div");
+      actions.className = "sx-hero-actions";
+
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "sx-hero-cta-play";
+      playBtn.textContent = "▶ 立即播放";
+      playBtn.addEventListener("click", () => playFromDiscoverCard(item));
+
+      const detailBtn = document.createElement("button");
+      detailBtn.type = "button";
+      detailBtn.className = "sx-hero-cta-secondary";
+      detailBtn.textContent = "查看详情";
+      detailBtn.addEventListener("click", () => openDiscoverDetail(item));
+
+      const listBtn = document.createElement("button");
+      listBtn.type = "button";
+      listBtn.className = "sx-hero-cta-secondary" + (saved ? " saved" : "");
+      listBtn.textContent = saved ? "✓ 已在清单" : "+ 加入想看";
+      listBtn.addEventListener("click", async () => {
+        if (!currentUser) {
+          showToast("请先登录或注册后再收藏到个人清单");
+          openAuthModal("login");
+          return;
+        }
+        if (saved) {
+          openDetail(saved.id);
+          return;
+        }
+        listBtn.disabled = true;
+        listBtn.textContent = "加入中...";
+        try {
+          await quickCollectDiscoverItem(item, "想看");
+        } finally {
+          listBtn.disabled = false;
+        }
+      });
+
+      actions.append(playBtn, detailBtn, listBtn);
+      content.append(badges, h2, meta, desc, actions);
+
+      if (heroItems.length > 1) {
+        const indicators = document.createElement("div");
+        indicators.className = "sx-hero-indicators";
+        heroItems.forEach((entry, idx) => {
+          const dot = document.createElement("button");
+          dot.type = "button";
+          dot.className = "sx-hero-dot" + (idx === heroIndex ? " active" : "");
+          dot.setAttribute("aria-label", "切换到推荐 " + (idx + 1) + ": " + (entry.item.title || ""));
+          dot.addEventListener("click", () => {
+            heroIndex = idx;
+            paintDiscoverHeroSlide(heroEl, catLabel, srcLabel);
+            restartDiscoverHeroTimer(heroEl, catLabel, srcLabel);
+          });
+          indicators.appendChild(dot);
+        });
+        const counter = document.createElement("span");
+        counter.className = "sx-hero-count";
+        counter.textContent = (heroIndex + 1) + " / " + heroItems.length;
+        indicators.appendChild(counter);
+        content.appendChild(indicators);
+      }
+
+      const posterWrap = document.createElement("div");
+      posterWrap.className = "sx-hero-poster";
+      posterWrap.addEventListener("click", () => openDiscoverDetail(item));
+      const posterImg = document.createElement("img");
+      posterImg.src = coverUrl;
+      posterImg.alt = item.title || "";
+      posterImg.referrerPolicy = "no-referrer";
+      posterWrap.appendChild(posterImg);
+
+      inner.append(content, posterWrap);
+      heroEl.append(bgWrap, overlay, inner);
+    }
+
+    function restartDiscoverHeroTimer(heroEl, catLabel, srcLabel) {
+      clearDiscoverHeroTimer();
+      if (heroItems.length <= 1) return;
+      heroTimer = setInterval(() => {
+        if (heroPaused || discoverView.classList.contains("hidden") || document.visibilityState === "hidden") return;
+        heroIndex = (heroIndex + 1) % heroItems.length;
+        paintDiscoverHeroSlide(heroEl, catLabel, srcLabel);
+      }, 8000);
+    }
+
+    function renderDiscoverHero(visibleEntries, catLabel, srcLabel, hasSearchFilter) {
+      const heroEl = document.getElementById("discoverHero");
+      if (!heroEl) return;
+      if (hasSearchFilter || !Array.isArray(visibleEntries) || visibleEntries.length === 0) {
+        clearDiscoverHeroTimer();
+        heroItems = [];
+        heroEl.classList.add("hidden");
+        heroEl.innerHTML = "";
+        return;
+      }
+      const featured = visibleEntries.filter((x) => x && x.item && isSafeHttpUrl(x.item.cover)).slice(0, 5);
+      if (featured.length === 0) {
+        clearDiscoverHeroTimer();
+        heroItems = [];
+        heroEl.classList.add("hidden");
+        heroEl.innerHTML = "";
+        return;
+      }
+      if (!heroEventsBound) {
+        heroEventsBound = true;
+        heroEl.addEventListener("mouseenter", () => {
+          heroPaused = true;
+          heroEl.classList.add("is-paused");
+        });
+        heroEl.addEventListener("mouseleave", () => {
+          heroPaused = false;
+          heroEl.classList.remove("is-paused");
+        });
+      }
+      const prevKey = heroItems[heroIndex]?.item ? getDiscoverKey(heroItems[heroIndex].item) : "";
+      heroItems = featured;
+      const matchedIdx = prevKey ? featured.findIndex((x) => getDiscoverKey(x.item) === prevKey) : -1;
+      heroIndex = matchedIdx !== -1 ? matchedIdx : 0;
+      heroEl.classList.remove("hidden");
+      paintDiscoverHeroSlide(heroEl, catLabel, srcLabel);
+      restartDiscoverHeroTimer(heroEl, catLabel, srcLabel);
+    }
+
     function renderDiscoverPanel() {
       if (!CHANNEL_CATS[activeChannel]) return;
       const cats = CHANNEL_CATS[activeChannel] || [];
@@ -1153,10 +1360,11 @@
       }
       discoverCats.replaceChildren(catsFrag);
 
+      const curCatLabel = (cats.find((c) => c.key === curCol) || {}).label || "精选推荐";
+      const src = st.source || (st.items[0] && st.items[0].source) || "";
+      const srcLabel = src === "tmdb" ? "TMDB" : src === "cinemeta" ? "Cinemeta" : src === "bgm" ? "Bangumi" : src === "vod" ? "采集直连" : "";
       const srcPill = document.getElementById("discoverSourcePill");
       if (srcPill) {
-        const src = st.source || (st.items[0] && st.items[0].source) || "";
-        const srcLabel = src === "tmdb" ? "TMDB" : src === "cinemeta" ? "Cinemeta" : src === "bgm" ? "Bangumi" : src === "vod" ? "采集直连" : "";
         srcPill.className = "discover-source-pill" + (srcLabel ? " src-" + src : " hidden");
         srcPill.textContent = srcLabel;
       }
@@ -1172,6 +1380,7 @@
 
       discoverGrid.innerHTML = "";
       if (st.loading && st.items.length === 0) {
+        renderDiscoverHero([], curCatLabel, srcLabel, false);
         const skFrag = document.createDocumentFragment();
         for (let i = 0; i < 6; i++) {
           skFrag.appendChild(createSkeletonCard());
@@ -1182,6 +1391,7 @@
       }
 
       if (st.error && st.items.length === 0) {
+        renderDiscoverHero([], curCatLabel, srcLabel, false);
         const empty = document.createElement("div");
         empty.className = "empty-state";
         empty.textContent = "加载失败：" + st.error;
@@ -1220,6 +1430,7 @@
       }
 
       if (visibleEntries.length === 0) {
+        renderDiscoverHero([], curCatLabel, srcLabel, Boolean(dKw));
         const empty = document.createElement("div");
         empty.className = "empty-state";
         empty.textContent = st.items.length === 0 ? "该分类暂无数据" : "当前筛选条件下暂无匹配条目";
@@ -1230,6 +1441,8 @@
         discoverMoreBtn.textContent = st.loading ? "加载中..." : "加载更多 (" + st.items.length + " / " + st.total + ")";
         return;
       }
+
+      renderDiscoverHero(visibleEntries, curCatLabel, srcLabel, Boolean(dKw));
 
       const gridFrag = document.createDocumentFragment();
       for (let dIdx = 0; dIdx < visibleEntries.length; dIdx++) {
@@ -7027,6 +7240,11 @@
 
     async function initApp() {
       initTheme();
+      window.addEventListener(
+        "scroll",
+        () => document.body.classList.toggle("nav-scrolled", window.scrollY > 24),
+        { passive: true }
+      );
       const inviteParam = new URLSearchParams(window.location.search).get("invite") || "";
       const hashRoute = parseHashRoute();
       const boot = window.__BOOTSTRAP__ || null;
