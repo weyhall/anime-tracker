@@ -1,9 +1,12 @@
 package com.weyhall.animetracker.tv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -38,16 +41,24 @@ import com.google.android.exoplayer2.upstream.DataSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     public static final String EXTRA_PROGRESS_KEY = "progress_key";
     public static final String EXTRA_MEDIA_TITLE = "media_title";
+    public static final String EXTRA_MEDIA_TYPE = "media_type";
     public static final String EXTRA_SOURCE = "play_source";
+    public static final String EXTRA_ALL_SOURCES = "all_sources";
+    public static final String EXTRA_SOURCE_INDEX = "source_index";
     public static final String EXTRA_EP_INDEX = "ep_index";
     public static final String EXTRA_RESUME_MS = "resume_ms";
 
     private static final String PREF_VOD = "tv_vod_prefs_v1";
     private static final String KEY_DECODER_MODE = "decoder_mode";
+    private static final String KEY_PLAYBACK_SPEED = "playback_speed";
+    private static final String KEY_SKIP_INTRO_GLOBAL = "skip_intro_global";
+    private static final String KEY_SKIP_OUTRO_GLOBAL = "skip_outro_global";
+    private static final float[] SPEED_OPTIONS = new float[]{0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
 
     private ApiClient api;
     private SharedPreferences vodPrefs;
@@ -72,14 +83,25 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private ProgressBar progressBar;
     private View episodeDrawer;
     private Button btnDrawerDecoder;
+    private Button btnDrawerSpeed;
+    private Button btnDrawerSwitchSrc;
+    private Button btnDrawerSkipIntro;
+    private Button btnDrawerSkipOutro;
     private LinearLayout drawerEpList;
 
     private String progressKey;
     private String mediaTitle;
+    private String mediaType;
     private Models.PlaySourceResult playSource;
+    private List<Models.PlaySourceResult> allSources;
+    private int currentSourceIndex = 0;
     private int currentEpIndex = 0;
     private long pendingSeekMs = 0L;
     private long lastBackPressMs = 0L;
+
+    private boolean introSkippedThisEp = false;
+    private boolean outroTriggeredThisEp = false;
+    private boolean hevcWarnedThisEp = false;
 
     private boolean triedSystemFallbackToExo = false;
     private boolean triedExoSwFallbackToHw = false;
@@ -130,6 +152,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         @Override
         public void run() {
             updateProgressUi();
+            checkAutoSkipAndVideoHealth();
             long now = System.currentTimeMillis();
             if (isCurrentlyPlaying() && now - lastSyncAtMs >= 30000L) {
                 lastSyncAtMs = now;
@@ -140,6 +163,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     };
 
     @Override
+    @SuppressWarnings("unchecked")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_player);
@@ -148,7 +172,14 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
         progressKey = getIntent().getStringExtra(EXTRA_PROGRESS_KEY);
         mediaTitle = getIntent().getStringExtra(EXTRA_MEDIA_TITLE);
+        mediaType = getIntent().getStringExtra(EXTRA_MEDIA_TYPE);
         playSource = (Models.PlaySourceResult) getIntent().getSerializableExtra(EXTRA_SOURCE);
+        try {
+            allSources = (List<Models.PlaySourceResult>) getIntent().getSerializableExtra(EXTRA_ALL_SOURCES);
+        } catch (Exception ignored) {
+            allSources = null;
+        }
+        currentSourceIndex = getIntent().getIntExtra(EXTRA_SOURCE_INDEX, 0);
         currentEpIndex = getIntent().getIntExtra(EXTRA_EP_INDEX, 0);
         pendingSeekMs = getIntent().getLongExtra(EXTRA_RESUME_MS, 0L);
 
@@ -170,6 +201,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         progressBar = findViewById(R.id.playerProgress);
         episodeDrawer = findViewById(R.id.episodeDrawer);
         btnDrawerDecoder = findViewById(R.id.vodDrawerDecoderBtn);
+        btnDrawerSpeed = findViewById(R.id.vodDrawerSpeedBtn);
+        btnDrawerSwitchSrc = findViewById(R.id.vodDrawerSwitchSrcBtn);
+        btnDrawerSkipIntro = findViewById(R.id.vodDrawerSkipIntroBtn);
+        btnDrawerSkipOutro = findViewById(R.id.vodDrawerSkipOutroBtn);
         drawerEpList = findViewById(R.id.drawerEpList);
 
         if (btnDrawerDecoder != null) {
@@ -180,8 +215,43 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             });
         }
+        if (btnDrawerSpeed != null) {
+            btnDrawerSpeed.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    cyclePlaybackSpeed();
+                }
+            });
+        }
+        if (btnDrawerSwitchSrc != null) {
+            btnDrawerSwitchSrc.setVisibility(allSources != null && allSources.size() > 1 ? View.VISIBLE : View.GONE);
+            btnDrawerSwitchSrc.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showSwitchSourceDialog();
+                }
+            });
+        }
+        if (btnDrawerSkipIntro != null) {
+            btnDrawerSkipIntro.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showSkipConfigDialog(true);
+                }
+            });
+        }
+        if (btnDrawerSkipOutro != null) {
+            btnDrawerSkipOutro.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showSkipConfigDialog(false);
+                }
+            });
+        }
 
         updateDecoderButtonLabel();
+        updateSpeedButtonLabel();
+        updateSkipButtonsLabel();
         buildDrawer();
         playEpisode(currentEpIndex, pendingSeekMs);
     }
@@ -229,6 +299,233 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private void updateDecoderButtonLabel() {
         if (btnDrawerDecoder != null) {
             btnDrawerDecoder.setText("解码：" + modeLabel(getDecoderMode()));
+        }
+    }
+
+    private float getPlaybackSpeed() {
+        float s = vodPrefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f);
+        for (float opt : SPEED_OPTIONS) {
+            if (Math.abs(opt - s) < 0.05f) return opt;
+        }
+        return 1.0f;
+    }
+
+    private void updateSpeedButtonLabel() {
+        if (btnDrawerSpeed != null) {
+            float s = getPlaybackSpeed();
+            btnDrawerSpeed.setText("倍速：" + formatSpeed(s));
+        }
+    }
+
+    private static String formatSpeed(float s) {
+        if (Math.abs(s - 1.0f) < 0.01f) return "1.0x";
+        if (Math.abs(s - 1.5f) < 0.01f) return "1.5x";
+        if (Math.abs(s - 2.0f) < 0.01f) return "2.0x";
+        return String.format(Locale.US, "%.2fx", s);
+    }
+
+    private void applyPlaybackSpeedToActiveEngine() {
+        float speed = getPlaybackSpeed();
+        if ("system".equals(activeEngine)) {
+            if (systemPlayer != null && systemPrepared && Build.VERSION.SDK_INT >= 23) {
+                try {
+                    PlaybackParams pp = systemPlayer.getPlaybackParams();
+                    pp.setSpeed(speed);
+                    systemPlayer.setPlaybackParams(pp);
+                } catch (Exception ignored) {
+                }
+            }
+        } else if (player != null) {
+            try {
+                player.setPlaybackSpeed(speed);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void cyclePlaybackSpeed() {
+        float cur = getPlaybackSpeed();
+        int idx = 0;
+        for (int i = 0; i < SPEED_OPTIONS.length; i++) {
+            if (Math.abs(SPEED_OPTIONS[i] - cur) < 0.05f) {
+                idx = (i + 1) % SPEED_OPTIONS.length;
+                break;
+            }
+        }
+        float next = SPEED_OPTIONS[idx];
+        vodPrefs.edit().putFloat(KEY_PLAYBACK_SPEED, next).apply();
+        updateSpeedButtonLabel();
+        applyPlaybackSpeedToActiveEngine();
+        Toast.makeText(this, "播放倍速：" + formatSpeed(next), Toast.LENGTH_SHORT).show();
+    }
+
+    private String showSkipPrefKey(boolean intro) {
+        if (progressKey == null || progressKey.isEmpty()) return "";
+        return (intro ? "skip_intro_show_" : "skip_outro_show_") + progressKey;
+    }
+
+    private int getEffectiveSkipSeconds(boolean intro) {
+        String perShowKey = showSkipPrefKey(intro);
+        if (!perShowKey.isEmpty() && vodPrefs.contains(perShowKey)) {
+            return Math.max(0, vodPrefs.getInt(perShowKey, 0));
+        }
+        if ("short".equals(mediaType)) {
+            return 0;
+        }
+        return Math.max(0, vodPrefs.getInt(intro ? KEY_SKIP_INTRO_GLOBAL : KEY_SKIP_OUTRO_GLOBAL, 0));
+    }
+
+    private void updateSkipButtonsLabel() {
+        int intro = getEffectiveSkipSeconds(true);
+        int outro = getEffectiveSkipSeconds(false);
+        if (btnDrawerSkipIntro != null) {
+            btnDrawerSkipIntro.setText(intro > 0 ? "跳片头：" + intro + "s" : "跳片头：关");
+            btnDrawerSkipIntro.setSelected(intro > 0);
+        }
+        if (btnDrawerSkipOutro != null) {
+            btnDrawerSkipOutro.setText(outro > 0 ? "跳片尾：" + outro + "s" : "跳片尾：关");
+            btnDrawerSkipOutro.setSelected(outro > 0);
+        }
+    }
+
+    private void showSkipConfigDialog(final boolean intro) {
+        final String label = intro ? "片头" : "片尾";
+        final String[] options = new String[]{
+                "关闭 (0 秒)",
+                "60 秒",
+                "85 秒",
+                "90 秒",
+                "120 秒",
+                intro ? "设为当前播放位置（本剧）" : "设为当前剩余时间（本剧）",
+                "将当前" + label + "设置设为全局默认",
+                "清除本剧独立设置（恢复全局）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("自动跳过" + label + "（当前：" + getEffectiveSkipSeconds(intro) + " 秒）")
+                .setItems(options, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String perKey = showSkipPrefKey(intro);
+                        if (which >= 0 && which <= 4) {
+                            int[] vals = new int[]{0, 60, 85, 90, 120};
+                            int sec = vals[which];
+                            if (!perKey.isEmpty()) {
+                                vodPrefs.edit().putInt(perKey, sec).apply();
+                            } else {
+                                vodPrefs.edit().putInt(intro ? KEY_SKIP_INTRO_GLOBAL : KEY_SKIP_OUTRO_GLOBAL, sec).apply();
+                            }
+                            updateSkipButtonsLabel();
+                            Toast.makeText(PlayerActivity.this,
+                                    sec > 0 ? "已设置自动跳过" + label + " " + sec + " 秒" : "已关闭本剧自动跳过" + label,
+                                    Toast.LENGTH_SHORT).show();
+                        } else if (which == 5) {
+                            long posMs = getCurrentPlaybackPositionMs();
+                            long durMs = getCurrentDurationMs();
+                            int sec;
+                            if (intro) {
+                                sec = (int) Math.max(0L, posMs / 1000L);
+                            } else {
+                                if (durMs <= 0 || durMs <= posMs) {
+                                    Toast.makeText(PlayerActivity.this, "暂未获取到有效总时长", Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                                sec = (int) Math.max(0L, (durMs - posMs) / 1000L);
+                            }
+                            if (sec > 600) sec = 600;
+                            if (!perKey.isEmpty()) {
+                                vodPrefs.edit().putInt(perKey, sec).apply();
+                            } else {
+                                vodPrefs.edit().putInt(intro ? KEY_SKIP_INTRO_GLOBAL : KEY_SKIP_OUTRO_GLOBAL, sec).apply();
+                            }
+                            if (intro) introSkippedThisEp = true;
+                            updateSkipButtonsLabel();
+                            Toast.makeText(PlayerActivity.this, "已设置跳过" + label + " " + sec + " 秒", Toast.LENGTH_SHORT).show();
+                        } else if (which == 6) {
+                            int cur = getEffectiveSkipSeconds(intro);
+                            vodPrefs.edit().putInt(intro ? KEY_SKIP_INTRO_GLOBAL : KEY_SKIP_OUTRO_GLOBAL, cur).apply();
+                            Toast.makeText(PlayerActivity.this, "已设为全局默认（" + cur + " 秒）", Toast.LENGTH_SHORT).show();
+                        } else if (which == 7) {
+                            if (!perKey.isEmpty()) vodPrefs.edit().remove(perKey).apply();
+                            updateSkipButtonsLabel();
+                            Toast.makeText(PlayerActivity.this, "已恢复全局跳过" + label + "设置", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showSwitchSourceDialog() {
+        if (allSources == null || allSources.isEmpty()) return;
+        String[] labels = new String[allSources.size()];
+        for (int i = 0; i < allSources.size(); i++) {
+            Models.PlaySourceResult sr = allSources.get(i);
+            String lat = sr.formattedLatency();
+            labels[i] = (i == currentSourceIndex ? "✓ " : "   ")
+                    + sr.sourceName + " (" + sr.episodes.size() + "集" + (lat.isEmpty() ? "" : " · " + lat) + ")";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("切换播放线路")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == currentSourceIndex) return;
+                        long resumePos = Math.max(pendingSeekMs, getCurrentPlaybackPositionMs());
+                        currentSourceIndex = which;
+                        playSource = allSources.get(which);
+                        int safeEp = Math.min(currentEpIndex, Math.max(0, playSource.episodes.size() - 1));
+                        episodeDrawer.setVisibility(View.GONE);
+                        Toast.makeText(PlayerActivity.this, "已切换到：" + playSource.sourceName, Toast.LENGTH_SHORT).show();
+                        playEpisode(safeEp, resumePos);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void checkAutoSkipAndVideoHealth() {
+        if (!isCurrentlyPlaying()) return;
+        long pos = getCurrentPlaybackPositionMs();
+        long dur = getCurrentDurationMs();
+        if (dur <= 0) return;
+
+        int introSec = getEffectiveSkipSeconds(true);
+        if (introSec > 0 && !introSkippedThisEp && dur > (introSec + 30) * 1000L && pos < (introSec - 1) * 1000L) {
+            introSkippedThisEp = true;
+            long target = introSec * 1000L;
+            if ("system".equals(activeEngine)) {
+                if (systemPlayer != null && systemPrepared) {
+                    try { systemPlayer.seekTo((int) target); } catch (Exception ignored) {}
+                }
+            } else if (player != null) {
+                player.seekTo(target);
+            }
+            updateProgressUi();
+            showHudBrief(true);
+            Toast.makeText(this, "已自动跳过片头 (" + introSec + "秒)", Toast.LENGTH_SHORT).show();
+        }
+
+        int outroSec = getEffectiveSkipSeconds(false);
+        if (outroSec > 0 && !outroTriggeredThisEp && dur > (outroSec + 60) * 1000L && pos > 30000L) {
+            if (dur - pos <= outroSec * 1000L) {
+                outroTriggeredThisEp = true;
+                if (currentEpIndex + 1 < playSource.episodes.size()) {
+                    Toast.makeText(this, "已跳过片尾，即将播放下一集", Toast.LENGTH_SHORT).show();
+                    playEpisode(currentEpIndex + 1, 0L);
+                } else {
+                    Toast.makeText(this, "已到达最后一集片尾", Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+        }
+
+        if (!hevcWarnedThisEp && pos > 3000L && !"system".equals(activeEngine) && player != null) {
+            if (player.getVideoSize().width == 0) {
+                hevcWarnedThisEp = true;
+                tvState.setText("画面异常：可能为 H.265/HEVC 编码");
+                showHudBrief(false);
+                Toast.makeText(this, "检测到有声无画（可能为 H.265/HEVC），按 0 键切换解码器或上/下键换源", Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -280,8 +577,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     showHudBrief(false);
                 } else if (playbackState == Player.STATE_READY) {
                     pendingSeekMs = 0L;
+                    applyPlaybackSpeedToActiveEngine();
                     tvState.setText(player.getPlayWhenReady() ? "正在播放" : "已暂停");
                     showHudBrief(player.getPlayWhenReady());
+                    checkAutoSkipAndVideoHealth();
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (currentEpIndex + 1 < playSource.episodes.size()) {
                         Toast.makeText(PlayerActivity.this, "即将播放下一集", Toast.LENGTH_SHORT).show();
@@ -343,6 +642,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private void playEpisode(int epIndex, long seekMs) {
         currentEpIndex = epIndex;
         pendingSeekMs = seekMs;
+        int introSec = getEffectiveSkipSeconds(true);
+        introSkippedThisEp = seekMs > 5000L && (introSec <= 0 || seekMs >= introSec * 1000L);
+        outroTriggeredThisEp = false;
+        hevcWarnedThisEp = false;
         triedSystemFallbackToExo = false;
         triedExoSwFallbackToHw = false;
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
@@ -426,7 +729,9 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 } catch (Exception ignored) {
                 }
                 tvState.setText("正在播放");
+                applyPlaybackSpeedToActiveEngine();
                 showHudBrief(true);
+                checkAutoSkipAndVideoHealth();
             }
         });
 
@@ -539,6 +844,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private void buildDrawer() {
         updateDecoderButtonLabel();
+        updateSpeedButtonLabel();
+        updateSkipButtonsLabel();
         drawerEpList.removeAllViews();
         int dp8 = Math.round(8 * getResources().getDisplayMetrics().density);
         int dp4 = Math.round(4 * getResources().getDisplayMetrics().density);
@@ -741,6 +1048,20 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 episodeDrawer.setVisibility(View.VISIBLE);
                 View target = drawerEpList.getChildAt(Math.min(currentEpIndex, Math.max(0, drawerEpList.getChildCount() - 1)));
                 if (target != null) target.requestFocus();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_MEDIA_NEXT || code == KeyEvent.KEYCODE_CHANNEL_UP) {
+                if (currentEpIndex + 1 < playSource.episodes.size()) {
+                    Toast.makeText(this, "下一集", Toast.LENGTH_SHORT).show();
+                    playEpisode(currentEpIndex + 1, 0L);
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_MEDIA_PREVIOUS || code == KeyEvent.KEYCODE_CHANNEL_DOWN) {
+                if (currentEpIndex > 0) {
+                    Toast.makeText(this, "上一集", Toast.LENGTH_SHORT).show();
+                    playEpisode(currentEpIndex - 1, 0L);
+                }
                 return true;
             }
             if (code == KeyEvent.KEYCODE_BACK) {

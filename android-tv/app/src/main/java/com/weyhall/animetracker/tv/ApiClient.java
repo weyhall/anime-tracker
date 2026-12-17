@@ -8,6 +8,8 @@ import android.os.Looper;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -20,6 +22,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -29,6 +32,14 @@ import okhttp3.Response;
 public class ApiClient {
     public interface Callback<T> {
         void onSuccess(T result);
+        void onError(String message);
+    }
+
+    public interface StreamSearchCallback {
+        void onStart(int totalSources, boolean cached);
+        void onBatch(List<Models.PlaySourceResult> batch, int completed, int total);
+        void onProgress(int completed, int total);
+        void onComplete(int total);
         void onError(String message);
     }
 
@@ -480,6 +491,184 @@ public class ApiClient {
                 }
             }
         });
+    }
+
+    public Call searchPlaySourcesStream(final String kw, final String mediaType, final boolean refresh, final StreamSearchCallback cb) {
+        StringBuilder path = new StringBuilder("/api/play/search-stream?kw=").append(encode(kw));
+        if (mediaType != null && !mediaType.trim().isEmpty()) {
+            path.append("&mediaType=").append(encode(mediaType.trim()));
+        }
+        if (refresh) {
+            path.append("&refresh=1");
+        }
+        Request req = new Request.Builder()
+                .url(getBaseUrl() + path.toString())
+                .header("Accept", "text/event-stream")
+                .get()
+                .build();
+        final Call call = apiHttpClient.newCall(req);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                Response res = null;
+                boolean completedSent = false;
+                int lastTotal = 0;
+                try {
+                    res = call.execute();
+                    if (!res.isSuccessful()) {
+                        String text = res.body() != null ? res.body().string() : "{}";
+                        JSONObject json = text.trim().startsWith("{") ? new JSONObject(text) : new JSONObject();
+                        if (res.code() == 401) {
+                            clearSession();
+                        }
+                        final String errMsg = json.optString("error", "搜源失败 (" + res.code() + ")");
+                        if (cb != null && !call.isCanceled()) {
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    cb.onError(errMsg);
+                                }
+                            });
+                        }
+                        return;
+                    }
+                    String ct = res.header("Content-Type", "");
+                    if (res.body() == null) {
+                        throw new IllegalStateException("空响应体");
+                    }
+                    if (ct == null || !ct.toLowerCase().contains("text/event-stream")) {
+                        String text = res.body().string();
+                        JSONObject json = text.trim().startsWith("{") ? new JSONObject(text) : new JSONObject();
+                        final List<Models.PlaySourceResult> out = parseSourceArray(json.optJSONArray("results"), 0);
+                        if (cb != null && !call.isCanceled()) {
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    cb.onStart(1, false);
+                                    if (!out.isEmpty()) cb.onBatch(out, 1, 1);
+                                    cb.onComplete(1);
+                                }
+                            });
+                        }
+                        return;
+                    }
+
+                    BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(res.body().byteStream(), StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (call.isCanceled()) break;
+                        if (!line.startsWith("data:")) continue;
+                        String raw = line.substring(5).trim();
+                        if (raw.isEmpty()) continue;
+                        try {
+                            JSONObject msg = new JSONObject(raw);
+                            String type = msg.optString("type", "");
+                            if ("start".equals(type)) {
+                                final int total = msg.optInt("totalSources", 0);
+                                final boolean cached = msg.optBoolean("cached", false);
+                                lastTotal = total;
+                                if (cb != null) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            cb.onStart(total, cached);
+                                        }
+                                    });
+                                }
+                            } else if ("batch".equals(type) || "bns".equals(type)) {
+                                final int completed = msg.optInt("completedSources", 0);
+                                final int total = msg.optInt("totalSources", lastTotal);
+                                final int evLatency = msg.optInt("latency", 0);
+                                if (total > 0) lastTotal = total;
+                                final List<Models.PlaySourceResult> batch = parseSourceArray(msg.optJSONArray("results"), evLatency);
+                                if (cb != null) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            cb.onBatch(batch, completed, total);
+                                        }
+                                    });
+                                }
+                            } else if ("progress".equals(type)) {
+                                final int completed = msg.optInt("completedSources", 0);
+                                final int total = msg.optInt("totalSources", lastTotal);
+                                if (total > 0) lastTotal = total;
+                                if (cb != null) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            cb.onProgress(completed, total);
+                                        }
+                                    });
+                                }
+                            } else if ("complete".equals(type)) {
+                                completedSent = true;
+                                final int total = msg.optInt("totalSources", lastTotal);
+                                if (cb != null) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            cb.onComplete(total);
+                                        }
+                                    });
+                                }
+                                break;
+                            } else if ("error".equals(type)) {
+                                completedSent = true;
+                                final String errMsg = msg.optString("message", "流式搜源失败");
+                                if (cb != null) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            cb.onError(errMsg);
+                                        }
+                                    });
+                                }
+                                break;
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (!completedSent && !call.isCanceled() && cb != null) {
+                        final int finTotal = lastTotal;
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                cb.onComplete(finTotal);
+                            }
+                        });
+                    }
+                } catch (Exception e) {
+                    if (!call.isCanceled() && cb != null) {
+                        final String msg = e.getMessage() == null ? "搜源连接异常" : e.getMessage();
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                cb.onError(msg);
+                            }
+                        });
+                    }
+                } finally {
+                    if (res != null) res.close();
+                }
+            }
+        });
+        return call;
+    }
+
+    private static List<Models.PlaySourceResult> parseSourceArray(JSONArray arr, int fallbackLatency) {
+        List<Models.PlaySourceResult> out = new ArrayList<>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Models.PlaySourceResult sr = Models.PlaySourceResult.fromJson(o);
+                if (sr.latencyMs <= 0 && fallbackLatency > 0) sr.latencyMs = fallbackLatency;
+                if (!sr.episodes.isEmpty()) out.add(sr);
+            }
+        }
+        return out;
     }
 
     public void fetchPlayProgress(final String progressKey, final Callback<Models.PlayProgress> cb) {

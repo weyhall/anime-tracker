@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -18,6 +19,8 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+
+import org.json.JSONArray;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,6 +44,8 @@ public class MainActivity extends Activity {
 
     private static final int DISCOVER_PAGE_SIZE = 30;
     private static final int DISCOVER_MAX_ITEMS = 300;
+    private static final String PREF_SEARCH_HISTORY = "tv_search_history_v1";
+    private static final String KEY_SEARCH_QUERIES = "queries";
 
     private ApiClient api;
     private IptvStore iptvStore;
@@ -830,11 +835,89 @@ public class MainActivity extends Activity {
         filterBar.addView(b);
     }
 
+    private List<String> readSearchHistory() {
+        List<String> out = new ArrayList<>();
+        try {
+            SharedPreferences sp = getSharedPreferences(PREF_SEARCH_HISTORY, MODE_PRIVATE);
+            JSONArray arr = new JSONArray(sp.getString(KEY_SEARCH_QUERIES, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String q = arr.optString(i, "").trim();
+                if (!q.isEmpty()) out.add(q);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private void recordSearchHistory(String query) {
+        String q = query == null ? "" : query.trim();
+        if (q.length() < 2) return;
+        List<String> cur = readSearchHistory();
+        JSONArray next = new JSONArray();
+        next.put(q);
+        for (String item : cur) {
+            if (next.length() >= 10) break;
+            if (!item.equalsIgnoreCase(q)) next.put(item);
+        }
+        getSharedPreferences(PREF_SEARCH_HISTORY, MODE_PRIVATE)
+                .edit().putString(KEY_SEARCH_QUERIES, next.toString()).apply();
+    }
+
+    private void clearSearchHistory() {
+        getSharedPreferences(PREF_SEARCH_HISTORY, MODE_PRIVATE)
+                .edit().remove(KEY_SEARCH_QUERIES).apply();
+    }
+
     private void showSearchDialog() {
         View view = getLayoutInflater().inflate(R.layout.dialog_search, null);
         final EditText etQuery = view.findViewById(R.id.etSearchQuery);
         final RadioGroup rg = view.findViewById(R.id.rgChannel);
+        final View historySection = view.findViewById(R.id.searchHistorySection);
+        final LinearLayout historyContainer = view.findViewById(R.id.searchHistoryContainer);
+        final Button btnClear = view.findViewById(R.id.btnClearSearchHistory);
         etQuery.setText(lastSearchQuery);
+        if ("movie".equals(lastSearchChannel)) rg.check(R.id.rbMovie);
+        else if ("tv".equals(lastSearchChannel)) rg.check(R.id.rbTv);
+        else if ("short".equals(lastSearchChannel)) rg.check(R.id.rbShort);
+        else rg.check(R.id.rbAnime);
+
+        List<String> history = readSearchHistory();
+        if (!history.isEmpty() && historySection != null && historyContainer != null) {
+            historySection.setVisibility(View.VISIBLE);
+            historyContainer.removeAllViews();
+            for (final String q : history) {
+                Button chip = new Button(this);
+                chip.setText(q);
+                chip.setTextSize(12f);
+                chip.setTextColor(getResources().getColor(R.color.tv_text));
+                chip.setBackgroundResource(R.drawable.bg_chip);
+                chip.setFocusable(true);
+                chip.setPadding(dp(10), dp(2), dp(10), dp(2));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
+                lp.setMargins(0, 0, dp(8), 0);
+                chip.setLayoutParams(lp);
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        etQuery.setText(q);
+                        etQuery.setSelection(q.length());
+                    }
+                });
+                historyContainer.addView(chip);
+            }
+            if (btnClear != null) {
+                btnClear.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        clearSearchHistory();
+                        historyContainer.removeAllViews();
+                        historySection.setVisibility(View.GONE);
+                    }
+                });
+            }
+        }
+
         new AlertDialog.Builder(this)
                 .setTitle("全网搜索")
                 .setView(view)
@@ -861,6 +944,7 @@ public class MainActivity extends Activity {
     }
 
     private void executeSearch(String query, String mediaType) {
+        recordSearchHistory(query);
         filterScroll.setVisibility(View.GONE);
         tvPageTitle.setText("搜索：" + query);
         tvStatusHint.setVisibility(View.VISIBLE);

@@ -236,7 +236,34 @@ public final class Models {
         public String title = "";
         public String remarks = "";
         public String typeName = "";
+        public int latencyMs = 0;
+        public boolean globalCdn = false;
+        public int score = 0;
         public List<PlayEpisode> episodes = new ArrayList<>();
+
+        public String formattedLatency() {
+            if (latencyMs <= 0) return "";
+            if (latencyMs < 1000) return latencyMs + "ms";
+            return String.format(java.util.Locale.US, "%.1fs", latencyMs / 1000.0);
+        }
+
+        public static int compare(PlaySourceResult a, PlaySourceResult b) {
+            if (a == b) return 0;
+            if (a == null) return 1;
+            if (b == null) return -1;
+            int scoreDiff = b.score - a.score;
+            if (Math.abs(scoreDiff) > 5) return scoreDiff;
+            int cdnDiff = (b.globalCdn ? 1 : 0) - (a.globalCdn ? 1 : 0);
+            if (cdnDiff != 0) return cdnDiff;
+            if (scoreDiff != 0) return scoreDiff;
+            int epA = a.episodes != null ? a.episodes.size() : 0;
+            int epB = b.episodes != null ? b.episodes.size() : 0;
+            int epDiff = epB - epA;
+            if (epDiff != 0) return epDiff;
+            int la = a.latencyMs > 0 ? a.latencyMs : 99999;
+            int lb = b.latencyMs > 0 ? b.latencyMs : 99999;
+            return Integer.compare(la, lb);
+        }
 
         public static PlaySourceResult fromJson(JSONObject o) {
             PlaySourceResult r = new PlaySourceResult();
@@ -245,6 +272,9 @@ public final class Models {
             r.title = o.optString("title", "");
             r.remarks = o.optString("remarks", "");
             r.typeName = o.optString("typeName", "");
+            r.latencyMs = o.optInt("latency", 0);
+            r.globalCdn = o.optBoolean("globalCdn", false);
+            r.score = o.optInt("score", 0);
             JSONArray groups = o.optJSONArray("groups");
             List<PlayEpisode> best = new ArrayList<>();
             if (groups != null) {

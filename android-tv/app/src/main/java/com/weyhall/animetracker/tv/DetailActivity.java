@@ -15,7 +15,13 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+
+import okhttp3.Call;
 
 public class DetailActivity extends Activity {
     public static final String EXTRA_ITEM = "media_item";
@@ -25,6 +31,11 @@ public class DetailActivity extends Activity {
     private Models.PlayProgress resumeProgress = null;
     private final List<Models.PlaySourceResult> playSources = new ArrayList<>();
     private int selectedSourceIdx = 0;
+    private Call activeSearchCall = null;
+    private int searchSeq = 0;
+    private boolean isSearchingSources = false;
+    private int streamDone = 0;
+    private int streamTotal = 0;
 
     private ImageView ivPoster;
     private TextView tvTitle;
@@ -37,6 +48,7 @@ public class DetailActivity extends Activity {
     private Button btnCollectWant;
     private Button btnCollectWatch;
     private TextView tvSourcesHeader;
+    private Button btnRefreshSources;
     private HorizontalScrollView sourceTabsScroll;
     private LinearLayout sourceTabsContainer;
     private LinearLayout episodeRowsContainer;
@@ -67,6 +79,7 @@ public class DetailActivity extends Activity {
         btnCollectWant = findViewById(R.id.btnCollectWant);
         btnCollectWatch = findViewById(R.id.btnCollectWatch);
         tvSourcesHeader = findViewById(R.id.tvSourcesHeader);
+        btnRefreshSources = findViewById(R.id.btnRefreshSources);
         sourceTabsScroll = findViewById(R.id.sourceTabsScroll);
         sourceTabsContainer = findViewById(R.id.sourceTabsContainer);
         episodeRowsContainer = findViewById(R.id.episodeRowsContainer);
@@ -179,12 +192,25 @@ public class DetailActivity extends Activity {
                     return;
                 }
                 if (playSources.isEmpty()) {
-                    loadPlaySourcesAndPlay(true);
+                    loadPlaySourcesAndPlay(true, false);
                 } else {
                     launchPreferredOrFirstEpisode();
                 }
             }
         });
+
+        if (btnRefreshSources != null) {
+            btnRefreshSources.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (!api.isLoggedInHint()) {
+                        Toast.makeText(DetailActivity.this, "请先在首页「账号设置」登录后搜源", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    loadPlaySourcesAndPlay(false, true);
+                }
+            });
+        }
 
         btnPlusOne.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -294,7 +320,7 @@ public class DetailActivity extends Activity {
         }
 
         if (!isNonVideo() && api.isLoggedInHint()) {
-            loadPlaySourcesAndPlay(false);
+            loadPlaySourcesAndPlay(false, false);
         }
 
         api.fetchSeries(item, new ApiClient.Callback<List<Models.SeriesRelation>>() {
@@ -322,50 +348,202 @@ public class DetailActivity extends Activity {
         return s.isEmpty() ? (rawTitle == null ? "" : rawTitle.trim()) : s;
     }
 
-    private void loadPlaySourcesAndPlay(final boolean autoPlay) {
+    private void loadPlaySourcesAndPlay(final boolean autoPlay, final boolean forceRefresh) {
+        if (activeSearchCall != null) {
+            try { activeSearchCall.cancel(); } catch (Exception ignored) {}
+            activeSearchCall = null;
+        }
+        final int mySeq = ++searchSeq;
         if (autoPlay) btnPlay.setText("正在搜源...");
+        isSearchingSources = true;
+        streamDone = 0;
+        streamTotal = 0;
+        playSources.clear();
+        selectedSourceIdx = 0;
+        sourceTabsContainer.removeAllViews();
+        episodeRowsContainer.removeAllViews();
+        tvSourcesHeader.setVisibility(View.VISIBLE);
+        tvSourcesHeader.setText("播放源与选集（正在搜源…）");
+        if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
+
         final boolean isShort = "short".equals(item.mediaType) || "vod".equals(item.source);
         final String primaryKw = cleanPlaySearchKeyword(item.title, isShort);
         final String fallbackKw = cleanPlaySearchKeyword(item.title, false);
-        api.searchPlaySources(primaryKw, new ApiClient.Callback<List<Models.PlaySourceResult>>() {
+        final Map<String, Models.PlaySourceResult> dedupe = new LinkedHashMap<>();
+        final boolean[] autoPlayed = new boolean[]{false};
+
+        activeSearchCall = api.searchPlaySourcesStream(primaryKw, item.mediaType, forceRefresh, new ApiClient.StreamSearchCallback() {
             @Override
-            public void onSuccess(List<Models.PlaySourceResult> results) {
-                if ((results == null || results.isEmpty()) && isShort && !fallbackKw.equals(primaryKw)) {
-                    api.searchPlaySources(fallbackKw, new ApiClient.Callback<List<Models.PlaySourceResult>>() {
+            public void onStart(int totalSources, boolean cached) {
+                if (mySeq != searchSeq) return;
+                streamTotal = totalSources;
+                tvSourcesHeader.setText("播放源与选集（搜源中 0/" + totalSources + "）");
+            }
+
+            @Override
+            public void onBatch(List<Models.PlaySourceResult> batch, int completed, int total) {
+                if (mySeq != searchSeq) return;
+                streamDone = completed;
+                if (total > 0) streamTotal = total;
+                if (batch != null) {
+                    for (Models.PlaySourceResult sr : batch) {
+                        if (sr == null || sr.episodes.isEmpty()) continue;
+                        String key = sr.source + "|" + sr.title;
+                        if (!dedupe.containsKey(key)) dedupe.put(key, sr);
+                    }
+                }
+                rebuildSortedSources(dedupe);
+                updateSourcesHeader();
+                renderPlaySources();
+                if (autoPlay && !autoPlayed[0] && shouldEarlyAutoPlay()) {
+                    autoPlayed[0] = true;
+                    updatePlayButtonLabel();
+                    launchPreferredOrFirstEpisode();
+                }
+            }
+
+            @Override
+            public void onProgress(int completed, int total) {
+                if (mySeq != searchSeq) return;
+                streamDone = completed;
+                if (total > 0) streamTotal = total;
+                updateSourcesHeader();
+            }
+
+            @Override
+            public void onComplete(int total) {
+                if (mySeq != searchSeq) return;
+                if (total > 0) streamTotal = total;
+                if (playSources.isEmpty() && isShort && !fallbackKw.equals(primaryKw)) {
+                    activeSearchCall = api.searchPlaySourcesStream(fallbackKw, item.mediaType, forceRefresh, new ApiClient.StreamSearchCallback() {
                         @Override
-                        public void onSuccess(List<Models.PlaySourceResult> fallbackResults) {
-                            handlePlaySourcesLoaded(fallbackResults, autoPlay);
+                        public void onStart(int ts, boolean cached) {
+                            if (mySeq != searchSeq) return;
+                            streamTotal = ts;
+                        }
+
+                        @Override
+                        public void onBatch(List<Models.PlaySourceResult> batch, int completed, int t) {
+                            if (mySeq != searchSeq) return;
+                            streamDone = completed;
+                            if (t > 0) streamTotal = t;
+                            if (batch != null) {
+                                for (Models.PlaySourceResult sr : batch) {
+                                    if (sr == null || sr.episodes.isEmpty()) continue;
+                                    String key = sr.source + "|" + sr.title;
+                                    if (!dedupe.containsKey(key)) dedupe.put(key, sr);
+                                }
+                            }
+                            rebuildSortedSources(dedupe);
+                            updateSourcesHeader();
+                            renderPlaySources();
+                        }
+
+                        @Override
+                        public void onProgress(int completed, int t) {
+                            if (mySeq != searchSeq) return;
+                            streamDone = completed;
+                            if (t > 0) streamTotal = t;
+                            updateSourcesHeader();
+                        }
+
+                        @Override
+                        public void onComplete(int t) {
+                            if (mySeq != searchSeq) return;
+                            finishStreamSearch(autoPlay, autoPlayed[0]);
                         }
 
                         @Override
                         public void onError(String message) {
+                            if (mySeq != searchSeq) return;
+                            isSearchingSources = false;
+                            updateSourcesHeader();
                             updatePlayButtonLabel();
-                            if (autoPlay) {
+                            if (autoPlay && !autoPlayed[0]) {
                                 Toast.makeText(DetailActivity.this, "搜源失败：" + message, Toast.LENGTH_LONG).show();
                             }
                         }
                     });
                     return;
                 }
-                handlePlaySourcesLoaded(results, autoPlay);
+                finishStreamSearch(autoPlay, autoPlayed[0]);
             }
 
             @Override
             public void onError(String message) {
+                if (mySeq != searchSeq) return;
+                isSearchingSources = false;
+                updateSourcesHeader();
                 updatePlayButtonLabel();
-                if (autoPlay) {
+                if (autoPlay && !autoPlayed[0]) {
                     Toast.makeText(DetailActivity.this, "搜源失败：" + message, Toast.LENGTH_LONG).show();
                 }
             }
         });
     }
 
-    private void handlePlaySourcesLoaded(List<Models.PlaySourceResult> results, boolean autoPlay) {
+    private void rebuildSortedSources(Map<String, Models.PlaySourceResult> dedupe) {
+        String prevSelectedKey = "";
+        if (!playSources.isEmpty() && selectedSourceIdx >= 0 && selectedSourceIdx < playSources.size()) {
+            Models.PlaySourceResult cur = playSources.get(selectedSourceIdx);
+            prevSelectedKey = cur.source + "|" + cur.title;
+        }
         playSources.clear();
-        if (results != null) playSources.addAll(results);
+        playSources.addAll(dedupe.values());
+        Collections.sort(playSources, new Comparator<Models.PlaySourceResult>() {
+            @Override
+            public int compare(Models.PlaySourceResult a, Models.PlaySourceResult b) {
+                return Models.PlaySourceResult.compare(a, b);
+            }
+        });
+        if (!prevSelectedKey.isEmpty()) {
+            for (int i = 0; i < playSources.size(); i++) {
+                Models.PlaySourceResult sr = playSources.get(i);
+                if (prevSelectedKey.equals(sr.source + "|" + sr.title)) {
+                    selectedSourceIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    private boolean shouldEarlyAutoPlay() {
+        if (playSources.isEmpty()) return false;
+        if (resumeProgress != null && resumeProgress.source != null && !resumeProgress.source.isEmpty()) {
+            for (Models.PlaySourceResult sr : playSources) {
+                if (resumeProgress.source.equals(sr.source)) return true;
+            }
+        }
+        if (playSources.size() >= 2) return true;
+        for (Models.PlaySourceResult sr : playSources) {
+            if (sr.score >= 85 || sr.globalCdn) return true;
+        }
+        return false;
+    }
+
+    private void updateSourcesHeader() {
+        if (isSearchingSources) {
+            if (streamTotal > 0) {
+                tvSourcesHeader.setText("播放源与选集（已找到 " + playSources.size() + " 条 · 搜源中 " + streamDone + "/" + streamTotal + "）");
+            } else {
+                tvSourcesHeader.setText("播放源与选集（正在搜源…）");
+            }
+        } else if (playSources.isEmpty()) {
+            tvSourcesHeader.setVisibility(View.GONE);
+            if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.GONE);
+        } else {
+            tvSourcesHeader.setVisibility(View.VISIBLE);
+            tvSourcesHeader.setText("播放源与选集（共 " + playSources.size() + " 条）");
+            if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void finishStreamSearch(boolean autoPlay, boolean alreadyAutoPlayed) {
+        isSearchingSources = false;
         updatePlayButtonLabel();
+        updateSourcesHeader();
         renderPlaySources();
-        if (autoPlay) {
+        if (autoPlay && !alreadyAutoPlayed) {
             if (playSources.isEmpty()) {
                 Toast.makeText(DetailActivity.this, "暂未搜到可用播放源", Toast.LENGTH_LONG).show();
             } else {
@@ -378,11 +556,15 @@ public class DetailActivity extends Activity {
         sourceTabsContainer.removeAllViews();
         episodeRowsContainer.removeAllViews();
         if (playSources.isEmpty()) {
-            tvSourcesHeader.setVisibility(View.GONE);
+            if (!isSearchingSources) {
+                tvSourcesHeader.setVisibility(View.GONE);
+                if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.GONE);
+            }
             sourceTabsScroll.setVisibility(View.GONE);
             return;
         }
         tvSourcesHeader.setVisibility(View.VISIBLE);
+        if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
         sourceTabsScroll.setVisibility(View.VISIBLE);
 
         if (resumeProgress != null && resumeProgress.source != null) {
@@ -399,7 +581,8 @@ public class DetailActivity extends Activity {
             final int idx = i;
             Models.PlaySourceResult sr = playSources.get(i);
             Button tab = new Button(this);
-            tab.setText(sr.sourceName + " · " + sr.title + " (" + sr.episodes.size() + ")");
+            String lat = sr.formattedLatency();
+            tab.setText(sr.sourceName + " (" + sr.episodes.size() + "集" + (lat.isEmpty() ? "" : " · " + lat) + ")");
             tab.setTextSize(12.5f);
             tab.setTextColor(getResources().getColor(R.color.tv_text));
             tab.setBackgroundResource(R.drawable.bg_chip);
@@ -473,10 +656,27 @@ public class DetailActivity extends Activity {
         Intent i = new Intent(this, PlayerActivity.class);
         i.putExtra(PlayerActivity.EXTRA_PROGRESS_KEY, item.progressKey());
         i.putExtra(PlayerActivity.EXTRA_MEDIA_TITLE, item.title);
+        i.putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, item.mediaType);
         i.putExtra(PlayerActivity.EXTRA_SOURCE, src);
         i.putExtra(PlayerActivity.EXTRA_EP_INDEX, epIdx);
         i.putExtra(PlayerActivity.EXTRA_RESUME_MS, resumeMs);
+        int cap = Math.min(playSources.size(), 20);
+        if (cap > 0) {
+            ArrayList<Models.PlaySourceResult> list = new ArrayList<>(playSources.subList(0, cap));
+            int idx = selectedSourceIdx >= 0 && selectedSourceIdx < cap ? selectedSourceIdx : 0;
+            i.putExtra(PlayerActivity.EXTRA_ALL_SOURCES, list);
+            i.putExtra(PlayerActivity.EXTRA_SOURCE_INDEX, idx);
+        }
         startActivity(i);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (activeSearchCall != null) {
+            try { activeSearchCall.cancel(); } catch (Exception ignored) {}
+            activeSearchCall = null;
+        }
     }
 
     private void renderSeries(List<Models.SeriesRelation> relations) {

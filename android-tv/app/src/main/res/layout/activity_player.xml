@@ -69,7 +69,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="按 上/下 键选集与切解码 · 左/右 键快退快进 · 确定 键暂停 · 0 键切解码"
+            android:text="上/下 选集·跳片头尾·倍速·换源 · 左/右 快退快进 · 确定 暂停 · 0 切解码"
             android:textColor="#CBD5E1"
             android:textSize="12sp" />
     </LinearLayout>
@@ -121,10 +121,10 @@
 
     <LinearLayout
         android:id="@+id/episodeDrawer"
-        android:layout_width="290dp"
+        android:layout_width="310dp"
         android:layout_height="match_parent"
         android:layout_gravity="right"
-        android:background="#EE0F172A"
+        android:background="#EE121721"
         android:orientation="vertical"
         android:padding="16dp"
         android:visibility="gone">
@@ -134,28 +134,111 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingBottom="10dp">
+            android:paddingBottom="8dp">
 
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="选集与换源（返回收起）"
+                android:text="播放控制与选集（返回收起）"
                 android:textColor="#FFFFFF"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="6dp">
 
             <Button
                 android:id="@+id/vodDrawerDecoderBtn"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="8dp"
+                android:paddingTop="0dp"
+                android:paddingRight="8dp"
+                android:paddingBottom="0dp"
+                android:singleLine="true"
+                android:text="解码：自动"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp" />
+
+            <Button
+                android:id="@+id/vodDrawerSpeedBtn"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="8dp"
+                android:paddingTop="0dp"
+                android:paddingRight="8dp"
+                android:paddingBottom="0dp"
+                android:singleLine="true"
+                android:text="倍速：1.0x"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp" />
+
+            <Button
+                android:id="@+id/vodDrawerSwitchSrcBtn"
                 android:layout_width="wrap_content"
                 android:layout_height="30dp"
+                android:layout_marginLeft="6dp"
                 android:background="@drawable/bg_chip"
                 android:focusable="true"
                 android:paddingLeft="10dp"
                 android:paddingTop="0dp"
                 android:paddingRight="10dp"
                 android:paddingBottom="0dp"
-                android:text="解码：自动"
+                android:singleLine="true"
+                android:text="换源"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="10dp">
+
+            <Button
+                android:id="@+id/vodDrawerSkipIntroBtn"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="8dp"
+                android:paddingTop="0dp"
+                android:paddingRight="8dp"
+                android:paddingBottom="0dp"
+                android:singleLine="true"
+                android:text="跳片头：关"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp" />
+
+            <Button
+                android:id="@+id/vodDrawerSkipOutroBtn"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="8dp"
+                android:paddingTop="0dp"
+                android:paddingRight="8dp"
+                android:paddingBottom="0dp"
+                android:singleLine="true"
+                android:text="跳片尾：关"
                 android:textColor="@color/tv_text"
                 android:textSize="11.5sp" />
         </LinearLayout>
