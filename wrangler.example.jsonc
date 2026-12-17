@@ -1,0 +1,56 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "anime-tracker",
+  "main": "_worker.js",
+  "compatibility_date": "2026-12-17",
+  "keep_vars": true,
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "placement": {
+    "mode": "smart"
+  },
+  // 可选：绑定自定义域名（需域名已托管在 Cloudflare）
+  // "routes": [
+  //   { "pattern": "tv.example.com", "custom_domain": true }
+  // ],
+  "kv_namespaces": [
+    {
+      "binding": "ANIME_KV",
+      "id": "YOUR_KV_NAMESPACE_ID"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  }
+  // 可选：绑定 Cloudflare R2 存储桶，启用海报三级缓存（Browser -> Edge Cache -> R2 -> Upstream）
+  // 先执行：wrangler r2 bucket create anime-tracker-posters
+  // "r2_buckets": [
+  //   { "binding": "POSTER_R2", "bucket_name": "anime-tracker-posters" }
+  // ],
+  // 可选：绑定 Cloudflare D1 数据库（Serverless SQLite），突破 KV 500 条限制并解锁统计分析与原生 SQL 查询
+  // 先执行：wrangler d1 create anime-tracker
+  // 建表：wrangler d1 migrations apply anime-tracker --remote
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "anime-tracker",
+  //     "database_id": "YOUR_D1_DATABASE_ID",
+  //     "migrations_dir": "migrations"
+  //   }
+  // ]
+}

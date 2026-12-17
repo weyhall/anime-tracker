@@ -244,7 +244,11 @@ export const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "X-Frame-Options": "DENY",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
+export const LOGIN_RATE_WINDOW_SECONDS = 900;
+export const LOGIN_RATE_MAX_USER_FAILS = 5;
+export const LOGIN_RATE_MAX_IP_FAILS = 15;
 
 
 export const TMDB_GENRE_ZH = {

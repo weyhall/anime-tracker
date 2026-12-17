@@ -4,6 +4,7 @@ import {
   AUTH_USERS_INDEX_KEY,
   AUTH_USER_PREFIX,
   D1_MAX_USER_ITEMS,
+  LOGIN_RATE_WINDOW_SECONDS,
   MAX_PLAY_PROGRESS,
   MAX_USER_ITEMS,
   META_CONFIG_KEY,
@@ -171,6 +172,127 @@ export async function writeInvites(env, list) {
     return;
   }
   await env.ANIME_KV.put(AUTH_INVITES_KEY, JSON.stringify(list));
+}
+
+export async function consumeInviteAtomic(env, rawCode, nowIso) {
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!code) return { ok: false, code: "" };
+  if (env && env.DB) {
+    const res = await env.DB.prepare(
+      "UPDATE invites SET used_count = used_count + 1, last_used_at = ? WHERE UPPER(code) = ? AND (max_uses = 0 OR used_count < max_uses)"
+    )
+      .bind(nowIso || new Date().toISOString(), code)
+      .run();
+    const changes = Number(res?.meta?.changes || 0);
+    if (changes === 1) {
+      const row = await env.DB.prepare("SELECT code FROM invites WHERE UPPER(code) = ?").bind(code).first().catch(() => null);
+      return { ok: true, code: row?.code || code };
+    }
+    return { ok: false, code: "" };
+  }
+  const invites = await readInvites(env);
+  const idx = invites.findIndex((inv) => String(inv.code || "").toUpperCase() === code);
+  if (idx === -1) return { ok: false, code: "" };
+  const inv = invites[idx];
+  if (inv.maxUses > 0 && Number(inv.usedCount || 0) >= inv.maxUses) {
+    return { ok: false, code: "" };
+  }
+  inv.usedCount = Number(inv.usedCount || 0) + 1;
+  inv.lastUsedAt = nowIso || new Date().toISOString();
+  await writeInvites(env, invites);
+  return { ok: true, code: inv.code };
+}
+
+export async function releaseInviteAtomic(env, rawCode) {
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!code) return;
+  if (env && env.DB) {
+    await env.DB.prepare(
+      "UPDATE invites SET used_count = MAX(0, used_count - 1) WHERE UPPER(code) = ?"
+    )
+      .bind(code)
+      .run()
+      .catch(() => {});
+    return;
+  }
+  const invites = await readInvites(env);
+  const idx = invites.findIndex((inv) => String(inv.code || "").toUpperCase() === code);
+  if (idx !== -1) {
+    invites[idx].usedCount = Math.max(0, Number(invites[idx].usedCount || 0) - 1);
+    await writeInvites(env, invites).catch(() => {});
+  }
+}
+
+/* ---------------- Login Rate Limit ---------------- */
+export async function checkLoginRateLimit(env, identifiers) {
+  if (!env || !env.DB || !Array.isArray(identifiers) || identifiers.length === 0) {
+    return { limited: false, retryAfter: 0 };
+  }
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    const placeholders = identifiers.map(() => "?").join(", ");
+    const res = await env.DB.prepare(
+      `SELECT identifier, fail_count, window_start FROM login_attempts WHERE identifier IN (${placeholders})`
+    )
+      .bind(...identifiers.map((x) => x.id))
+      .all();
+    const map = new Map();
+    for (const row of res.results || []) {
+      map.set(row.identifier, row);
+    }
+    let maxRetry = 0;
+    for (const entry of identifiers) {
+      const row = map.get(entry.id);
+      if (!row) continue;
+      const winStart = Number(row.window_start) || 0;
+      const failCount = Number(row.fail_count) || 0;
+      const elapsed = now - winStart;
+      if (elapsed >= 0 && elapsed < LOGIN_RATE_WINDOW_SECONDS && failCount >= entry.max) {
+        const retry = Math.max(1, LOGIN_RATE_WINDOW_SECONDS - elapsed);
+        if (retry > maxRetry) maxRetry = retry;
+      }
+    }
+    return maxRetry > 0 ? { limited: true, retryAfter: maxRetry } : { limited: false, retryAfter: 0 };
+  } catch {
+    return { limited: false, retryAfter: 0 };
+  }
+}
+
+export async function recordLoginFailure(env, identifiers) {
+  if (!env || !env.DB || !Array.isArray(identifiers) || identifiers.length === 0) return;
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    const stmts = identifiers.map((entry) =>
+      env.DB.prepare(
+        `INSERT INTO login_attempts (identifier, fail_count, window_start) VALUES (?, 1, ?)
+         ON CONFLICT(identifier) DO UPDATE SET
+           fail_count = CASE WHEN (? - login_attempts.window_start) >= ? THEN 1 ELSE login_attempts.fail_count + 1 END,
+           window_start = CASE WHEN (? - login_attempts.window_start) >= ? THEN ? ELSE login_attempts.window_start END`
+      ).bind(
+        entry.id,
+        now,
+        now,
+        LOGIN_RATE_WINDOW_SECONDS,
+        now,
+        LOGIN_RATE_WINDOW_SECONDS,
+        now
+      )
+    );
+    stmts.push(
+      env.DB.prepare("DELETE FROM login_attempts WHERE window_start < ?").bind(now - LOGIN_RATE_WINDOW_SECONDS * 2)
+    );
+    await env.DB.batch(stmts);
+  } catch {}
+}
+
+export async function clearLoginFailures(env, identifiers) {
+  if (!env || !env.DB || !Array.isArray(identifiers) || identifiers.length === 0) return;
+  try {
+    const placeholders = identifiers.map(() => "?").join(", ");
+    await env.DB.prepare(`DELETE FROM login_attempts WHERE identifier IN (${placeholders})`)
+      .bind(...identifiers.map((x) => x.id))
+      .run();
+  } catch {}
 }
 
 /* ---------------- Users & Auth ---------------- */
@@ -432,6 +554,28 @@ export async function readAnimeList(env, user = { uid: "admin", role: "admin" })
     return seeded;
   }
   return [];
+}
+
+export async function countAnimeItems(env, user = { uid: "admin", role: "admin" }) {
+  if (env && env.DB) {
+    const row = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM items WHERE uid = ?")
+      .bind(user.uid)
+      .first();
+    return Number(row?.cnt || 0);
+  }
+  const items = await readAnimeList(env, user);
+  return items.length;
+}
+
+export async function readAnimeItemById(env, user, itemId) {
+  if (env && env.DB) {
+    const row = await env.DB.prepare("SELECT * FROM items WHERE uid = ? AND id = ?")
+      .bind(user.uid, itemId)
+      .first();
+    return row ? rowToItem(row) : null;
+  }
+  const items = await readAnimeList(env, user);
+  return items.find((x) => x.id === itemId) || null;
 }
 
 export async function writeAnimeList(env, user, items) {
@@ -900,7 +1044,7 @@ export async function resolveUserByToken(env, kindOrPrefix, token, fieldNameOpt)
   if (env && env.DB) {
     const col = kind === "calendar" ? "calendar_token" : kind === "api" ? "api_token" : "webhook_token";
     const row = await env.DB.prepare(
-      `SELECT i.*, u.disabled AS user_disabled FROM user_integrations i LEFT JOIN users u ON u.uid = i.uid WHERE LOWER(i.${col}) = ?`
+      `SELECT i.*, u.disabled AS user_disabled FROM user_integrations i LEFT JOIN users u ON u.uid = i.uid WHERE i.${col} = ?`
     )
       .bind(cleanToken)
       .first();
@@ -946,7 +1090,7 @@ export async function computeCommunityRankings(env, refresh = false) {
   if (env.DB) {
     const [uRes, iRes] = await Promise.all([
       env.DB.prepare("SELECT uid, username, disabled FROM users").all(),
-      env.DB.prepare("SELECT * FROM items").all(),
+      env.DB.prepare("SELECT * FROM items WHERE status IN ('在追', '想看')").all(),
     ]);
     const activeUsers = new Map([["admin", "admin"]]);
     for (const u of uRes.results || []) {

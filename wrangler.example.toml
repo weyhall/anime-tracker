@@ -1,8 +1,27 @@
 name = "anime-tracker"
 main = "_worker.js"
-compatibility_date = "2026-01-10"
+compatibility_date = "2026-12-17"
 keep_vars = true
 workers_dev = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
+
+[placement]
+mode = "smart"
 
 # 可选：绑定自定义域名（需域名已托管在 Cloudflare）
 # [[routes]]
@@ -25,10 +44,12 @@ binding = "AI"
 
 # 可选：绑定 Cloudflare D1 数据库（Serverless SQLite），突破 KV 500 条限制并解锁统计分析与原生 SQL 查询
 # 先执行：wrangler d1 create anime-tracker
+# 建表：wrangler d1 migrations apply anime-tracker --remote
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "anime-tracker"
 # database_id = "YOUR_D1_DATABASE_ID"
+# migrations_dir = "migrations"
 
 # 可选：在命令行配置 TMDB 密钥 Secret（支持 v3 API Key 与 v4 Read Access Token），也可以部署后在管理后台保存
 # wrangler secret put TMDB_API_KEY

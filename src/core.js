@@ -242,7 +242,7 @@ export async function searchOnePlaySource(source, keyword) {
   return out.slice(0, 2);
 }
 
-export async function searchPlaySources(env, keyword, refresh = false) {
+export async function searchPlaySources(env, keyword, refresh = false, ctx = null) {
   const kw = String(keyword || "").trim();
   if (!kw) return { keyword: "", results: [], errors: [] };
   const cacheKey = PLAY_SEARCH_CACHE_KEY + kw.toLowerCase();
@@ -283,13 +283,11 @@ export async function searchPlaySources(env, keyword, refresh = false) {
     fetchedAt: Date.now(),
   };
   if (env?.ANIME_KV && payload.results.length > 0) {
-    try {
-      await env.ANIME_KV.put(cacheKey, JSON.stringify(payload), {
-        expirationTtl: PLAY_SEARCH_TTL_SECONDS,
-      });
-    } catch {
-      // 写入失败忽略
-    }
+    const putOp = env.ANIME_KV.put(cacheKey, JSON.stringify(payload), {
+      expirationTtl: PLAY_SEARCH_TTL_SECONDS,
+    }).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(putOp);
+    else await putOp;
   }
   return payload;
 }
@@ -2361,6 +2359,19 @@ export async function handlePosterProxy(request, url, env, ctx) {
   const etag = `"${urlHash.slice(0, 24)}"`;
   const isHead = request.method.toUpperCase() === "HEAD";
   const ifNoneMatch = request.headers.get("If-None-Match") || "";
+
+  if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === "*")) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        "Cache-Control": POSTER_CACHE_CONTROL,
+        ETag: etag,
+        "X-Poster-Cache": "ETAG-304",
+        ...SECURITY_HEADERS,
+      },
+    });
+  }
+
   const edgeCache = typeof caches !== "undefined" ? caches.default : null;
   const edgeKey = new Request(`${url.origin}/__edge_cache__/img/${hostBucket}/${urlHash}`);
 
@@ -2374,18 +2385,8 @@ export async function handlePosterProxy(request, url, env, ctx) {
     const edgeHit = await edgeCache.match(edgeKey).catch(() => null);
     if (edgeHit) {
       const hitCt = edgeHit.headers.get("Content-Type") || "image/jpeg";
-      if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === "*")) {
-        return new Response(null, {
-          status: 304,
-          headers: {
-            "Cache-Control": POSTER_CACHE_CONTROL,
-            ETag: etag,
-            "X-Poster-Cache": "EDGE-304",
-            ...SECURITY_HEADERS,
-          },
-        });
-      }
       if (isHead) {
+        edgeHit.body?.cancel?.().catch(() => {});
         return new Response(null, {
           status: 200,
           headers: {
@@ -2417,17 +2418,6 @@ export async function handlePosterProxy(request, url, env, ctx) {
         : await env.POSTER_R2.get(r2Key);
       if (r2Obj) {
         const ct = r2Obj.httpMetadata?.contentType || "image/jpeg";
-        if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === "*")) {
-          return new Response(null, {
-            status: 304,
-            headers: {
-              "Cache-Control": POSTER_CACHE_CONTROL,
-              ETag: etag,
-              "X-Poster-Cache": "R2-304",
-              ...SECURITY_HEADERS,
-            },
-          });
-        }
         if (isHead) {
           return new Response(null, {
             status: 200,
@@ -2441,15 +2431,18 @@ export async function handlePosterProxy(request, url, env, ctx) {
             },
           });
         }
-        const buf = await r2Obj.arrayBuffer();
-        if (edgeCache) {
+        let responseBody = r2Obj.body;
+        if (edgeCache && r2Obj.body && typeof r2Obj.body.tee === "function") {
+          const [cacheBranch, respBranch] = r2Obj.body.tee();
+          responseBody = respBranch;
           await scheduleWrite(
             edgeCache.put(
               edgeKey,
-              new Response(buf, {
+              new Response(cacheBranch, {
                 status: 200,
                 headers: {
                   "Content-Type": ct,
+                  ...(typeof r2Obj.size === "number" ? { "Content-Length": String(r2Obj.size) } : {}),
                   "Cache-Control": POSTER_CACHE_CONTROL,
                   ETag: etag,
                   "X-Poster-Cache": "EDGE-HIT",
@@ -2458,11 +2451,11 @@ export async function handlePosterProxy(request, url, env, ctx) {
             )
           );
         }
-        return new Response(buf, {
+        return new Response(responseBody, {
           status: 200,
           headers: {
             "Content-Type": ct,
-            "Content-Length": String(buf.byteLength),
+            ...(typeof r2Obj.size === "number" ? { "Content-Length": String(r2Obj.size) } : {}),
             "Cache-Control": POSTER_CACHE_CONTROL,
             ETag: etag,
             "X-Poster-Cache": "R2-HIT",

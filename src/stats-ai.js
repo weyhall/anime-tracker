@@ -475,7 +475,7 @@ async function buildRealMediaRecommendations(env, items, stats, aiPicks = []) {
   return picked.slice(0, 6);
 }
 
-export async function generateAiTastePortrait(env, user, items, stats, force = false) {
+export async function generateAiTastePortrait(env, user, items, stats, force = false, ctx = null) {
   const sig = fnv1aHex(
     `${user.uid}:${items.length}:${stats.overview.totalEpisodes}:${stats.overview.avgRating || 0}:${(stats.topTags || []).slice(0, 5).map((x) => x.tag).join(",")}`
   );
@@ -549,7 +549,9 @@ export async function generateAiTastePortrait(env, user, items, stats, force = f
 
   portrait.recommendations = await buildRealMediaRecommendations(env, items, stats, aiRawRecs);
   if (env && env.ANIME_KV && portrait.recommendations.length > 0) {
-    await env.ANIME_KV.put(cacheKey, JSON.stringify(portrait), { expirationTtl: 86400 }).catch(() => {});
+    const putOp = env.ANIME_KV.put(cacheKey, JSON.stringify(portrait), { expirationTtl: 86400 }).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(putOp);
+    else await putOp;
   }
   return portrait;
 }

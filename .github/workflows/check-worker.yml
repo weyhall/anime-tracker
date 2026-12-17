@@ -1,0 +1,45 @@
+name: Check Worker Syntax & Assets
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '_worker.js'
+      - 'src/**'
+      - 'public/**'
+      - 'migrations/**'
+      - 'package.json'
+      - 'wrangler.example.*'
+      - '.github/workflows/check-worker.yml'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  check-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check JS module syntax
+        run: npm run check
+
+      - name: Verify required static assets exist
+        run: |
+          test -s public/assets/app.css
+          test -s public/assets/app.js
+          test -s public/icons/icon-192.png
+          test -s public/icons/icon-512.png
+          test -s public/icons/icon.svg
+          test -s public/favicon.ico
+          test -s public/manifest.webmanifest
+          test -s public/_headers
+          test -s migrations/0001_init.sql

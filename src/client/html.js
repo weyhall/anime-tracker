@@ -16,7 +16,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=${assetVer}" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=${assetVer}" />
   <script>(function(){try{var s=localStorage.getItem("anime_theme"),d=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:(d?"dark":"light"));}catch(e){}})();</script>
-  <link rel="stylesheet" href="/assets/app.${assetVer}.css" />
+  <link rel="stylesheet" href="/assets/app.css?v=${assetVer}" />
 </head>
 <body>
   <div id="bootView" class="boot-wrap">
@@ -992,7 +992,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
   <div id="toast" class="toast hidden"></div>
 
   <script>window.__BOOTSTRAP__ = ${bootstrapScript};</script>
-  <script defer src="/assets/app.${assetVer}.js"></script>
+  <script defer src="/assets/app.js?v=${assetVer}"></script>
 </body>
 </html>`;
 }

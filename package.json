@@ -1,0 +1,15 @@
+{
+  "name": "anime-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "node --check _worker.js && node --check src/constants.js && node --check src/sanitize.js && node --check src/storage.js && node --check src/core.js && node --check src/pwa.js && node --check src/stats-ai.js && node --check src/mcp.js && node --check src/bainiaoshe.js && node --check src/client/html.js && node --check src/index.js && node --check public/assets/app.js",
+    "d1:migrate": "wrangler d1 migrations apply anime-tracker --remote"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

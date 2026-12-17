@@ -1,4 +1,3 @@
-export const APP_JS = `
     const STATUS_ORDER = ["全部", "在追", "想看", "已看完", "搁置"];
     const VALID_VIEW_MODES = ["grid", "poster", "compact"];
     const CARD_PALETTES = [
@@ -208,12 +207,12 @@ export const APP_JS = `
     }
 
     function isSafeHttpUrl(u) {
-      return typeof u === "string" && /^https?:\\/\\/\\S+$/i.test(u);
+      return typeof u === "string" && /^https?:\/\/\S+$/i.test(u);
     }
 
     function toDisplayCover(u) {
       if (!isSafeHttpUrl(u)) return "";
-      if (/^https?:\\/\\/(img\\d+\\.doubanio\\.com|lain\\.bgm\\.tv|image\\.tmdb\\.org)\\//i.test(u)) {
+      if (/^https?:\/\/(img\d+\.doubanio\.com|lain\.bgm\.tv|image\.tmdb\.org)\//i.test(u)) {
         return "/api/img?u=" + encodeURIComponent(u);
       }
       return u;
@@ -271,7 +270,7 @@ export const APP_JS = `
           const k = Number(x.tmdbId);
           if (!byTmdbId.has(k)) byTmdbId.set(k, x);
         }
-        const tk = getItemMediaType(x) + "\\0" + (x.title || "");
+        const tk = getItemMediaType(x) + "\0" + (x.title || "");
         if (!byTitleKey.has(tk)) byTitleKey.set(tk, x);
       }
       return {
@@ -284,7 +283,7 @@ export const APP_JS = `
             const hit = byTmdbId.get(Number(tmdbId));
             if (hit) return hit;
           }
-          return byTitleKey.get((mediaType || "anime") + "\\0" + (title || "")) || null;
+          return byTitleKey.get((mediaType || "anime") + "\0" + (title || "")) || null;
         },
       };
     }
@@ -1217,7 +1216,7 @@ export const APP_JS = `
           sp.textContent = "★ " + item.score;
           coverBox.appendChild(sp);
         }
-        if (item.airDate && /^\\d{4}/.test(item.airDate)) {
+        if (item.airDate && /^\d{4}/.test(item.airDate)) {
           const yp = document.createElement("span");
           yp.className = "poster-year-pill";
           yp.textContent = item.airDate.slice(0, 4);
@@ -2438,7 +2437,7 @@ export const APP_JS = `
       }
 
       const summaryEl = document.getElementById("detailSummary");
-      const waitingChinese = loading && merged.source === "cinemeta" && !/[\\u4e00-\\u9fa5]/.test(merged.summary || "");
+      const waitingChinese = loading && merged.source === "cinemeta" && !/[\u4e00-\u9fa5]/.test(merged.summary || "");
       if (merged.summary && !waitingChinese) {
         summaryEl.textContent = merged.summary;
         summaryEl.classList.remove("empty");
@@ -2567,9 +2566,9 @@ export const APP_JS = `
 
     function shortPlaySearchKeyword(title) {
       return String(title || "")
-        .replace(/[（(【\\[][^）)】\\]]*[）)】\\]]/g, " ")
-        .replace(/\\s*(?:AI漫剧|Ai漫剧|ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|完整版|未删减|合全集|全集|合集)\\s*$/gi, "")
-        .replace(/\\s+/g, " ")
+        .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, " ")
+        .replace(/\s*(?:AI漫剧|Ai漫剧|ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|完整版|未删减|合全集|全集|合集)\s*$/gi, "")
+        .replace(/\s+/g, " ")
         .trim();
     }
 
@@ -2577,11 +2576,11 @@ export const APP_JS = `
     // 注意：本文件整体是一个模板字符串，正则里的反斜杠必须写成双份。
     function playSearchKeyword(title) {
       return String(title || "")
-        .replace(/[（(【\\[][^）)】\\]]*[）)】\\]]/g, " ")
-        .replace(/\\s*第\\s*[0-9一二三四五六七八九十百]+\\s*(?:部分|季度|季|期|部|篇|弹|章)\\s*/g, " ")
-        .replace(/\\s*(?:Part\\s*\\.?\\s*\\d+|Season\\s*\\d+|Cour\\s*\\d+)\\s*/gi, " ")
-        .replace(/\\s*(剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD)\\s*/gi, " ")
-        .replace(/\\s+/g, " ")
+        .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, " ")
+        .replace(/\s*第\s*[0-9一二三四五六七八九十百]+\s*(?:部分|季度|季|期|部|篇|弹|章)\s*/g, " ")
+        .replace(/\s*(?:Part\s*\.?\s*\d+|Season\s*\d+|Cour\s*\d+)\s*/gi, " ")
+        .replace(/\s*(剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD)\s*/gi, " ")
+        .replace(/\s+/g, " ")
         .trim();
     }
 
@@ -2997,9 +2996,9 @@ export const APP_JS = `
                 const isVod =
                   response.data.includes("#EXT-X-ENDLIST") ||
                   response.data.includes("#EXT-X-PLAYLIST-TYPE:VOD");
-                const discMatches = response.data.match(/^#EXT-X-DISCONTINUITY[ \\t]*(?:\\r?\\n|$)/gm);
+                const discMatches = response.data.match(/^#EXT-X-DISCONTINUITY[ \t]*(?:\r?\n|$)/gm);
                 if (isVod && discMatches && discMatches.length >= 10) {
-                  response.data = response.data.replace(/^#EXT-X-DISCONTINUITY[ \\t]*(?:\\r?\\n|$)/gm, "");
+                  response.data = response.data.replace(/^#EXT-X-DISCONTINUITY[ \t]*(?:\r?\n|$)/gm, "");
                 }
               }
               origSuccess(response, stats, ctx, networkDetails);
@@ -3022,7 +3021,7 @@ export const APP_JS = `
       const mySeq = ++playUrlSeq;
       notifyOtherTabsPlaying();
       onPlayFatal = fatalHandler;
-      const isM3u8 = /\\.m3u8(\\?|$)/i.test(url);
+      const isM3u8 = /\.m3u8(\?|$)/i.test(url);
       const seekTo = Number(startAt) || 0;
 
       const attachSeek = () => {
@@ -3219,10 +3218,10 @@ export const APP_JS = `
 
     function needsEpisodeZhTranslate(text) {
       if (!text || typeof text !== "string") return false;
-      const kana = (text.match(/[\\u3040-\\u309f\\u30a0-\\u30ff]/g) || []).length;
-      const hangul = (text.match(/[\\uac00-\\ud7af]/g) || []).length;
+      const kana = (text.match(/[\u3040-\u309f\u30a0-\u30ff]/g) || []).length;
+      const hangul = (text.match(/[\uac00-\ud7af]/g) || []).length;
       const latin = (text.match(/[A-Za-z]/g) || []).length;
-      const cjk = (text.match(/[\\u4e00-\\u9fff]/g) || []).length;
+      const cjk = (text.match(/[\u4e00-\u9fff]/g) || []).length;
       if (kana >= 3 && kana / Math.max(1, cjk + kana) >= 0.08) return true;
       if (hangul >= 4 && hangul > cjk) return true;
       return latin >= 20 && (cjk < 8 || latin > cjk * 3);
@@ -3505,7 +3504,7 @@ export const APP_JS = `
         const bnsTitle = playSession.title;
         setFsHead(bnsTitle, sub);
         setOverlay("正在解析白鸟社视频流…", false, true);
-        const m = /^bns:\\/\\/([^/]+)\\/(\\d+)/i.exec(rawUrl);
+        const m = /^bns:\/\/([^/]+)\/(\d+)/i.exec(rawUrl);
         const workId = cur.bainiaosheWorkId || (m && m[1]) || "";
         const epIdxForBns = m ? Number(m[2]) : flatIdx;
         let resolved = null;
@@ -4167,13 +4166,13 @@ export const APP_JS = `
           lines.push("");
         }
       }
-      downloadFile("云中TV进度清单.md", lines.join("\\n"), "text/markdown;charset=utf-8");
+      downloadFile("云中TV进度清单.md", lines.join("\n"), "text/markdown;charset=utf-8");
       showToast("已导出 Markdown");
     }
 
     function csvCell(v) {
       const s = v === null || v === undefined ? "" : String(v);
-      return /[",\\r\\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     }
 
     function exportCsv() {
@@ -4200,12 +4199,12 @@ export const APP_JS = `
           x.cover || "",
         ].map(csvCell).join(","));
       }
-      downloadFile("anime-tracker-export.csv", "\\uFEFF" + rows.join("\\r\\n"), "text/csv;charset=utf-8");
+      downloadFile("anime-tracker-export.csv", "\uFEFF" + rows.join("\r\n"), "text/csv;charset=utf-8");
       showToast("已导出 CSV 表格（" + allItems.length + " 条）");
     }
 
     function parseCsvText(text) {
-      const clean = String(text || "").replace(/^\\uFEFF/, "");
+      const clean = String(text || "").replace(/^\uFEFF/, "");
       const rows = [];
       let row = [];
       let field = "";
@@ -4228,13 +4227,13 @@ export const APP_JS = `
         } else if (ch === ",") {
           row.push(field);
           field = "";
-        } else if (ch === "\\r") {
-          if (clean[i + 1] === "\\n") i++;
+        } else if (ch === "\r") {
+          if (clean[i + 1] === "\n") i++;
           row.push(field);
           rows.push(row);
           row = [];
           field = "";
-        } else if (ch === "\\n") {
+        } else if (ch === "\n") {
           row.push(field);
           rows.push(row);
           row = [];
@@ -6349,10 +6348,10 @@ export const APP_JS = `
     async function addMemory(itemId) {
       const note = prompt("补录往事：填写日期和内容（格式：YYYY-MM-DD 内容）");
       if (!note) return;
-      const parts = note.split(/\\s+/);
+      const parts = note.split(/\s+/);
       const date = parts[0] || "";
       const text = parts.slice(1).join(" ") || note;
-      if (!/^\\d{4}(-\\d{2}(-\\d{2})?)?$/.test(date)) { showToast("日期格式应为 YYYY / YYYY-MM / YYYY-MM-DD"); return; }
+      if (!/^\d{4}(-\d{2}(-\d{2})?)?$/.test(date)) { showToast("日期格式应为 YYYY / YYYY-MM / YYYY-MM-DD"); return; }
       try {
         await api("/api/anime/" + encodeURIComponent(itemId) + "/history", { method: "POST", body: JSON.stringify({ action: "memory", occurredOn: date, note: text }) });
         showToast("已补录");
@@ -7408,4 +7407,4 @@ export const APP_JS = `
       });
     })();
 
-    initApp();`;
+    initApp();

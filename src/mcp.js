@@ -8,6 +8,7 @@ import {
   sanitizeText,
 } from "./sanitize.js";
 import {
+  countAnimeItems,
   getMaxUserItems,
   readAllWatchHistoriesForUser,
   readAnimeList,
@@ -67,8 +68,8 @@ export async function handleRestV1(request, url, env, user) {
     const body = await parseJsonBody(request);
     if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
     const maxItems = getMaxUserItems(env);
-    const cur = await readAnimeList(env, user);
-    if (cur.length >= maxItems) {
+    const curCount = await countAnimeItems(env, user);
+    if (curCount >= maxItems) {
       return jsonResponse({ error: `单账号最多保存 ${maxItems} 条记录` }, 400);
     }
     try {

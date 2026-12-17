@@ -1,6 +1,8 @@
 import {
   BGM_UA,
   DISCOVER_COLLECTIONS,
+  LOGIN_RATE_MAX_IP_FAILS,
+  LOGIN_RATE_MAX_USER_FAILS,
   SECURITY_HEADERS,
   TOKEN_CALENDAR_PREFIX,
   TOKEN_WEBHOOK_PREFIX,
@@ -31,7 +33,11 @@ import {
 import {
   applyHistoryCommand,
   buildAnnualReview,
+  checkLoginRateLimit,
+  clearLoginFailures,
   computeCommunityRankings,
+  consumeInviteAtomic,
+  countAnimeItems,
   deleteAnimeItem,
   deleteUserAndData,
   getAuthenticatedUser,
@@ -41,6 +47,7 @@ import {
   invalidateRankingCache,
   readAllUsersWithCounts,
   readAllWatchHistoriesForUser,
+  readAnimeItemById,
   readAnimeList,
   readAuthConfig,
   readInvites,
@@ -48,7 +55,9 @@ import {
   readPlayProgress,
   readUserByUsername,
   readWatchHistory,
+  recordLoginFailure,
   recordTransitionEvent,
+  releaseInviteAtomic,
   resolveUserByToken,
   rotateUserIntegrationToken,
   saveUserIntegrations,
@@ -92,16 +101,7 @@ import {
   searchTmdb,
   tmdbFetch,
 } from "./core.js";
-import {
-  buildServiceWorkerJs,
-  decodeBase64ToBytes,
-  PWA_ICON_192_B64,
-  PWA_ICON_512_B64,
-  PWA_ICON_SVG,
-  PWA_MANIFEST_JSON,
-} from "./pwa.js";
-import { APP_CSS } from "./client/styles.js";
-import { APP_JS } from "./client/app.js";
+import { buildServiceWorkerJs } from "./pwa.js";
 import { renderHtml } from "./client/html.js";
 import { computeDetailedStats, generateAiTastePortrait } from "./stats-ai.js";
 import { authenticateApiToken, handleMcpRequest, handleRestV1 } from "./mcp.js";
@@ -117,7 +117,9 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = fnv1aHex(APP_CSS + "\n" + APP_JS + "\n" + PWA_ICON_192_B64.slice(0, 64));
+const ASSET_VER = "20261217";
+const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
+const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 function getEdgeCache() {
   return typeof caches !== "undefined" ? caches.default : null;
@@ -149,43 +151,22 @@ async function putEdgeCache(ctx, edgeCache, edgeKey, bodyStr, cacheHeader, extra
   else await op;
 }
 
-export default {
-  async fetch(request, env, ctx) {
+async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname } = url;
     const method = request.method.toUpperCase();
 
-    if ((method === "GET" || method === "HEAD") && (pathname === `/assets/app.${ASSET_VER}.css` || pathname === "/assets/app.css")) {
-      return new Response(method === "HEAD" ? null : APP_CSS, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/css; charset=utf-8",
-          "Cache-Control": pathname === `/assets/app.${ASSET_VER}.css` ? "public, max-age=31536000, immutable" : "public, max-age=300",
-          ...SECURITY_HEADERS,
-        },
-      });
-    }
-
-    if ((method === "GET" || method === "HEAD") && (pathname === `/assets/app.${ASSET_VER}.js` || pathname === "/assets/app.js")) {
-      return new Response(method === "HEAD" ? null : APP_JS, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/javascript; charset=utf-8",
-          "Cache-Control": pathname === `/assets/app.${ASSET_VER}.js` ? "public, max-age=31536000, immutable" : "public, max-age=300",
-          ...SECURITY_HEADERS,
-        },
-      });
-    }
-
-    if ((method === "GET" || method === "HEAD") && pathname === "/manifest.webmanifest") {
-      return new Response(method === "HEAD" ? null : PWA_MANIFEST_JSON, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/manifest+json; charset=utf-8",
-          "Cache-Control": "public, max-age=3600",
-          ...SECURITY_HEADERS,
-        },
-      });
+    if (
+      (method === "GET" || method === "HEAD") &&
+      (pathname.startsWith("/assets/") ||
+        pathname.startsWith("/icons/") ||
+        pathname === "/favicon.ico" ||
+        pathname === "/manifest.webmanifest")
+    ) {
+      if (env.ASSETS && typeof env.ASSETS.fetch === "function") {
+        return env.ASSETS.fetch(request);
+      }
+      return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
     }
 
     if ((method === "GET" || method === "HEAD") && pathname === "/sw.js") {
@@ -195,39 +176,6 @@ export default {
           "Content-Type": "application/javascript; charset=utf-8",
           "Cache-Control": "no-cache",
           "Service-Worker-Allowed": "/",
-          ...SECURITY_HEADERS,
-        },
-      });
-    }
-
-    if ((method === "GET" || method === "HEAD") && (pathname === "/icons/icon-192.png" || pathname === "/favicon.ico")) {
-      return new Response(method === "HEAD" ? null : decodeBase64ToBytes(PWA_ICON_192_B64), {
-        status: 200,
-        headers: {
-          "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=86400",
-          ...SECURITY_HEADERS,
-        },
-      });
-    }
-
-    if ((method === "GET" || method === "HEAD") && pathname === "/icons/icon-512.png") {
-      return new Response(method === "HEAD" ? null : decodeBase64ToBytes(PWA_ICON_512_B64), {
-        status: 200,
-        headers: {
-          "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=86400",
-          ...SECURITY_HEADERS,
-        },
-      });
-    }
-
-    if ((method === "GET" || method === "HEAD") && pathname === "/icons/icon.svg") {
-      return new Response(method === "HEAD" ? null : PWA_ICON_SVG, {
-        status: 200,
-        headers: {
-          "Content-Type": "image/svg+xml; charset=utf-8",
-          "Cache-Control": "public, max-age=86400",
           ...SECURITY_HEADERS,
         },
       });
@@ -315,10 +263,30 @@ export default {
         return jsonResponse({ error: "请输入密码" }, 400);
       }
 
+      const clientIp = (request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown")
+        .split(",")[0]
+        .trim()
+        .slice(0, 64);
+      const loginId = (uname || "admin").toLowerCase();
+      const rateIds = [
+        { id: `${loginId}::${clientIp}`, max: LOGIN_RATE_MAX_USER_FAILS },
+        { id: `ip::${clientIp}`, max: LOGIN_RATE_MAX_IP_FAILS },
+      ];
+      const rl = await checkLoginRateLimit(env, rateIds);
+      if (rl.limited) {
+        return jsonResponse(
+          { error: "登录尝试过于频繁，请稍后再试" },
+          429,
+          { "Retry-After": String(rl.retryAfter) }
+        );
+      }
+
       if (!uname || uname.toLowerCase() === "admin") {
         if (!(await verifyPassword(pwd, env.ACCESS_PASSWORD))) {
+          await recordLoginFailure(env, rateIds);
           return jsonResponse({ error: "用户名或密码错误" }, 401);
         }
+        await clearLoginFailures(env, rateIds);
         const user = { uid: "admin", username: "admin", role: "admin" };
         const token = await createSessionToken(env.ACCESS_PASSWORD, user);
         return jsonResponse(
@@ -333,15 +301,19 @@ export default {
       }
       const record = await readUserByUsername(env, uname);
       if (!record) {
+        await verifyUserPassword(pwd, DUMMY_PBKDF2_SALT, DUMMY_PBKDF2_HASH);
+        await recordLoginFailure(env, rateIds);
+        return jsonResponse({ error: "用户名或密码错误" }, 401);
+      }
+      const pwdOk = await verifyUserPassword(pwd, record.salt, record.passwordHash);
+      if (!pwdOk) {
+        await recordLoginFailure(env, rateIds);
         return jsonResponse({ error: "用户名或密码错误" }, 401);
       }
       if (record.disabled) {
         return jsonResponse({ error: "该账号已被管理员禁用" }, 403);
       }
-      const pwdOk = await verifyUserPassword(pwd, record.salt, record.passwordHash);
-      if (!pwdOk) {
-        return jsonResponse({ error: "用户名或密码错误" }, 401);
-      }
+      await clearLoginFailures(env, rateIds);
       const user = { uid: record.uid, username: record.username, role: "user" };
       const token = await createSessionToken(env.ACCESS_PASSWORD, user);
       return jsonResponse(
@@ -378,29 +350,23 @@ export default {
         return jsonResponse({ error: "该用户名已被注册" }, 409);
       }
 
-      let matchedInviteIdx = -1;
+      const nowIso = new Date().toISOString();
       let matchedCode = "";
-      let invites = [];
+      let inviteCodeInput = "";
       if (authCfg.registrationMode === "invite") {
-        const code = String(body.inviteCode || "").trim().toUpperCase();
-        if (!code) {
+        inviteCodeInput = String(body.inviteCode || "").trim().toUpperCase();
+        if (!inviteCodeInput) {
           return jsonResponse({ error: "当前仅限邀请码注册，请填写邀请码" }, 400);
         }
-        invites = await readInvites(env);
-        matchedInviteIdx = invites.findIndex((inv) => String(inv.code || "").toUpperCase() === code);
-        if (matchedInviteIdx === -1) {
-          return jsonResponse({ error: "邀请码无效或已失效" }, 400);
+        const consumed = await consumeInviteAtomic(env, inviteCodeInput, nowIso);
+        if (!consumed.ok) {
+          return jsonResponse({ error: "邀请码无效、已失效或已达到使用上限" }, 400);
         }
-        const inv = invites[matchedInviteIdx];
-        if (inv.maxUses > 0 && Number(inv.usedCount || 0) >= inv.maxUses) {
-          return jsonResponse({ error: "邀请码无效或已达到使用上限" }, 400);
-        }
-        matchedCode = inv.code;
+        matchedCode = consumed.code;
       }
 
       const uid = "u_" + toBase64Url(crypto.getRandomValues(new Uint8Array(9)));
       const { salt, hash } = await hashUserPassword(pCheck.password);
-      const nowIso = new Date().toISOString();
       const userRecord = {
         uid,
         username: uCheck.username,
@@ -412,12 +378,13 @@ export default {
         disabled: false,
         invitedByCode: matchedCode,
       };
-      await writeUserRecord(env, userRecord);
-
-      if (authCfg.registrationMode === "invite" && matchedInviteIdx !== -1) {
-        invites[matchedInviteIdx].usedCount = Number(invites[matchedInviteIdx].usedCount || 0) + 1;
-        invites[matchedInviteIdx].lastUsedAt = nowIso;
-        await writeInvites(env, invites);
+      try {
+        await writeUserRecord(env, userRecord);
+      } catch (err) {
+        if (matchedCode) {
+          await releaseInviteAtomic(env, matchedCode);
+        }
+        throw err;
       }
 
       const user = { uid, username: uCheck.username, role: "user" };
@@ -547,13 +514,13 @@ export default {
         const wantBns = includeBns && (!mediaType || mediaType === "anime");
         try {
           if (!wantBns) {
-            const data = await searchPlaySources(env, kw, refresh);
+            const data = await searchPlaySources(env, kw, refresh, ctx);
             return jsonResponse(data, 200, {
               "Cache-Control": "private, max-age=120",
             });
           }
           const [baseData, bnsResults, bnsSession] = await Promise.all([
-            searchPlaySources(env, kw, refresh),
+            searchPlaySources(env, kw, refresh, ctx),
             searchBainiaosheAnime(env, kw, refresh).catch(() => []),
             readBainiaosheSession(env, user).catch(() => null),
           ]);
@@ -1481,8 +1448,8 @@ export default {
         if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
         try {
           const maxItems = getMaxUserItems(env);
-          const items = await readAnimeList(env, user);
-          if (items.length >= maxItems) {
+          const curCount = await countAnimeItems(env, user);
+          if (curCount >= maxItems) {
             return jsonResponse({ error: `单账号最多保存 ${maxItems} 条记录` }, 400);
           }
           const item = sanitizeItem(body);
@@ -1666,7 +1633,7 @@ export default {
         const items = await readAnimeList(env, user);
         const histMap = await readAllWatchHistoriesForUser(env, user.uid, items);
         const stats = computeDetailedStats(items, histMap, year);
-        const portrait = await generateAiTastePortrait(env, user, items, stats, Boolean(body.force));
+        const portrait = await generateAiTastePortrait(env, user, items, stats, Boolean(body.force), ctx);
         return jsonResponse({ portrait, stats: stats.overview });
       }
 
@@ -1681,9 +1648,8 @@ export default {
           return jsonResponse({ error: "Not Found" }, 404);
         }
 
-        const items = await readAnimeList(env, user);
-        const idx = items.findIndex((x) => x.id === id);
-        if (idx === -1) {
+        const targetItem = await readAnimeItemById(env, user, id);
+        if (!targetItem) {
           return jsonResponse({ error: "未找到该条目记录" }, 404);
         }
 
@@ -1692,11 +1658,11 @@ export default {
           try {
             const rt = await resolveTmdbRuntime(env);
             const explicitTmdb = body.tmdbId ? { tmdbId: body.tmdbId, tmdbType: body.tmdbType } : null;
-            const meta = await resolveItemMeta(env, rt, items[idx], body.bgmId, explicitTmdb);
+            const meta = await resolveItemMeta(env, rt, targetItem, body.bgmId, explicitTmdb);
             if (!meta) {
               return jsonResponse({ error: "未匹配到元数据条目" }, 404);
             }
-            const merged = mergeBgmMetadata(items[idx], meta, Boolean(body.force));
+            const merged = mergeBgmMetadata(targetItem, meta, Boolean(body.force));
             if (merged.summary) {
               merged.summary = await ensureChineseSummary(env, merged.summary);
             }
@@ -1718,10 +1684,10 @@ export default {
           const body = await parseJsonBody(request);
           if (!body || !body.action) return jsonResponse({ error: "缺少操作类型" }, 400);
           try {
-            const result = await applyHistoryCommand(env, user.uid, id, items[idx], body);
+            const result = await applyHistoryCommand(env, user.uid, id, targetItem, body);
             if (body.action === "start-rewatch") {
               const nextItem = {
-                ...items[idx],
+                ...targetItem,
                 status: "在追",
                 watched: 0,
                 updatedAt: todayString(),
@@ -1739,7 +1705,7 @@ export default {
           const body = await parseJsonBody(request);
           if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
           try {
-            const prev = items[idx];
+            const prev = targetItem;
             const updated = sanitizeItem(body, prev);
             if (body.summary !== undefined && updated.summary) {
               updated.summary = await ensureChineseSummary(env, updated.summary);
@@ -1764,6 +1730,28 @@ export default {
     }
 
     return new Response("Not Found", { status: 404 });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      return await handleRequest(request, env, ctx);
+    } catch (err) {
+      let path = "/";
+      try {
+        path = new URL(request.url).pathname;
+      } catch {}
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "unhandled_exception",
+          method: request.method,
+          path,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+      return jsonResponse({ error: "服务内部错误" }, 500);
+    }
   },
 };
 
