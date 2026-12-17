@@ -128,7 +128,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261217-5";
+const ASSET_VER = "20261217-6";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -679,7 +679,7 @@ async function handleRequest(request, env, ctx) {
         const srcTag = isShort ? "vod" : useTmdb ? "tmdb" : "bgm";
         const edgeCache = getEdgeCache();
         const edgeKey = new Request(
-          `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}&src=${srcTag}`
+          `${url.origin}/__edge_cache__/discover/list?collection=${encodeURIComponent(collection)}&start=${start}&count=${count}&src=${srcTag}&v=2`
         );
         if (!refresh && edgeCache) {
           const edgeHit = await edgeCache.match(edgeKey).catch(() => null);

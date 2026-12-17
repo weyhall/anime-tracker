@@ -15,6 +15,7 @@ import {
   SECURITY_HEADERS,
   SEED_BGM_MAP,
   TMDB_API_BASE,
+  TMDB_BACKDROP_BASE,
   TMDB_GENRE_ZH,
   TMDB_IMG_BASE,
   TMDB_NEXT_EP_CACHE_PREFIX,
@@ -1221,6 +1222,7 @@ export function normalizeTmdbListItem(raw, mediaType, tmdbKind) {
   if (!title) return null;
   const originalTitle = sanitizeText(raw.original_title || raw.original_name || "", 150);
   const cover = raw.poster_path ? sanitizeCover(`${TMDB_IMG_BASE}${raw.poster_path}`) : "";
+  const backdrop = raw.backdrop_path ? sanitizeCover(`${TMDB_BACKDROP_BASE}${raw.backdrop_path}`) : "";
   const voteAvg = Number(raw.vote_average);
   const score = Number.isFinite(voteAvg) && voteAvg > 0 ? Math.round(voteAvg * 10) / 10 : null;
   const airDate = sanitizeText(String(raw.release_date || raw.first_air_date || "").slice(0, 10), 30);
@@ -1237,6 +1239,7 @@ export function normalizeTmdbListItem(raw, mediaType, tmdbKind) {
     title,
     originalTitle,
     cover,
+    backdrop,
     score,
     rank: null,
     airDate,
@@ -1340,7 +1343,7 @@ export async function fetchTmdbDiscoverList(env, collection, meta, start = 0, co
   if (!meta || !spec) {
     throw new Error("不支持的 TMDB 榜单类型");
   }
-  const cacheKey = `cache_tmdb_discover_v1_${collection}_${start}_${count}`;
+  const cacheKey = `cache_tmdb_discover_v2_${collection}_${start}_${count}`;
   let staleEntry = null;
   if (env.ANIME_KV) {
     const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
@@ -1424,7 +1427,7 @@ export async function fetchTmdbDetail(env, kind, tmdbKind, tmdbId) {
   if (!id) {
     throw new Error("无效的 TMDB 条目 ID");
   }
-  const cacheKey = `cache_tmdb_detail_v1_${normKind}_${id}`;
+  const cacheKey = `cache_tmdb_detail_v2_${normKind}_${id}`;
   if (env.ANIME_KV) {
     const cached = await env.ANIME_KV.get(cacheKey, "json").catch(() => null);
     if (cached && cached.tmdbId) {
@@ -1489,6 +1492,7 @@ export async function fetchTmdbDetail(env, kind, tmdbKind, tmdbId) {
   const title = sanitizeText(d.title || d.name || d.original_title || d.original_name || "", 120);
   const originalTitle = sanitizeText(d.original_title || d.original_name || "", 150);
   const cover = d.poster_path ? sanitizeCover(`${TMDB_IMG_BASE}${d.poster_path}`) : "";
+  const backdrop = d.backdrop_path ? sanitizeCover(`${TMDB_BACKDROP_BASE}${d.backdrop_path}`) : "";
   const airDate = sanitizeText(String(d.release_date || d.first_air_date || "").slice(0, 10), 30);
   const genres = mapTmdbGenres(null, d.genres).slice(0, 6);
   const episodesCount = normKind === "movie" ? 1 : sanitizeInt(d.number_of_episodes || 0, 0, 0, 9999);
@@ -1505,6 +1509,7 @@ export async function fetchTmdbDetail(env, kind, tmdbKind, tmdbId) {
     title,
     originalTitle,
     cover,
+    backdrop,
     airDate,
     score,
     rank: null,

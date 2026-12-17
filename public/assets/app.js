@@ -1153,13 +1153,19 @@
       if (heroIndex >= heroItems.length || heroIndex < 0) heroIndex = 0;
       const { item, saved } = heroItems[heroIndex];
       const coverUrl = toDisplayCover(item.cover);
+      const backdropUrl = isSafeHttpUrl(item.backdrop) ? toDisplayCover(item.backdrop) : "";
+      const hasBackdrop = Boolean(backdropUrl);
+      heroEl.classList.toggle("is-landscape", hasBackdrop);
 
       heroEl.innerHTML = "";
       const bgWrap = document.createElement("div");
       bgWrap.className = "sx-hero-backdrop";
       const bgImg = document.createElement("img");
-      bgImg.src = coverUrl;
+      bgImg.src = hasBackdrop ? backdropUrl : coverUrl;
       bgImg.alt = item.title || "";
+      bgImg.decoding = "async";
+      bgImg.loading = "eager";
+      bgImg.fetchPriority = "high";
       bgImg.referrerPolicy = "no-referrer";
       bgWrap.appendChild(bgImg);
 
@@ -1281,17 +1287,46 @@
         content.appendChild(indicators);
       }
 
-      const posterWrap = document.createElement("div");
-      posterWrap.className = "sx-hero-poster";
-      posterWrap.addEventListener("click", () => openDiscoverDetail(item));
-      const posterImg = document.createElement("img");
-      posterImg.src = coverUrl;
-      posterImg.alt = item.title || "";
-      posterImg.referrerPolicy = "no-referrer";
-      posterWrap.appendChild(posterImg);
+      function buildPosterWrap() {
+        const posterWrap = document.createElement("div");
+        posterWrap.className = "sx-hero-poster";
+        posterWrap.addEventListener("click", () => openDiscoverDetail(item));
+        const posterImg = document.createElement("img");
+        posterImg.src = coverUrl;
+        posterImg.alt = item.title || "";
+        posterImg.referrerPolicy = "no-referrer";
+        posterWrap.appendChild(posterImg);
+        return posterWrap;
+      }
 
-      inner.append(content, posterWrap);
+      inner.append(content);
+      if (!hasBackdrop && coverUrl) {
+        inner.append(buildPosterWrap());
+      } else if (hasBackdrop) {
+        bgImg.addEventListener("error", () => {
+          heroEl.classList.remove("is-landscape");
+          if (coverUrl) {
+            bgImg.src = coverUrl;
+            if (!inner.querySelector(".sx-hero-poster")) {
+              inner.append(buildPosterWrap());
+            }
+          }
+        }, { once: true });
+      }
       heroEl.append(bgWrap, overlay, inner);
+
+      if (heroItems.length > 1) {
+        const nextItem = heroItems[(heroIndex + 1) % heroItems.length]?.item;
+        const nextRaw = nextItem && isSafeHttpUrl(nextItem.backdrop)
+          ? nextItem.backdrop
+          : (nextItem && isSafeHttpUrl(nextItem.cover) ? nextItem.cover : "");
+        const nextUrl = nextRaw ? toDisplayCover(nextRaw) : "";
+        if (nextUrl) {
+          const preloader = new Image();
+          preloader.referrerPolicy = "no-referrer";
+          preloader.src = nextUrl;
+        }
+      }
     }
 
     function restartDiscoverHeroTimer(heroEl, catLabel, srcLabel) {
@@ -1314,7 +1349,9 @@
         heroEl.innerHTML = "";
         return;
       }
-      const featured = visibleEntries.filter((x) => x && x.item && isSafeHttpUrl(x.item.cover)).slice(0, 5);
+      const featured = visibleEntries
+        .filter((x) => x && x.item && (isSafeHttpUrl(x.item.backdrop) || isSafeHttpUrl(x.item.cover)))
+        .slice(0, 5);
       if (featured.length === 0) {
         clearDiscoverHeroTimer();
         heroItems = [];

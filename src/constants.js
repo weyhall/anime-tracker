@@ -21,6 +21,7 @@ export const VALID_REG_MODES = ["invite", "open", "closed"];
 export const VALID_TMDB_MODES = ["tmdb", "hybrid", "bgm"];
 export const TMDB_API_BASE = "https://api.themoviedb.org/3";
 export const TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500";
+export const TMDB_BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280";
 export const POSTER_MAX_BYTES = 5 * 1024 * 1024;
 export const POSTER_CACHE_CONTROL = "public, max-age=2592000, immutable";
 export const RESERVED_USERNAMES = new Set([

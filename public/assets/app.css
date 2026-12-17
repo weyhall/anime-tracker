@@ -4452,6 +4452,38 @@
       object-fit: cover;
       display: block;
     }
+    .sx-hero.is-landscape {
+      min-height: 410px;
+    }
+    .sx-hero.is-landscape .sx-hero-backdrop img {
+      object-fit: cover;
+      object-position: center 22%;
+      filter: saturate(1.06) contrast(1.03) brightness(0.92);
+      transform: scale(1.03);
+      animation: sxHeroKenBurns 8.5s ease-out forwards;
+    }
+    .sx-hero.is-landscape.is-paused .sx-hero-backdrop img {
+      animation-play-state: paused;
+    }
+    @keyframes sxHeroKenBurns {
+      from { transform: scale(1.03); }
+      to { transform: scale(1.09); }
+    }
+    .sx-hero.is-landscape .sx-hero-overlay {
+      background:
+        linear-gradient(90deg, hsl(220 15% 7% / 0.94) 0%, hsl(220 15% 7% / 0.72) 38%, hsl(220 15% 7% / 0.16) 72%, hsl(220 15% 7% / 0.06) 100%),
+        linear-gradient(180deg, hsl(220 15% 7% / 0.08) 0%, hsl(220 15% 7% / 0.14) 55%, hsl(220 15% 7% / 0.88) 100%);
+    }
+    .sx-hero.is-landscape .sx-hero-inner {
+      grid-template-columns: minmax(0, 620px);
+      padding: 34px 36px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .sx-hero.is-landscape .sx-hero-backdrop img {
+        animation: none;
+        transform: none;
+      }
+    }
 
     /* Streaming Poster Cards (streamXie-ui PosterCard) */
     .discover-grid {
@@ -4566,6 +4598,13 @@
         padding: 22px 22px;
         gap: 18px;
       }
+      .sx-hero.is-landscape {
+        min-height: 360px;
+      }
+      .sx-hero.is-landscape .sx-hero-inner {
+        grid-template-columns: 1fr;
+        padding: 24px 22px;
+      }
     }
     @media (max-width: 768px) {
       .container {
@@ -4584,6 +4623,15 @@
       }
       .sx-hero-overlay {
         background: linear-gradient(180deg, hsl(220 15% 7% / 0.35) 0%, hsl(220 15% 7% / 0.94) 72%);
+      }
+      .sx-hero.is-landscape {
+        min-height: 310px;
+      }
+      .sx-hero.is-landscape .sx-hero-backdrop img {
+        object-position: center 20%;
+      }
+      .sx-hero.is-landscape .sx-hero-overlay {
+        background: linear-gradient(180deg, hsl(220 15% 7% / 0.06) 0%, hsl(220 15% 7% / 0.36) 44%, hsl(220 15% 7% / 0.95) 100%);
       }
       .sx-hero-title {
         font-size: 24px;
