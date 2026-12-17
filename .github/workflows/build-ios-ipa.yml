@@ -14,22 +14,43 @@ permissions:
 
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen & inspect Xcode
+      - name: Select Xcode 26 & verify iOS 26 SDK
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          CUR_VER=$(xcodebuild -version 2>/dev/null | awk '/Xcode/{print $2}' | head -n1 || true)
+          CUR_MAJOR=${CUR_VER%%.*}
+          if [ -z "$CUR_MAJOR" ] || [ "$CUR_MAJOR" -lt 26 ]; then
+            XCODE_26=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode-26*.app 2>/dev/null | sort -V | tail -n1 || true)
+            if [ -z "$XCODE_26" ]; then
+              echo "::error::Xcode 26+ not found on runner"
+              exit 1
+            fi
+            sudo xcode-select -s "$XCODE_26/Contents/Developer"
+          fi
+          xcodebuild -version
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK version: $SDK_VER"
+          SDK_MAJOR=${SDK_VER%%.*}
+          if [ -z "$SDK_MAJOR" ] || [ "$SDK_MAJOR" -lt 26 ]; then
+            echo "::error::Expected iOS SDK >= 26, got $SDK_VER"
+            exit 1
+          fi
+
+      - name: Install XcodeGen
         run: |
           brew install xcodegen
-          xcodebuild -version
           xcodegen --version
 
       - name: Generate Xcode project
         working-directory: ios-app
         run: xcodegen generate --spec project.yml
 
-      - name: Build unsigned arm64 iOS Release app
+      - name: Build unsigned arm64 iOS 26 Release app
         run: |
           xcodebuild \
             -project ios-app/YunzhongTV.xcodeproj \
@@ -52,11 +73,12 @@ jobs:
           APP_PATH="ios-app/build/Build/Products/Release-iphoneos/YunzhongTV.app"
           test -d "$APP_PATH"
           lipo -info "$APP_PATH/YunzhongTV"
+          vtool -show-build "$APP_PATH/YunzhongTV"
           ls -lh "$APP_PATH"
           rm -rf build_ipa dist
           mkdir -p build_ipa/Payload dist
           cp -R "$APP_PATH" build_ipa/Payload/
-          IPA_NAME="yunzhong-tv-v${IOS_VERSION}-ios.ipa"
+          IPA_NAME="yunzhong-tv-v${IOS_VERSION}-ios26.ipa"
           (cd build_ipa && zip -qry "../dist/${IPA_NAME}" Payload)
           ls -lh "dist/${IPA_NAME}"
           unzip -l "dist/${IPA_NAME}" | head -n 40
@@ -65,7 +87,7 @@ jobs:
       - name: Upload IPA workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yunzhong-tv-v${{ env.IOS_VERSION }}-ios
+          name: yunzhong-tv-v${{ env.IOS_VERSION }}-ios26
           path: dist/${{ env.IPA_NAME }}
           if-no-files-found: error
 
@@ -73,17 +95,22 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ios-v${{ env.IOS_VERSION }}
-          name: "云中TV iOS 侧载版 v${{ env.IOS_VERSION }} (.ipa)"
+          name: "云中TV iOS 26 手机专版 v${{ env.IOS_VERSION }} (.ipa)"
           body: |
-            云中TV iOS 侧载安装包（未签名 `arm64`，兼容 iOS 14.0+ iPhone / iPad，v${{ env.IOS_VERSION }}）：
+            云中TV **iOS 26 手机专版** 侧载安装包（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，仅面向 iPhone，`IPHONEOS_DEPLOYMENT_TARGET = 26.0`，v${{ env.IOS_VERSION }}）：
 
-            ### v1.2.0 同步升级
-            - **同步 Web 端最新核心能力**：自动支持 **16 路**实测无广片源（海内外双通优先）、《第X部分》搜片关键词修复，以及短剧从**第一季到最终/最新季**的自动系列关系与一键切季
-            - **曜石琉璃视觉与原生打磨**：原生启动页/闪屏渐变/顶部进度条同步对齐曜石深色 (`#070B14`) 与冷白浅色 (`#F3F5FB`) 宝石紫蓝主题，短剧切季增加 Taptic 轻触反馈
-            - **原生体验保留**：自适应深浅色毛玻璃状态栏、刘海屏/灵动岛安全区、长按「云中TV」或三指双击原生设置面板、AVFoundation HLS 硬解 / PiP / AirPlay 投屏
+            ### v2.0.0 iOS 26 专项适配与优化
+            - **iOS 26 Liquid Glass 原生视觉**：异常重连卡片（`UIGlassEffect(style: .regular)`）、`prominentGlass()` / `glass()` 胶囊按钮、启动页「iOS 26 · 曜石碧影版」玻璃徽章与轻量动态 Glass Toast 提示条，并针对 `WKWebView` 滚动与透明图层做了防撕裂优化
+            - **同步最新「曜石黑 + 翡翠绿/青」设计系统**：启动页（`LaunchScreen.storyboard`）、闪屏渐变、进度条、Sheet 控件色调全面对齐最新 Obsidian (`#0F1116` / `#161B25`) + Emerald/Cyan (`#17CF97` / `#0BC5DA`) 配色，同步 `underPageBackgroundColor` 彻底消除回弹白边
+            - **WKWebView 与播放体验专版打磨**：
+              - 升级 iOS 26 Safari Mobile UA（`CPU iPhone OS 26_0 ... YunzhongTV-iOS/2.0`），禁用误触链接预览，开启安全检查调试开关与交互式键盘收起
+              - 新增视频播放状态双向桥接与原生设置开关「播放时保持屏幕常亮」（`isIdleTimerDisabled`），全屏/内联播放时自动延迟底部 Home Indicator 系统手势防误触退出
+              - 同步 Web 端最新能力（SSE 流式搜源与延迟徽章、自动跳片头片尾、热播榜/发现页、个人搜索历史、管理后台源订阅等）与全控件 Taptic 触感反馈
+              - 集成 `NWPathMonitor` 断网恢复自动重连与 `AVAudioSession` 音频中断自动恢复
+            - **精简 iPhone 专版安装包**：移除 iPad 兼容配置与已废弃 UIKit API，使用 `UIListContentConfiguration`、原生 Liquid Glass 关闭按钮与最新表盘设置
 
             ### 侧载安装方式
-            - **TrollStore（巨魔商店）**：免签名直接永久安装使用
-            - **AltStore / SideStore / Sideloadly / 爱思 / 轻松签等自签工具**：导入 `.ipa` 并使用 Apple ID / 自签证书签名安装（Bundle ID：`com.weyhall.yunzhongtv`）
+            - **TrollStore（巨魔商店，如当前系统支持）**：免签名直接永久安装使用
+            - **AltStore / SideStore / Sideloadly / 爱思助手 / 轻松签**：导入 `yunzhong-tv-v${{ env.IOS_VERSION }}-ios26.ipa` 并使用 Apple ID 或个人签名证书安装（Bundle ID：`com.weyhall.yunzhongtv`）
           files: dist/${{ env.IPA_NAME }}
           fail_on_unmatched_files: true

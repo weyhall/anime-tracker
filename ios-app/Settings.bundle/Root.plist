@@ -10,7 +10,7 @@
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>FooterText</key>
-			<string>默认连接官方站点 https://tv.1007.us.ci/，也可在 App 内三指双击屏幕快速修改。</string>
+			<string>云中TV iOS 26 手机版默认连接官方站点 https://tv.1007.us.ci/，也可在 App 内长按左上角图标或三指双击屏幕快速打开设置。</string>
 		</dict>
 		<dict>
 			<key>AutocapitalizationType</key>

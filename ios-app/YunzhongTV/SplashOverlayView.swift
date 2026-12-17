@@ -6,6 +6,12 @@ final class SplashOverlayView: UIView {
     private let logoView = UIImageView(image: UIImage(named: "LaunchLogo"))
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
+    private let badgeView: UIVisualEffectView = {
+        let glass = UIGlassEffect(style: .regular)
+        glass.tintColor = AppPalette.accentStart.withAlphaComponent(0.16)
+        return UIVisualEffectView(effect: glass)
+    }()
+    private let badgeLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var isDismissing = false
 
@@ -22,10 +28,10 @@ final class SplashOverlayView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         bgGradient.frame = bounds
-        let glowSize: CGFloat = 240
+        let glowSize: CGFloat = 260
         glowLayer.frame = CGRect(
             x: (bounds.width - glowSize) / 2,
-            y: (bounds.height - glowSize) / 2 - 28,
+            y: (bounds.height - glowSize) / 2 - 32,
             width: glowSize,
             height: glowSize
         )
@@ -35,7 +41,7 @@ final class SplashOverlayView: UIView {
     private func setupView() {
         bgGradient.colors = [
             AppPalette.darkBg.cgColor,
-            UIColor(red: 17.0 / 255.0, green: 25.0 / 255.0, blue: 43.0 / 255.0, alpha: 1.0).cgColor
+            UIColor(red: 22.0 / 255.0, green: 27.0 / 255.0, blue: 37.0 / 255.0, alpha: 1.0).cgColor
         ]
         bgGradient.startPoint = CGPoint(x: 0.2, y: 0.0)
         bgGradient.endPoint = CGPoint(x: 0.8, y: 1.0)
@@ -43,7 +49,7 @@ final class SplashOverlayView: UIView {
 
         glowLayer.type = .radial
         glowLayer.colors = [
-            AppPalette.accentStart.withAlphaComponent(0.32).cgColor,
+            AppPalette.accentStart.withAlphaComponent(0.30).cgColor,
             AppPalette.accentEnd.withAlphaComponent(0.10).cgColor,
             UIColor.clear.cgColor
         ]
@@ -57,27 +63,40 @@ final class SplashOverlayView: UIView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = "云中TV"
         titleLabel.font = .systemFont(ofSize: 24, weight: .bold)
-        titleLabel.textColor = UIColor(red: 241.0 / 255.0, green: 245.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0)
+        titleLabel.textColor = UIColor(red: 244.0 / 255.0, green: 247.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
         titleLabel.textAlignment = .center
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.text = "影视 · 番剧 · 短剧 · 云端同步"
         subtitleLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
-        subtitleLabel.textColor = UIColor(red: 148.0 / 255.0, green: 163.0 / 255.0, blue: 184.0 / 255.0, alpha: 0.9)
+        subtitleLabel.textColor = AppPalette.mutedDark.withAlphaComponent(0.92)
         subtitleLabel.textAlignment = .center
 
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.layer.cornerRadius = 13
+        badgeView.layer.cornerCurve = .continuous
+        badgeView.clipsToBounds = true
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.text = "iOS 26 · 曜石碧影版"
+        badgeLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        badgeLabel.textColor = AppPalette.accentStart
+        badgeLabel.textAlignment = .center
+        badgeView.contentView.addSubview(badgeLabel)
+
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.color = AppPalette.accentEnd
+        spinner.color = AppPalette.accentStart
         spinner.startAnimating()
 
         addSubview(logoView)
         addSubview(titleLabel)
         addSubview(subtitleLabel)
+        addSubview(badgeView)
         addSubview(spinner)
 
         NSLayoutConstraint.activate([
             logoView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            logoView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -34),
+            logoView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -42),
             logoView.widthAnchor.constraint(equalToConstant: 108),
             logoView.heightAnchor.constraint(equalToConstant: 108),
 
@@ -87,7 +106,16 @@ final class SplashOverlayView: UIView {
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
             subtitleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
 
-            spinner.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 22),
+            badgeView.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 12),
+            badgeView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            badgeView.heightAnchor.constraint(equalToConstant: 26),
+
+            badgeLabel.topAnchor.constraint(equalTo: badgeView.contentView.topAnchor, constant: 4),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgeView.contentView.bottomAnchor, constant: -4),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeView.contentView.leadingAnchor, constant: 12),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeView.contentView.trailingAnchor, constant: -12),
+
+            spinner.topAnchor.constraint(equalTo: badgeView.bottomAnchor, constant: 20),
             spinner.centerXAnchor.constraint(equalTo: centerXAnchor)
         ])
 

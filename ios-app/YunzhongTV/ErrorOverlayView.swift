@@ -4,14 +4,13 @@ final class ErrorOverlayView: UIView {
     var onRetry: (() -> Void)?
     var onOpenSettings: (() -> Void)?
 
-    private let cardView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+    private let cardView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let logoBadge = UIView()
     private let logoView = UIImageView(image: UIImage(named: "LaunchLogo"))
     private let titleLabel = UILabel()
     private let detailLabel = UILabel()
-    private let retryButton = UIButton(type: .system)
-    private let retryGradient = CAGradientLayer()
-    private let settingsButton = UIButton(type: .system)
+    private let retryButton = UIButton(configuration: .prominentGlass())
+    private let settingsButton = UIButton(configuration: .glass())
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -23,29 +22,34 @@ final class ErrorOverlayView: UIView {
         setupView()
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        retryGradient.frame = retryButton.bounds
-    }
-
     func configure(detail: String, isDark: Bool) {
         detailLabel.text = detail
         backgroundColor = (isDark ? AppPalette.darkBg : AppPalette.lightBg).withAlphaComponent(0.92)
-        cardView.effect = UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
-        cardView.contentView.backgroundColor = (isDark ? AppPalette.darkCard : AppPalette.lightCard).withAlphaComponent(0.65)
+
+        let glass = UIGlassEffect(style: .regular)
+        glass.tintColor = (isDark ? AppPalette.darkCard : AppPalette.lightCard).withAlphaComponent(isDark ? 0.55 : 0.7)
+        cardView.effect = glass
+        cardView.contentView.backgroundColor = .clear
         cardView.layer.borderColor = (isDark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.08)).cgColor
-        titleLabel.textColor = isDark ? .white : UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1.0)
+
+        titleLabel.textColor = isDark
+            ? UIColor(red: 244.0 / 255.0, green: 247.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
+            : UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1.0)
         detailLabel.textColor = isDark ? AppPalette.mutedDark : AppPalette.mutedLight
         logoBadge.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.06) : UIColor.black.withAlphaComponent(0.05)
-        settingsButton.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06)
-        settingsButton.setTitleColor(isDark ? UIColor(red: 147.0 / 255.0, green: 197.0 / 255.0, blue: 253.0 / 255.0, alpha: 1.0) : AppPalette.accentStart, for: .normal)
+
+        if var settingsConfig = settingsButton.configuration {
+            settingsConfig.baseForegroundColor = isDark ? AppPalette.accentEnd : AppPalette.accentStart
+            settingsButton.configuration = settingsConfig
+        }
     }
 
     private func setupView() {
         isHidden = true
 
         cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.layer.cornerRadius = 24
+        cardView.layer.cornerRadius = 28
+        cardView.layer.cornerCurve = .continuous
         cardView.layer.borderWidth = 1
         cardView.clipsToBounds = true
 
@@ -63,22 +67,34 @@ final class ErrorOverlayView: UIView {
         detailLabel.textAlignment = .center
         detailLabel.numberOfLines = 0
 
-        retryButton.setTitle("重新连接", for: .normal)
-        retryButton.setTitleColor(.white, for: .normal)
-        retryButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        retryButton.layer.cornerRadius = 14
-        retryButton.clipsToBounds = true
-        retryGradient.colors = [AppPalette.accentStart.cgColor, AppPalette.accentEnd.cgColor]
-        retryGradient.startPoint = CGPoint(x: 0, y: 0.5)
-        retryGradient.endPoint = CGPoint(x: 1, y: 0.5)
-        retryButton.layer.insertSublayer(retryGradient, at: 0)
-        retryButton.contentEdgeInsets = UIEdgeInsets(top: 12, left: 28, bottom: 12, right: 28)
+        var retryConfig = UIButton.Configuration.prominentGlass()
+        retryConfig.title = "重新连接"
+        retryConfig.image = UIImage(systemName: "arrow.clockwise")
+        retryConfig.imagePadding = 8
+        retryConfig.cornerStyle = .capsule
+        retryConfig.baseBackgroundColor = AppPalette.accentStart
+        retryConfig.baseForegroundColor = UIColor(red: 10.0 / 255.0, green: 16.0 / 255.0, blue: 22.0 / 255.0, alpha: 1.0)
+        retryConfig.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 26, bottom: 13, trailing: 26)
+        retryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 15, weight: .semibold)
+            return out
+        }
+        retryButton.configuration = retryConfig
         retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
 
-        settingsButton.setTitle("服务器设置", for: .normal)
-        settingsButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-        settingsButton.layer.cornerRadius = 12
-        settingsButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 22, bottom: 10, right: 22)
+        var settingsConfig = UIButton.Configuration.glass()
+        settingsConfig.title = "服务器设置"
+        settingsConfig.image = UIImage(systemName: "slider.horizontal.3")
+        settingsConfig.imagePadding = 8
+        settingsConfig.cornerStyle = .capsule
+        settingsConfig.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 22, bottom: 11, trailing: 22)
+        settingsConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 14, weight: .medium)
+            return out
+        }
+        settingsButton.configuration = settingsConfig
         settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [logoBadge, titleLabel, detailLabel, retryButton, settingsButton])
@@ -100,8 +116,8 @@ final class ErrorOverlayView: UIView {
             logoView.widthAnchor.constraint(equalToConstant: 52),
             logoView.heightAnchor.constraint(equalToConstant: 52),
 
-            retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
-            settingsButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
+            settingsButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
 
             stack.topAnchor.constraint(equalTo: cardView.contentView.topAnchor, constant: 26),
             stack.bottomAnchor.constraint(equalTo: cardView.contentView.bottomAnchor, constant: -24),

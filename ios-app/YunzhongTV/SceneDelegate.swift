@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -10,9 +11,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let win = UIWindow(windowScene: windowScene)
-        win.backgroundColor = UIColor(red: 13.0 / 255.0, green: 17.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
+        win.backgroundColor = AppPalette.darkBg
+        win.tintColor = AppPalette.accentStart
         win.rootViewController = MainWebViewController()
         win.makeKeyAndVisible()
         window = win
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        try? AVAudioSession.sharedInstance().setActive(true)
     }
 }

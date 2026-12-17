@@ -7,6 +7,7 @@ protocol WebBridgeDelegate: AnyObject {
     func webBridgeDidTriggerHaptic(style: String)
     func webBridgeDidRequestSettings()
     func webBridgeDidSignalPageReady()
+    func webBridgeDidChangePlaybackState(isPlaying: Bool)
 }
 
 private final class WeakScriptProxy: NSObject, WKScriptMessageHandler {
@@ -66,6 +67,9 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             delegate?.webBridgeDidRequestSettings()
         case "ready":
             delegate?.webBridgeDidSignalPageReady()
+        case "playback":
+            let playing = dict["playing"] as? Bool ?? false
+            delegate?.webBridgeDidChangePlaybackState(isPlaying: playing)
         default:
             break
         }
@@ -75,7 +79,14 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
     (function() {
       if (window.__yunzhongBridgeInit) return;
       window.__yunzhongBridgeInit = true;
-      document.documentElement.classList.add('ios-native-app');
+      document.documentElement.classList.add('ios-native-app', 'ios26-native-app');
+
+      if (!document.getElementById('yunzhong-ios26-style')) {
+        var styleEl = document.createElement('style');
+        styleEl.id = 'yunzhong-ios26-style';
+        styleEl.textContent = '.dock-btn,.brand,.filter-chip,.subview-tab,.dplayer-source,.dplayer-ep,button{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;}';
+        (document.head || document.documentElement).appendChild(styleEl);
+      }
 
       function post(payload) {
         try {
@@ -84,9 +95,20 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
         } catch (e) {}
       }
 
+      var lastPlaying = null;
+      function setPlaying(playing) {
+        var next = !!playing;
+        if (next === lastPlaying) return;
+        lastPlaying = next;
+        post({ type: 'playback', playing: next });
+      }
+
       window.YunzhongNative = {
+        platform: 'ios26',
+        version: '2.0.0',
         openSettings: function() { post({ type: 'settings' }); },
-        haptic: function(style) { post({ type: 'haptic', style: style || 'selection' }); }
+        haptic: function(style) { post({ type: 'haptic', style: style || 'selection' }); },
+        setPlaying: setPlaying
       };
 
       var lastTheme = null;
@@ -158,11 +180,19 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
       });
 
       document.addEventListener('click', function(ev) {
-        var t = ev.target && ev.target.closest ? ev.target.closest('.dock-btn, .filter-chip, .subview-tab, .view-switch-btn, .series-item, button.primary') : null;
+        var t = ev.target && ev.target.closest ? ev.target.closest('.dock-btn, .filter-chip, .subview-tab, .view-switch-btn, .series-item, .dplayer-source, .dplayer-ep, #dplayerSkipBtn, .search-history-item, button.primary') : null;
         if (!t) return;
-        var isPrimary = t.classList.contains('primary');
+        var isPrimary = t.classList.contains('primary') || t.id === 'dplayerSkipBtn';
         post({ type: 'haptic', style: isPrimary ? 'light' : 'selection' });
       }, { passive: true });
+
+      ['play', 'playing', 'pause', 'ended', 'emptied'].forEach(function(evtName) {
+        document.addEventListener(evtName, function(ev) {
+          var target = ev.target;
+          if (!target || target.tagName !== 'VIDEO') return;
+          setPlaying(evtName === 'play' || evtName === 'playing');
+        }, true);
+      });
 
       var pressTimer = null;
       document.addEventListener('touchstart', function(ev) {

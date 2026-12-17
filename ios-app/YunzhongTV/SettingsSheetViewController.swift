@@ -4,10 +4,12 @@ import WebKit
 final class SettingsSheetViewController: UITableViewController {
     var onReloadRequested: (() -> Void)?
     var onServerChanged: (() -> Void)?
+    var onKeepAwakeChanged: ((Bool) -> Void)?
 
     private var healthStatusText = "点击测试节点连通性"
     private var isTestingHealth = false
     private let hapticsSwitch = UISwitch()
+    private let keepAwakeSwitch = UISwitch()
 
     init() {
         super.init(style: .insetGrouped)
@@ -20,41 +22,60 @@ final class SettingsSheetViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "云中TV 设置"
+        view.tintColor = AppPalette.accentStart
         navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "完成",
-            style: .done,
+            barButtonSystemItem: .close,
             target: self,
             action: #selector(closeTapped)
         )
+
         hapticsSwitch.isOn = AppConfig.hapticsEnabled
         hapticsSwitch.onTintColor = AppPalette.accentStart
         hapticsSwitch.addTarget(self, action: #selector(hapticsToggled), for: .valueChanged)
 
+        keepAwakeSwitch.isOn = AppConfig.keepScreenAwake
+        keepAwakeSwitch.onTintColor = AppPalette.accentStart
+        keepAwakeSwitch.addTarget(self, action: #selector(keepAwakeToggled), for: .valueChanged)
+
         tableView.tableHeaderView = buildBrandHeader()
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 52
+        tableView.estimatedRowHeight = 54
     }
 
     private func buildBrandHeader() -> UIView {
-        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 122))
+        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 152))
         let icon = UIImageView(image: UIImage(named: "LaunchLogo"))
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.contentMode = .scaleAspectFit
 
         let nameLbl = UILabel()
         nameLbl.translatesAutoresizingMaskIntoConstraints = false
-        nameLbl.text = "云中TV iOS"
-        nameLbl.font = .systemFont(ofSize: 19, weight: .bold)
+        nameLbl.text = "云中TV · iOS 26 手机版"
+        nameLbl.font = .systemFont(ofSize: 18.5, weight: .bold)
 
         let metaLbl = UILabel()
         metaLbl.translatesAutoresizingMaskIntoConstraints = false
-        metaLbl.text = "版本 \(AppConfig.appVersion) · \(AppConfig.bundleIdentifier)"
+        metaLbl.text = "版本 \(AppConfig.appVersion) · \(AppConfig.iosRuntimeSummary)"
         metaLbl.font = .systemFont(ofSize: 12.5)
         metaLbl.textColor = .secondaryLabel
+
+        let badge = UIView()
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.backgroundColor = AppPalette.accentStart.withAlphaComponent(0.14)
+        badge.layer.cornerRadius = 11
+        badge.layer.cornerCurve = .continuous
+
+        let badgeLbl = UILabel()
+        badgeLbl.translatesAutoresizingMaskIntoConstraints = false
+        badgeLbl.text = "iOS 26 Liquid Glass · \(AppConfig.bundleIdentifier)"
+        badgeLbl.font = .systemFont(ofSize: 11, weight: .semibold)
+        badgeLbl.textColor = AppPalette.accentStart
+        badge.addSubview(badgeLbl)
 
         wrap.addSubview(icon)
         wrap.addSubview(nameLbl)
         wrap.addSubview(metaLbl)
+        wrap.addSubview(badge)
 
         NSLayoutConstraint.activate([
             icon.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
@@ -66,7 +87,15 @@ final class SettingsSheetViewController: UITableViewController {
             nameLbl.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
 
             metaLbl.topAnchor.constraint(equalTo: nameLbl.bottomAnchor, constant: 3),
-            metaLbl.centerXAnchor.constraint(equalTo: wrap.centerXAnchor)
+            metaLbl.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
+
+            badge.topAnchor.constraint(equalTo: metaLbl.bottomAnchor, constant: 8),
+            badge.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
+
+            badgeLbl.topAnchor.constraint(equalTo: badge.topAnchor, constant: 4),
+            badgeLbl.bottomAnchor.constraint(equalTo: badge.bottomAnchor, constant: -4),
+            badgeLbl.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 10),
+            badgeLbl.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -10)
         ])
         return wrap
     }
@@ -82,6 +111,14 @@ final class SettingsSheetViewController: UITableViewController {
         }
     }
 
+    @objc private func keepAwakeToggled() {
+        AppConfig.keepScreenAwake = keepAwakeSwitch.isOn
+        if AppConfig.hapticsEnabled {
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+        onKeepAwakeChanged?(keepAwakeSwitch.isOn)
+    }
+
     override func numberOfSections(in tableView: UITableView) -> Int {
         3
     }
@@ -89,7 +126,7 @@ final class SettingsSheetViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "服务器连接"
-        case 1: return "交互与缓存"
+        case 1: return "交互与播放"
         default: return "快捷操作提示"
         }
     }
@@ -97,7 +134,7 @@ final class SettingsSheetViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 2
-        case 1: return 3
+        case 1: return 4
         default: return 1
         }
     }
@@ -108,35 +145,48 @@ final class SettingsSheetViewController: UITableViewController {
         cell.accessoryView = nil
         cell.selectionStyle = .default
 
+        var content = cell.defaultContentConfiguration()
+        content.secondaryTextProperties.color = .secondaryLabel
+        content.secondaryTextProperties.numberOfLines = 0
+
         switch (indexPath.section, indexPath.row) {
         case (0, 0):
-            cell.textLabel?.text = "服务器地址"
-            cell.detailTextLabel?.text = AppConfig.serverURL.absoluteString
-            cell.detailTextLabel?.textColor = .secondaryLabel
+            content.text = "服务器地址"
+            content.secondaryText = AppConfig.serverURL.absoluteString
             cell.accessoryType = .disclosureIndicator
         case (0, 1):
-            cell.textLabel?.text = isTestingHealth ? "正在测试连通性..." : "测试节点连通性"
-            cell.detailTextLabel?.text = healthStatusText
-            cell.detailTextLabel?.textColor = healthStatusText.contains("正常") ? .systemGreen : (healthStatusText.contains("失败") ? .systemRed : .secondaryLabel)
+            content.text = isTestingHealth ? "正在测试连通性..." : "测试节点连通性"
+            content.secondaryText = healthStatusText
+            if healthStatusText.contains("正常") {
+                content.secondaryTextProperties.color = .systemGreen
+            } else if healthStatusText.contains("失败") || healthStatusText.contains("异常") {
+                content.secondaryTextProperties.color = .systemRed
+            }
         case (1, 0):
-            cell.textLabel?.text = "触感反馈（Taptic）"
-            cell.detailTextLabel?.text = "切换频道、按钮与下拉刷新时提供微震动反馈"
-            cell.detailTextLabel?.textColor = .secondaryLabel
+            content.text = "触感反馈（Taptic）"
+            content.secondaryText = "切换片源、集数、跳过片头与下拉刷新时提供微震动反馈"
             cell.selectionStyle = .none
             cell.accessoryView = hapticsSwitch
         case (1, 1):
-            cell.textLabel?.text = "重新加载当前页面"
-            cell.textLabel?.textColor = AppPalette.accentStart
+            content.text = "播放时保持屏幕常亮"
+            content.secondaryText = "全屏或内联播放视频期间防止自动熄屏锁屏"
+            cell.selectionStyle = .none
+            cell.accessoryView = keepAwakeSwitch
         case (1, 2):
-            cell.textLabel?.text = "清除网页缓存（保留登录态）"
-            cell.textLabel?.textColor = .systemRed
+            content.text = "重新加载当前页面"
+            content.textProperties.color = AppPalette.accentStart
+        case (1, 3):
+            content.text = "清除网页缓存（保留登录态）"
+            content.textProperties.color = .systemRed
         default:
-            cell.textLabel?.text = "长按左上角「云中TV」图标或三指双击屏幕即可呼出本面板"
-            cell.textLabel?.font = .systemFont(ofSize: 13)
-            cell.textLabel?.textColor = .secondaryLabel
-            cell.textLabel?.numberOfLines = 0
+            content.text = "长按左上角「云中TV」图标或三指双击屏幕即可呼出本面板"
+            content.textProperties.font = .systemFont(ofSize: 13)
+            content.textProperties.color = .secondaryLabel
+            content.textProperties.numberOfLines = 0
             cell.selectionStyle = .none
         }
+
+        cell.contentConfiguration = content
         return cell
     }
 
@@ -147,11 +197,11 @@ final class SettingsSheetViewController: UITableViewController {
             promptServerUrl()
         case (0, 1):
             runHealthCheck()
-        case (1, 1):
+        case (1, 2):
             dismiss(animated: true) { [weak self] in
                 self?.onReloadRequested?()
             }
-        case (1, 2):
+        case (1, 3):
             clearWebCache()
         default:
             break

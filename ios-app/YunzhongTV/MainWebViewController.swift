@@ -1,3 +1,4 @@
+import Network
 import SafariServices
 import UIKit
 import WebKit
@@ -6,7 +7,7 @@ final class MainWebViewController: UIViewController {
     private var webView: WKWebView!
     private let bridge = WebBridge()
     private let refreshControl = UIRefreshControl()
-    private let statusBarBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+    private let statusBarBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let progressTrack = UIView()
     private let progressFill = UIView()
     private let progressGradient = CAGradientLayer()
@@ -15,15 +16,24 @@ final class MainWebViewController: UIViewController {
 
     private var splashView: SplashOverlayView?
     private let errorOverlay = ErrorOverlayView()
+    private var activeToastView: UIView?
+
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "com.weyhall.yunzhongtv.network")
 
     private var isDarkTheme = true
     private var isWebModalOpen = false
+    private var isVideoPlaying = false
     private let selectionFeedback = UISelectionFeedbackGenerator()
     private let lightImpact = UIImpactFeedbackGenerator(style: .light)
     private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         isDarkTheme ? .lightContent : .darkContent
+    }
+
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        isVideoPlaying ? .bottom : []
     }
 
     override func viewDidLoad() {
@@ -34,6 +44,7 @@ final class MainWebViewController: UIViewController {
         setupErrorOverlay()
         setupSplashOverlay()
         setupGestures()
+        setupNetworkMonitor()
         loadServerPage()
 
         NotificationCenter.default.addObserver(
@@ -44,10 +55,25 @@ final class MainWebViewController: UIViewController {
         )
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
     deinit {
         NotificationCenter.default.removeObserver(self)
+        pathMonitor.cancel()
         progressObserver?.invalidate()
-        bridge.uninstall(from: webView.configuration.userContentController)
+        if let webView = webView {
+            bridge.uninstall(from: webView.configuration.userContentController)
+        }
+        if Thread.isMainThread {
+            UIApplication.shared.isIdleTimerDisabled = false
+        } else {
+            DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -63,6 +89,8 @@ final class MainWebViewController: UIViewController {
         let config = WKWebViewConfiguration()
         config.userContentController = ucc
         config.websiteDataStore = .default()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
         config.allowsInlineMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
@@ -73,10 +101,13 @@ final class MainWebViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        webView.allowsLinkPreview = false
+        webView.isInspectable = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.isOpaque = false
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/1.2"
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/2.0"
 
         refreshControl.tintColor = AppPalette.accentStart
         refreshControl.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
@@ -179,14 +210,91 @@ final class MainWebViewController: UIViewController {
         view.addGestureRecognizer(tripleTap)
     }
 
+    private func setupNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            DispatchQueue.main.async {
+                guard let self = self, !self.errorOverlay.isHidden else { return }
+                self.loadServerPage()
+                self.showGlassToast("网络已恢复，正在重新连接")
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
+    }
+
     private func applyTheme(isDark: Bool) {
         isDarkTheme = isDark
         let bg = isDark ? AppPalette.darkBg : AppPalette.lightBg
         view.backgroundColor = bg
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
-        statusBarBlur.effect = UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
+        webView.underPageBackgroundColor = bg
+        statusBarBlur.effect = UIBlurEffect(style: isDark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
         setNeedsStatusBarAppearanceUpdate()
+    }
+
+    private func updatePlaybackHardwareState() {
+        UIApplication.shared.isIdleTimerDisabled = isVideoPlaying && AppConfig.keepScreenAwake
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+    }
+
+    private func showGlassToast(_ message: String) {
+        activeToastView?.removeFromSuperview()
+        activeToastView = nil
+
+        let glass = UIGlassEffect(style: .regular)
+        glass.tintColor = (isDarkTheme ? AppPalette.darkCard : AppPalette.lightCard)
+            .withAlphaComponent(isDarkTheme ? 0.65 : 0.78)
+
+        let toast = UIVisualEffectView(effect: glass)
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        toast.layer.cornerRadius = 18
+        toast.layer.cornerCurve = .continuous
+        toast.clipsToBounds = true
+        toast.alpha = 0
+        toast.transform = CGAffineTransform(translationX: 0, y: -8)
+
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = message
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = isDarkTheme
+            ? UIColor(red: 244.0 / 255.0, green: 247.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
+            : UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1.0)
+        toast.contentView.addSubview(label)
+
+        view.addSubview(toast)
+        activeToastView = toast
+
+        NSLayoutConstraint.activate([
+            toast.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            toast.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+
+            label.topAnchor.constraint(equalTo: toast.contentView.topAnchor, constant: 8),
+            label.bottomAnchor.constraint(equalTo: toast.contentView.bottomAnchor, constant: -8),
+            label.leadingAnchor.constraint(equalTo: toast.contentView.leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: toast.contentView.trailingAnchor, constant: -16)
+        ])
+
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
+            toast.alpha = 1
+            toast.transform = .identity
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self, weak toast] in
+            guard let toast = toast else { return }
+            UIView.animate(withDuration: 0.22, animations: {
+                toast.alpha = 0
+                toast.transform = CGAffineTransform(translationX: 0, y: -6)
+            }) { _ in
+                toast.removeFromSuperview()
+                if self?.activeToastView === toast {
+                    self?.activeToastView = nil
+                }
+            }
+        }
     }
 
     private func updateLoadingProgress(_ progress: Double) {
@@ -231,6 +339,7 @@ final class MainWebViewController: UIViewController {
     @objc private func handleDefaultsChanged() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            self.updatePlaybackHardwareState()
             let targetHost = AppConfig.serverURL.host
             if self.webView.url?.host != targetHost && !self.errorOverlay.isHidden {
                 self.loadServerPage()
@@ -245,12 +354,15 @@ final class MainWebViewController: UIViewController {
         }
         sheetVC.onServerChanged = { [weak self] in
             self?.loadServerPage()
+            self?.showGlassToast("已更新服务器地址")
+        }
+        sheetVC.onKeepAwakeChanged = { [weak self] _ in
+            self?.updatePlaybackHardwareState()
         }
         let nav = UINavigationController(rootViewController: sheetVC)
-        if #available(iOS 15.0, *), let sheet = nav.sheetPresentationController {
+        if let sheet = nav.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
-            sheet.preferredCornerRadius = 22
         } else {
             nav.modalPresentationStyle = .pageSheet
         }
@@ -292,6 +404,11 @@ extension MainWebViewController: WebBridgeDelegate {
     func webBridgeDidSignalPageReady() {
         dismissSplashIfNeeded()
     }
+
+    func webBridgeDidChangePlaybackState(isPlaying: Bool) {
+        isVideoPlaying = isPlaying
+        updatePlaybackHardwareState()
+    }
 }
 
 extension MainWebViewController: WKNavigationDelegate {
@@ -314,6 +431,8 @@ extension MainWebViewController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isVideoPlaying = false
+        updatePlaybackHardwareState()
         webView.reload()
     }
 
