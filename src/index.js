@@ -42,6 +42,7 @@ import {
   checkLoginRateLimit,
   clearLoginFailures,
   computeCommunityRankings,
+  clearDiscoverAndRankingCaches,
   consumeInviteAtomic,
   countAnimeItems,
   deleteAnimeItem,
@@ -60,6 +61,7 @@ import {
   readMetaConfig,
   readPlayProgress,
   readPlaySourcesConfig,
+  readTotalItemsCount,
   readUserByUsername,
   readWatchHistory,
   recordLoginFailure,
@@ -128,9 +130,57 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261217-6";
+const ASSET_VER = "20261217-7";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+async function verifyAdminPassword(env, pwd, authCfg) {
+  if (authCfg && authCfg.adminPasswordHash && authCfg.adminPasswordSalt) {
+    return verifyUserPassword(pwd, authCfg.adminPasswordSalt, authCfg.adminPasswordHash);
+  }
+  return verifyPassword(pwd, env.ACCESS_PASSWORD);
+}
+
+async function updateAdminPassword(request, env, body) {
+  if (!hasStorageBound(env)) {
+    return jsonResponse({ error: "未绑定 D1 或 ANIME_KV 存储，无法修改管理员密码" }, 500);
+  }
+  if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+  const pCheck = validatePassword(body.newPassword);
+  if (!pCheck.ok) return jsonResponse({ error: pCheck.error }, 400);
+  const authCfg = await readAuthConfig(env);
+  const curOk = await verifyAdminPassword(env, String(body.currentPassword || ""), authCfg);
+  if (!curOk) {
+    return jsonResponse({ error: "当前密码不正确" }, 401);
+  }
+  const { salt, hash } = await hashUserPassword(pCheck.password);
+  const nextSv = (authCfg.adminSessionVersion || 0) + 1;
+  const updatedAt = new Date().toISOString();
+  await writeAuthConfig(env, {
+    adminPasswordSalt: salt,
+    adminPasswordHash: hash,
+    adminPasswordUpdatedAt: updatedAt,
+    adminSessionVersion: nextSv,
+  });
+  const token = await createSessionToken(env.ACCESS_PASSWORD, {
+    uid: "admin",
+    username: "admin",
+    role: "admin",
+    sv: nextSv,
+  });
+  return jsonResponse(
+    {
+      ok: true,
+      adminAuth: {
+        usingCustomPassword: true,
+        updatedAt,
+        sessionVersion: nextSv,
+      },
+    },
+    200,
+    { "Set-Cookie": buildSessionCookie(token, request) }
+  );
+}
 
 function getEdgeCache() {
   return typeof caches !== "undefined" ? caches.default : null;
@@ -293,13 +343,17 @@ async function handleRequest(request, env, ctx) {
       }
 
       if (!uname || uname.toLowerCase() === "admin") {
-        if (!(await verifyPassword(pwd, env.ACCESS_PASSWORD))) {
+        const authCfg = await readAuthConfig(env);
+        if (!(await verifyAdminPassword(env, pwd, authCfg))) {
           await recordLoginFailure(env, rateIds);
           return jsonResponse({ error: "用户名或密码错误" }, 401);
         }
         await clearLoginFailures(env, rateIds);
         const user = { uid: "admin", username: "admin", role: "admin" };
-        const token = await createSessionToken(env.ACCESS_PASSWORD, user);
+        const token = await createSessionToken(env.ACCESS_PASSWORD, {
+          ...user,
+          sv: authCfg.adminSessionVersion || 0,
+        });
         return jsonResponse(
           { ok: true, user },
           200,
@@ -1147,10 +1201,10 @@ async function handleRequest(request, env, ctx) {
       }
 
       if (pathname === "/api/account/password" && method === "POST") {
-        if (user.role === "admin") {
-          return jsonResponse({ error: "管理员密码由 Cloudflare Secret (ACCESS_PASSWORD) 管理" }, 400);
-        }
         const body = await parseJsonBody(request);
+        if (user.role === "admin") {
+          return updateAdminPassword(request, env, body);
+        }
         if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
         const pCheck = validatePassword(body.newPassword);
         if (!pCheck.ok) return jsonResponse({ error: pCheck.error }, 400);
@@ -1215,16 +1269,33 @@ async function handleRequest(request, env, ctx) {
         }
 
         if (pathname === "/api/admin/overview" && method === "GET") {
-          const [authCfg, invites, users, metaCfg, rt, playSources] = await Promise.all([
+          const [authCfg, invites, users, metaCfg, rt, playSources, totalItems] = await Promise.all([
             readAuthConfig(env),
             readInvites(env),
             readAllUsersWithCounts(env),
             readMetaConfig(env),
             resolveTmdbRuntime(env),
             resolveEffectivePlaySources(env),
+            readTotalItemsCount(env),
           ]);
+          const computedTotalItems =
+            totalItems || users.reduce((s, u) => s + Number(u.itemCount || 0), 0);
           return jsonResponse({
             registrationMode: authCfg.registrationMode,
+            adminAuth: {
+              usingCustomPassword: Boolean(authCfg.adminPasswordHash && authCfg.adminPasswordSalt),
+              updatedAt: authCfg.adminPasswordUpdatedAt || "",
+              sessionVersion: authCfg.adminSessionVersion || 0,
+            },
+            system: {
+              storage: env.DB ? "D1" : env.ANIME_KV ? "KV" : "none",
+              kvBound: Boolean(env.ANIME_KV),
+              r2Bound: Boolean(env.POSTER_R2),
+              aiBound: Boolean(env.AI),
+              totalItems: computedTotalItems,
+              playSourcesVersion: playSources.version || 1,
+              assetVer: ASSET_VER,
+            },
             invites,
             users,
             tmdb: {
@@ -1604,6 +1675,83 @@ async function handleRequest(request, env, ctx) {
           return jsonResponse({ invite, invites }, 201);
         }
 
+        if (pathname === "/api/admin/password" && method === "POST") {
+          const body = await parseJsonBody(request);
+          return updateAdminPassword(request, env, body);
+        }
+
+        if (pathname === "/api/admin/password" && method === "DELETE") {
+          if (!hasStorageBound(env)) {
+            return jsonResponse({ error: "未绑定 D1 或 ANIME_KV 存储" }, 500);
+          }
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const authCfg = await readAuthConfig(env);
+          const curOk = await verifyAdminPassword(env, String(body.currentPassword || ""), authCfg);
+          if (!curOk) {
+            return jsonResponse({ error: "当前密码不正确" }, 401);
+          }
+          const nextSv = (authCfg.adminSessionVersion || 0) + 1;
+          await writeAuthConfig(env, {
+            adminPasswordSalt: "",
+            adminPasswordHash: "",
+            adminPasswordUpdatedAt: "",
+            adminSessionVersion: nextSv,
+          });
+          const token = await createSessionToken(env.ACCESS_PASSWORD, {
+            uid: "admin",
+            username: "admin",
+            role: "admin",
+            sv: nextSv,
+          });
+          return jsonResponse(
+            {
+              ok: true,
+              adminAuth: {
+                usingCustomPassword: false,
+                updatedAt: "",
+                sessionVersion: nextSv,
+              },
+            },
+            200,
+            { "Set-Cookie": buildSessionCookie(token, request) }
+          );
+        }
+
+        if (pathname === "/api/admin/cache/clear" && method === "POST") {
+          const body = (await parseJsonBody(request)) || {};
+          const target = ["play", "discover", "all"].includes(body.target) ? body.target : "all";
+          let playSourcesVersion = null;
+          let clearedKeys = 0;
+          if (target === "play" || target === "all") {
+            const cfg = await readPlaySourcesConfig(env);
+            cfg.version = (Number(cfg.version) || 1) + 1;
+            const saved = await writePlaySourcesConfig(env, cfg);
+            playSourcesVersion = saved.version;
+          }
+          if (target === "discover" || target === "all") {
+            clearedKeys = await clearDiscoverAndRankingCaches(env);
+          }
+          return jsonResponse({ ok: true, target, playSourcesVersion, clearedKeys });
+        }
+
+        if (pathname === "/api/admin/invites" && method === "DELETE") {
+          if (url.searchParams.get("exhausted") !== "1") {
+            return jsonResponse({ error: "请指定清理参数 exhausted=1" }, 400);
+          }
+          const invites = await readInvites(env);
+          const next = invites.filter((inv) => {
+            const max = Number(inv.maxUses || 0);
+            const used = Number(inv.usedCount || 0);
+            return !(max > 0 && used >= max);
+          });
+          const removed = invites.length - next.length;
+          if (removed > 0) {
+            await writeInvites(env, next);
+          }
+          return jsonResponse({ ok: true, removed, invites: next });
+        }
+
         if (pathname.startsWith("/api/admin/invites/") && method === "DELETE") {
           const code = decodeURIComponent(pathname.slice("/api/admin/invites/".length)).trim().toUpperCase();
           if (!code || code.includes("/")) return jsonResponse({ error: "Not Found" }, 404);
@@ -1614,6 +1762,51 @@ async function handleRequest(request, env, ctx) {
           }
           await writeInvites(env, next);
           return jsonResponse({ ok: true, invites: next });
+        }
+
+        if (pathname === "/api/admin/users" && method === "POST") {
+          if (!hasStorageBound(env)) {
+            return jsonResponse({ error: "未绑定 D1 或 ANIME_KV 存储" }, 500);
+          }
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const uCheck = validateUsername(body.username);
+          if (!uCheck.ok) return jsonResponse({ error: uCheck.error }, 400);
+          const pCheck = validatePassword(body.password);
+          if (!pCheck.ok) return jsonResponse({ error: pCheck.error }, 400);
+          const existing = await readUserByUsername(env, uCheck.usernameLower);
+          if (existing) return jsonResponse({ error: "该用户名已被注册" }, 409);
+
+          const nowIso = new Date().toISOString();
+          const uid = "u_" + toBase64Url(crypto.getRandomValues(new Uint8Array(9)));
+          const { salt, hash } = await hashUserPassword(pCheck.password);
+          const userRecord = {
+            uid,
+            username: uCheck.username,
+            usernameLower: uCheck.usernameLower,
+            role: "user",
+            salt,
+            passwordHash: hash,
+            createdAt: nowIso,
+            disabled: false,
+            invitedByCode: "ADMIN",
+          };
+          await writeUserRecord(env, userRecord);
+          await invalidateRankingCache(env);
+          return jsonResponse(
+            {
+              ok: true,
+              user: {
+                uid,
+                username: uCheck.username,
+                disabled: false,
+                createdAt: nowIso,
+                invitedByCode: "ADMIN",
+                itemCount: 0,
+              },
+            },
+            201
+          );
         }
 
         if (pathname.startsWith("/api/admin/users/")) {

@@ -60,36 +60,81 @@ export async function invalidateRankingCache(env) {
   }
 }
 
+export async function clearDiscoverAndRankingCaches(env) {
+  await invalidateRankingCache(env);
+  if (!env || !env.ANIME_KV) return 0;
+  let cleared = 0;
+  const prefixes = ["cache_tmdb_discover_", "cache_bgm_discover_", "cache_vod_short_discover_"];
+  for (const prefix of prefixes) {
+    try {
+      const listed = await env.ANIME_KV.list({ prefix, limit: 100 });
+      const keys = Array.isArray(listed?.keys) ? listed.keys : [];
+      if (keys.length > 0) {
+        await Promise.all(keys.map((k) => env.ANIME_KV.delete(k.name).catch(() => {})));
+        cleared += keys.length;
+      }
+    } catch {}
+  }
+  return cleared;
+}
+
+export async function readTotalItemsCount(env) {
+  if (env && env.DB) {
+    try {
+      const row = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM items").first();
+      return Number(row?.cnt || 0);
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
 /* ---------------- Auth & Meta Config ---------------- */
+function normalizeAuthConfig(raw) {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  return {
+    registrationMode: VALID_REG_MODES.includes(obj.registrationMode) ? obj.registrationMode : "invite",
+    adminPasswordSalt: typeof obj.adminPasswordSalt === "string" ? obj.adminPasswordSalt : "",
+    adminPasswordHash: typeof obj.adminPasswordHash === "string" ? obj.adminPasswordHash : "",
+    adminPasswordUpdatedAt: typeof obj.adminPasswordUpdatedAt === "string" ? obj.adminPasswordUpdatedAt : "",
+    adminSessionVersion: Math.max(0, Number(obj.adminSessionVersion) || 0),
+  };
+}
+
 export async function readAuthConfig(env) {
   if (env && env.DB) {
     try {
       const row = await env.DB.prepare("SELECT value FROM app_config WHERE key = ?").bind(AUTH_CONFIG_KEY).first();
       if (row && row.value) {
-        const parsed = JSON.parse(row.value);
-        if (parsed && VALID_REG_MODES.includes(parsed.registrationMode)) {
-          return { registrationMode: parsed.registrationMode };
-        }
+        return normalizeAuthConfig(JSON.parse(row.value));
       }
     } catch {}
   }
-  if (!env || !env.ANIME_KV) return { registrationMode: "invite" };
-  const raw = await env.ANIME_KV.get(AUTH_CONFIG_KEY, "json");
-  if (raw && typeof raw === "object" && VALID_REG_MODES.includes(raw.registrationMode)) {
-    return { registrationMode: raw.registrationMode };
-  }
-  return { registrationMode: "invite" };
+  if (!env || !env.ANIME_KV) return normalizeAuthConfig(null);
+  try {
+    const raw = await env.ANIME_KV.get(AUTH_CONFIG_KEY, "json");
+    if (raw && typeof raw === "object") {
+      return normalizeAuthConfig(raw);
+    }
+  } catch {}
+  return normalizeAuthConfig(null);
 }
 
-export async function writeAuthConfig(env, cfg) {
-  const val = JSON.stringify({ registrationMode: cfg.registrationMode });
+export async function writeAuthConfig(env, patch) {
+  const current = await readAuthConfig(env);
+  const next = normalizeAuthConfig({ ...current, ...(patch && typeof patch === "object" ? patch : {}) });
+  const val = JSON.stringify(next);
   if (env && env.DB) {
     await env.DB.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)")
       .bind(AUTH_CONFIG_KEY, val)
       .run();
-    return;
+    return next;
   }
-  await env.ANIME_KV.put(AUTH_CONFIG_KEY, val);
+  if (env && env.ANIME_KV) {
+    await env.ANIME_KV.put(AUTH_CONFIG_KEY, val);
+  }
+  return next;
 }
 
 export async function readMetaConfig(env) {
@@ -519,6 +564,10 @@ export async function getAuthenticatedUser(request, env) {
   const session = await verifySessionToken(cookies[SESSION_COOKIE], env.ACCESS_PASSWORD);
   if (!session) return null;
   if (session.role === "admin") {
+    const authCfg = await readAuthConfig(env);
+    if ((session.sv || 0) !== (authCfg.adminSessionVersion || 0)) {
+      return null;
+    }
     return { uid: "admin", username: "admin", role: "admin" };
   }
   if (!hasStorageBound(env)) return null;

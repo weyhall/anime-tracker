@@ -134,6 +134,7 @@ export async function createSessionToken(secret, user = { uid: "admin", username
         uid: user.uid,
         username: user.username,
         role: user.role,
+        sv: Math.max(0, Number(user.sv) || 0),
         exp,
         nonce,
       })
@@ -165,6 +166,7 @@ export async function verifySessionToken(token, secret) {
       uid: data.uid || "admin",
       username: data.username || "admin",
       role: data.role === "user" ? "user" : "admin",
+      sv: Math.max(0, Number(data.sv) || 0),
       exp: data.exp,
     };
   } catch {

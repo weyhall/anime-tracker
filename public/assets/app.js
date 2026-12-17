@@ -61,6 +61,11 @@
     let adminSourcesState = { version: 0, sources: [], subscriptions: [], updatedAt: "" };
     const adminSourceHealthMap = new Map();
     let adminSourcesActiveTab = "list";
+    let adminMainTab = "overview";
+    let adminSourcesFilterKw = "";
+    let adminSourcesFilterMode = "all";
+    let adminUserSearchKw = "";
+    let adminUserStatusFilter = "all";
     let activeAuthTab = "login";
     let activeChannel = "anime";
     let activeSubView = "discover";
@@ -403,7 +408,7 @@
       document.getElementById("discoverRefreshBtn").classList.toggle("hidden", !loggedIn);
       hideSavedBtn.classList.toggle("hidden", !loggedIn);
       document.getElementById("adminPanelBtn").classList.toggle("hidden", !isAdmin);
-      document.getElementById("changePwBtn").classList.toggle("hidden", !loggedIn || isAdmin);
+      document.getElementById("changePwBtn").classList.toggle("hidden", !loggedIn);
 
       if (loggedIn) {
         const uname = currentUser.username || "user";
@@ -6435,8 +6440,21 @@
       }
     });
 
+    function switchAdminMainTab(tabName) {
+      const valid = ["overview", "sources", "users", "security"];
+      adminMainTab = valid.includes(tabName) ? tabName : "overview";
+      document.querySelectorAll("#adminMainTabs .admin-main-tab").forEach((b) => {
+        b.classList.toggle("active", b.dataset.adminTab === adminMainTab);
+      });
+      document.getElementById("adminPaneOverview")?.classList.toggle("hidden", adminMainTab !== "overview");
+      document.getElementById("adminPaneSources")?.classList.toggle("hidden", adminMainTab !== "sources");
+      document.getElementById("adminPaneUsers")?.classList.toggle("hidden", adminMainTab !== "users");
+      document.getElementById("adminPaneSecurity")?.classList.toggle("hidden", adminMainTab !== "security");
+    }
+
     function openAdminModal() {
       if (!currentUser || currentUser.role !== "admin") return;
+      switchAdminMainTab(adminMainTab);
       adminBackdrop.classList.remove("hidden");
       syncBodyScrollLock();
       loadAdminOverview();
@@ -6505,6 +6523,10 @@
           subscriptions: Array.isArray(psData.subscriptions) ? psData.subscriptions : [],
           updatedAt: psData.updatedAt || "",
         };
+        if (adminOverviewData) {
+          adminOverviewData.playSources = adminSourcesState;
+          renderAdminKpis(adminOverviewData);
+        }
       }
       syncAdminSourcesTabs();
       const sources = adminSourcesState.sources || [];
@@ -6516,16 +6538,25 @@
           "已启用 " + enabledCount + "/" + sources.length + " 条" + (customCount ? " · 自定义 " + customCount + " 条" : "");
       }
 
+      const kw = String(adminSourcesFilterKw || "").trim().toLowerCase();
+      const filteredSources = sources.filter((s) => {
+        if (adminSourcesFilterMode === "enabled" && !s.enabled) return false;
+        if (adminSourcesFilterMode === "custom" && s.builtin) return false;
+        if (!kw) return true;
+        const hay = ((s.name || "") + " " + (s.key || "") + " " + (s.api || "")).toLowerCase();
+        return hay.includes(kw);
+      });
+
       const listEl = document.getElementById("adminSourcesList");
       if (listEl) {
         listEl.innerHTML = "";
-        if (sources.length === 0) {
+        if (filteredSources.length === 0) {
           const emp = document.createElement("div");
           emp.className = "admin-empty";
-          emp.textContent = "暂无播放采集源。";
+          emp.textContent = sources.length === 0 ? "暂无播放采集源。" : "没有符合当前筛选条件的采集源。";
           listEl.appendChild(emp);
         } else {
-          for (const s of sources) {
+          for (const s of filteredSources) {
             const row = document.createElement("div");
             row.className = "admin-row";
             const info = document.createElement("div");
@@ -6758,12 +6789,195 @@
       }
     }
 
+    function renderAdminKpis(data) {
+      const grid = document.getElementById("adminKpiGrid");
+      if (!grid || !data) return;
+      const users = Array.isArray(data.users) ? data.users : [];
+      const disabledCount = users.filter((u) => u.disabled).length;
+      const psList = Array.isArray(data.playSources?.sources) ? data.playSources.sources : adminSourcesState.sources || [];
+      const psEnabled = psList.filter((s) => s.enabled && s.searchable !== false).length;
+      const sys = data.system || {};
+      const totalItems = Number(sys.totalItems) || users.reduce((s, u) => s + Number(u.itemCount || 0), 0);
+      const regNames = { invite: "邀请码", open: "开放注册", closed: "已关闭" };
+
+      const cards = [
+        {
+          label: "注册用户",
+          val: String(users.length),
+          sub: (disabledCount > 0 ? "禁用 " + disabledCount + " · " : "") + (regNames[data.registrationMode] || "邀请码"),
+        },
+        {
+          label: "全站清单条目",
+          val: String(totalItems),
+          sub: "前端资源 " + (sys.assetVer || "-"),
+        },
+        {
+          label: "启用采集源",
+          val: psEnabled + "/" + psList.length,
+          sub: "源配置 v" + (data.playSources?.version || sys.playSourcesVersion || 1),
+        },
+        {
+          label: "运行存储环境",
+          val: String(sys.storage || "D1").toUpperCase(),
+          sub:
+            (sys.kvBound ? "KV ✓" : "KV ✕") +
+            " · " +
+            (sys.r2Bound ? "R2 ✓" : "R2 ✕") +
+            " · " +
+            (data.tmdb?.configured ? "TMDB ✓" : "TMDB ✕"),
+        },
+      ];
+
+      grid.innerHTML = "";
+      for (const c of cards) {
+        const card = document.createElement("div");
+        card.className = "admin-kpi-card";
+        const lbl = document.createElement("div");
+        lbl.className = "admin-kpi-label";
+        lbl.textContent = c.label;
+        const val = document.createElement("div");
+        val.className = "admin-kpi-val";
+        val.textContent = c.val;
+        const sub = document.createElement("div");
+        sub.className = "admin-kpi-sub";
+        sub.textContent = c.sub;
+        card.append(lbl, val, sub);
+        grid.appendChild(card);
+      }
+    }
+
+    function renderAdminSecurity(adminAuth) {
+      const info = adminAuth || { usingCustomPassword: false, updatedAt: "", sessionVersion: 0 };
+      const badge = document.getElementById("adminPwModeBadge");
+      if (badge) {
+        if (info.usingCustomPassword) {
+          badge.textContent = "当前：自定义密码" + (info.updatedAt ? " · 更新于 " + info.updatedAt.slice(0, 10) : "");
+          badge.style.color = "var(--green)";
+        } else {
+          badge.textContent = "当前：默认环境变量密码（ACCESS_PASSWORD）";
+          badge.style.color = "var(--muted)";
+        }
+      }
+      const resetBtn = document.getElementById("adminResetDefaultPwBtn");
+      if (resetBtn) {
+        resetBtn.classList.toggle("hidden", !info.usingCustomPassword);
+      }
+    }
+
+    function renderAdminUsersList() {
+      const users = Array.isArray(adminOverviewData?.users) ? adminOverviewData.users : [];
+      const kw = String(adminUserSearchKw || "").trim().toLowerCase();
+      const filtered = users.filter((u) => {
+        if (adminUserStatusFilter === "active" && u.disabled) return false;
+        if (adminUserStatusFilter === "disabled" && !u.disabled) return false;
+        if (!kw) return true;
+        const hay = ((u.username || "") + " " + (u.invitedByCode || "")).toLowerCase();
+        return hay.includes(kw);
+      });
+
+      const cntEl = document.getElementById("adminUserCount");
+      if (cntEl) {
+        cntEl.textContent =
+          filtered.length === users.length
+            ? users.length + " 人"
+            : filtered.length + "/" + users.length + " 人";
+      }
+
+      const userList = document.getElementById("adminUserList");
+      if (!userList) return;
+      userList.innerHTML = "";
+      if (filtered.length === 0) {
+        const emp = document.createElement("div");
+        emp.className = "admin-empty";
+        emp.textContent = users.length === 0 ? "暂无其他注册用户。" : "没有符合筛选条件的用户。";
+        userList.appendChild(emp);
+        return;
+      }
+      for (const u of filtered) {
+        const row = document.createElement("div");
+        row.className = "admin-row";
+        const info = document.createElement("div");
+        info.className = "admin-row-info";
+        const main = document.createElement("div");
+        main.className = "admin-row-main";
+        const nameEl = document.createElement("span");
+        nameEl.textContent = u.username;
+        const stPill = document.createElement("span");
+        stPill.className = u.disabled ? "status-pill-ban" : "status-pill-ok";
+        stPill.textContent = u.disabled ? "已禁用" : "正常";
+        main.append(nameEl, stPill);
+
+        const meta = document.createElement("div");
+        meta.className = "admin-row-meta";
+        meta.textContent =
+          "清单 " +
+          Number(u.itemCount || 0) +
+          " 条 · 注册于 " +
+          (u.createdAt ? u.createdAt.slice(0, 10) : "-") +
+          (u.invitedByCode ? " · 来源 " + u.invitedByCode : "");
+        info.append(main, meta);
+
+        const acts = document.createElement("div");
+        acts.className = "admin-row-actions";
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.textContent = u.disabled ? "启用" : "禁用";
+        toggleBtn.addEventListener("click", async () => {
+          try {
+            await api("/api/admin/users/" + encodeURIComponent(u.username), {
+              method: "PATCH",
+              body: JSON.stringify({ disabled: !u.disabled }),
+            });
+            showToast((!u.disabled ? "已禁用 " : "已启用 ") + u.username);
+            loadAdminOverview();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        const resetPwBtn = document.createElement("button");
+        resetPwBtn.type = "button";
+        resetPwBtn.textContent = "重置密码";
+        resetPwBtn.addEventListener("click", async () => {
+          const np = prompt("为用户「" + u.username + "」设置新密码（6-72 位）：");
+          if (!np) return;
+          try {
+            await api("/api/admin/users/" + encodeURIComponent(u.username), {
+              method: "PATCH",
+              body: JSON.stringify({ newPassword: np }),
+            });
+            showToast("已重置「" + u.username + "」的密码");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        const delUserBtn = document.createElement("button");
+        delUserBtn.type = "button";
+        delUserBtn.className = "danger";
+        delUserBtn.textContent = "删除";
+        delUserBtn.addEventListener("click", async () => {
+          if (!confirm("确定删除用户「" + u.username + "」及其全部追番数据？不可恢复。")) return;
+          try {
+            await api("/api/admin/users/" + encodeURIComponent(u.username), { method: "DELETE" });
+            showToast("已删除用户「" + u.username + "」");
+            loadAdminOverview();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        acts.append(toggleBtn, resetPwBtn, delUserBtn);
+        row.append(info, acts);
+        userList.appendChild(row);
+      }
+    }
+
     function renderAdminOverview(data) {
       adminOverviewData = data;
       registrationMode = data.registrationMode || "invite";
       syncAuthUI();
       syncAdminTmdbUI(data.tmdb);
+      renderAdminSecurity(data.adminAuth);
       if (data.playSources) renderAdminSources(data.playSources);
+      renderAdminKpis(data);
 
       document.querySelectorAll("#regModeSwitcher .mode-pill").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === registrationMode);
@@ -6838,92 +7052,7 @@
         }
       }
 
-      const users = Array.isArray(data.users) ? data.users : [];
-      document.getElementById("adminUserCount").textContent = users.length + " 人";
-      const userList = document.getElementById("adminUserList");
-      userList.innerHTML = "";
-      if (users.length === 0) {
-        const emp = document.createElement("div");
-        emp.className = "admin-empty";
-        emp.textContent = "暂无其他注册用户。";
-        userList.appendChild(emp);
-      } else {
-        for (const u of users) {
-          const row = document.createElement("div");
-          row.className = "admin-row";
-          const info = document.createElement("div");
-          info.className = "admin-row-info";
-          const main = document.createElement("div");
-          main.className = "admin-row-main";
-          const nameEl = document.createElement("span");
-          nameEl.textContent = u.username;
-          const stPill = document.createElement("span");
-          stPill.className = u.disabled ? "status-pill-ban" : "status-pill-ok";
-          stPill.textContent = u.disabled ? "已禁用" : "正常";
-          main.append(nameEl, stPill);
-
-          const meta = document.createElement("div");
-          meta.className = "admin-row-meta";
-          meta.textContent =
-            "清单 " +
-            Number(u.itemCount || 0) +
-            " 条 · 注册于 " +
-            (u.createdAt ? u.createdAt.slice(0, 10) : "-") +
-            (u.invitedByCode ? " · 邀请码 " + u.invitedByCode : "");
-          info.append(main, meta);
-
-          const acts = document.createElement("div");
-          acts.className = "admin-row-actions";
-          const toggleBtn = document.createElement("button");
-          toggleBtn.type = "button";
-          toggleBtn.textContent = u.disabled ? "启用" : "禁用";
-          toggleBtn.addEventListener("click", async () => {
-            try {
-              await api("/api/admin/users/" + encodeURIComponent(u.username), {
-                method: "PATCH",
-                body: JSON.stringify({ disabled: !u.disabled }),
-              });
-              showToast((!u.disabled ? "已禁用 " : "已启用 ") + u.username);
-              loadAdminOverview();
-            } catch (err) {
-              showToast(err.message);
-            }
-          });
-          const resetPwBtn = document.createElement("button");
-          resetPwBtn.type = "button";
-          resetPwBtn.textContent = "重置密码";
-          resetPwBtn.addEventListener("click", async () => {
-            const np = prompt("为用户「" + u.username + "」设置新密码（6-72 位）：");
-            if (!np) return;
-            try {
-              await api("/api/admin/users/" + encodeURIComponent(u.username), {
-                method: "PATCH",
-                body: JSON.stringify({ newPassword: np }),
-              });
-              showToast("已重置「" + u.username + "」的密码");
-            } catch (err) {
-              showToast(err.message);
-            }
-          });
-          const delUserBtn = document.createElement("button");
-          delUserBtn.type = "button";
-          delUserBtn.className = "danger";
-          delUserBtn.textContent = "删除";
-          delUserBtn.addEventListener("click", async () => {
-            if (!confirm("确定删除用户「" + u.username + "」及其全部追番数据？不可恢复。")) return;
-            try {
-              await api("/api/admin/users/" + encodeURIComponent(u.username), { method: "DELETE" });
-              showToast("已删除用户「" + u.username + "」");
-              loadAdminOverview();
-            } catch (err) {
-              showToast(err.message);
-            }
-          });
-          acts.append(toggleBtn, resetPwBtn, delUserBtn);
-          row.append(info, acts);
-          userList.appendChild(row);
-        }
-      }
+      renderAdminUsersList();
     }
 
     async function loadAdminOverview() {
@@ -7193,6 +7322,211 @@
         );
       } catch (err) {
         showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminMainTabs")?.addEventListener("click", (e) => {
+      const btn = e.target.closest(".admin-main-tab[data-admin-tab]");
+      if (!btn) return;
+      switchAdminMainTab(btn.dataset.adminTab || "overview");
+    });
+
+    document.getElementById("adminRefreshBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("adminRefreshBtn");
+      if (btn) btn.disabled = true;
+      try {
+        await loadAdminOverview();
+        showToast("后台数据已刷新");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminSourcesFilterInput")?.addEventListener("input", (e) => {
+      adminSourcesFilterKw = e.target.value || "";
+      renderAdminSources();
+    });
+    document.getElementById("adminSourcesFilterMode")?.addEventListener("change", (e) => {
+      adminSourcesFilterMode = e.target.value || "all";
+      renderAdminSources();
+    });
+
+    document.getElementById("adminUserSearchInput")?.addEventListener("input", (e) => {
+      adminUserSearchKw = e.target.value || "";
+      renderAdminUsersList();
+    });
+    document.getElementById("adminUserStatusFilter")?.addEventListener("change", (e) => {
+      adminUserStatusFilter = e.target.value || "all";
+      renderAdminUsersList();
+    });
+
+    document.getElementById("adminCreateUserForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const unameInput = document.getElementById("adminCreateUsernameInput");
+      const pwInput = document.getElementById("adminCreatePasswordInput");
+      const btn = document.getElementById("adminCreateUserBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/users", {
+          method: "POST",
+          body: JSON.stringify({
+            username: unameInput.value.trim(),
+            password: pwInput.value,
+          }),
+        });
+        unameInput.value = "";
+        pwInput.value = "";
+        showToast("已创建用户：" + (res.user?.username || ""));
+        loadAdminOverview();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminClearExhaustedInvitesBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("adminClearExhaustedInvitesBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/invites?exhausted=1", { method: "DELETE" });
+        renderAdminOverview({ ...(adminOverviewData || {}), invites: res.invites || [] });
+        showToast(res.removed > 0 ? "已清理 " + res.removed + " 个已用完邀请码" : "没有已用完的邀请码");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    async function handleAdminClearCache(target, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api("/api/admin/cache/clear", {
+          method: "POST",
+          body: JSON.stringify({ target }),
+        });
+        if (target === "play" || target === "all") clearClientPlaySearchCache();
+        if (target === "discover" || target === "all") clearClientDiscoverCaches();
+        const hint = document.getElementById("adminCacheHint");
+        const parts = [];
+        if (res.playSourcesVersion) parts.push("搜源缓存已升级至 v" + res.playSourcesVersion);
+        if (typeof res.clearedKeys === "number" && (target === "discover" || target === "all")) {
+          parts.push("已清理 " + res.clearedKeys + " 条 KV 榜单缓存");
+        }
+        const msg = parts.join(" · ") || "缓存已清理";
+        if (hint) hint.textContent = msg;
+        showToast(msg);
+        loadAdminOverview();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    document.getElementById("adminClearPlayCacheBtn")?.addEventListener("click", function () {
+      handleAdminClearCache("play", this);
+    });
+    document.getElementById("adminClearDiscoverCacheBtn")?.addEventListener("click", function () {
+      handleAdminClearCache("discover", this);
+    });
+    document.getElementById("adminClearAllCacheBtn")?.addEventListener("click", function () {
+      handleAdminClearCache("all", this);
+    });
+
+    document.getElementById("adminShowPwCheck")?.addEventListener("change", (e) => {
+      const tp = e.target.checked ? "text" : "password";
+      ["adminCurPwInput", "adminNewPwInput", "adminConfirmPwInput"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.type = tp;
+      });
+    });
+
+    function updateAdminPwStrength(pw) {
+      const el = document.getElementById("adminPwStrength");
+      if (!el) return;
+      el.classList.remove("is-weak", "is-mid", "is-strong");
+      if (!pw) {
+        el.textContent = "强度：未填写";
+        return;
+      }
+      let kinds = 0;
+      if (/[a-z]/.test(pw)) kinds++;
+      if (/[A-Z]/.test(pw)) kinds++;
+      if (/\d/.test(pw)) kinds++;
+      if (/[^A-Za-z0-9]/.test(pw)) kinds++;
+      if (pw.length < 6 || (pw.length < 8 && kinds < 2)) {
+        el.textContent = "强度：弱";
+        el.classList.add("is-weak");
+      } else if (pw.length >= 10 && kinds >= 3) {
+        el.textContent = "强度：强";
+        el.classList.add("is-strong");
+      } else {
+        el.textContent = "强度：中";
+        el.classList.add("is-mid");
+      }
+    }
+
+    document.getElementById("adminNewPwInput")?.addEventListener("input", (e) => {
+      updateAdminPwStrength(e.target.value || "");
+    });
+
+    document.getElementById("adminPasswordForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("adminPwError");
+      const curPw = document.getElementById("adminCurPwInput").value;
+      const newPw = document.getElementById("adminNewPwInput").value;
+      const confirmPw = document.getElementById("adminConfirmPwInput").value;
+      if (errEl) errEl.textContent = "";
+      if (newPw !== confirmPw) {
+        if (errEl) errEl.textContent = "两次输入的新密码不一致";
+        return;
+      }
+      const btn = document.getElementById("adminSavePwBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/password", {
+          method: "POST",
+          body: JSON.stringify({ currentPassword: curPw, newPassword: newPw }),
+        });
+        document.getElementById("adminPasswordForm").reset();
+        updateAdminPwStrength("");
+        adminOverviewData = { ...(adminOverviewData || {}), adminAuth: res.adminAuth };
+        renderAdminSecurity(res.adminAuth);
+        showToast("管理员密码已更新，其他设备需重新登录");
+      } catch (err) {
+        if (errEl) errEl.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminResetDefaultPwBtn")?.addEventListener("click", async () => {
+      const errEl = document.getElementById("adminPwError");
+      if (errEl) errEl.textContent = "";
+      let curPw = document.getElementById("adminCurPwInput")?.value || "";
+      if (!curPw) {
+        curPw = prompt("请输入当前管理员密码以验证并恢复默认环境变量密码：") || "";
+        if (!curPw) return;
+      }
+      if (!confirm("确定清除自定义密码并恢复使用 Cloudflare Secret（ACCESS_PASSWORD）？")) return;
+      const btn = document.getElementById("adminResetDefaultPwBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/password", {
+          method: "DELETE",
+          body: JSON.stringify({ currentPassword: curPw }),
+        });
+        document.getElementById("adminPasswordForm")?.reset();
+        updateAdminPwStrength("");
+        adminOverviewData = { ...(adminOverviewData || {}), adminAuth: res.adminAuth };
+        renderAdminSecurity(res.adminAuth);
+        showToast("已恢复默认环境变量密码");
+      } catch (err) {
+        if (errEl) errEl.textContent = err.message;
       } finally {
         btn.disabled = false;
       }

@@ -685,136 +685,230 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
   <div id="adminBackdrop" class="modal-backdrop hidden">
     <div id="adminModal" class="modal admin-modal">
       <div class="modal-header">
-        <h2>管理后台 · 站点设置与用户</h2>
-        <button type="button" id="closeAdminX" class="ghost-btn" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-
-      <div class="admin-section">
-        <div class="admin-section-title">
-          <span>注册权限模式</span>
-          <span class="admin-section-sub">实时生效</span>
-        </div>
-        <div id="regModeSwitcher" class="mode-switcher">
-          <button type="button" class="mode-pill" data-mode="invite">
-            <span>仅邀请码注册</span>
-            <small>需输入有效邀请码</small>
+        <h2>管理后台 · 站点配置与运维</h2>
+        <div class="admin-head-actions">
+          <button type="button" id="adminRefreshBtn" class="ghost-btn" title="刷新后台数据" aria-label="刷新后台数据">
+            <svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
           </button>
-          <button type="button" class="mode-pill" data-mode="open">
-            <span>开放自由注册</span>
-            <small>访客可直接注册</small>
-          </button>
-          <button type="button" class="mode-pill" data-mode="closed">
-            <span>关闭注册</span>
-            <small>暂停新账号加入</small>
+          <button type="button" id="closeAdminX" class="ghost-btn" aria-label="关闭">
+            <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
       </div>
 
-      <div class="admin-section">
-        <div class="admin-section-title">
-          <span>元数据与 TMDB 接口</span>
-          <span id="adminTmdbStatus" class="admin-section-sub">未配置</span>
-        </div>
-        <div id="tmdbModeSwitcher" class="mode-switcher">
-          <button type="button" class="mode-pill" data-tmdb-mode="tmdb">
-            <span>TMDB 优先</span>
-            <small>三频道全走 TMDB</small>
-          </button>
-          <button type="button" class="mode-pill" data-tmdb-mode="hybrid">
-            <span>混合模式</span>
-            <small>影视用 TMDB / 动漫用 BGM</small>
-          </button>
-          <button type="button" class="mode-pill" data-tmdb-mode="bgm">
-            <span>仅 Bangumi</span>
-            <small>停用 TMDB 榜单与搜索</small>
-          </button>
-        </div>
-        <form id="adminTmdbForm" class="tmdb-config-row">
-          <input id="adminTmdbKeyInput" type="password" placeholder="粘贴 TMDB v3 API Key 或 v4 Read Access Token（留空保持不变）" autocomplete="off" />
-          <button type="button" id="testTmdbBtn">测试连通</button>
-          <button type="submit" id="saveTmdbBtn" class="primary">保存密钥</button>
-          <button type="button" id="clearTmdbBtn" class="danger hidden">清除密钥</button>
-        </form>
-        <div class="tmdb-config-hint">自动识别 v3 API Key 与 v4 Bearer Token；若已在 Cloudflare 配置 Secret <code>TMDB_API_KEY</code>，则优先使用环境变量。</div>
+      <div id="adminMainTabs" class="admin-main-tabs" role="tablist">
+        <button type="button" class="admin-main-tab active" data-admin-tab="overview">概览与系统</button>
+        <button type="button" class="admin-main-tab" data-admin-tab="sources">采集源与 TMDB</button>
+        <button type="button" class="admin-main-tab" data-admin-tab="users">用户与邀请码</button>
+        <button type="button" class="admin-main-tab" data-admin-tab="security">安全与密码</button>
       </div>
 
-      <div class="admin-section">
-        <div class="admin-section-title">
-          <span>播放采集源与订阅</span>
-          <div class="admin-src-head-actions">
-            <span id="adminSourcesCount" class="admin-section-sub">0/0 启用</span>
-            <button type="button" id="adminTestSourcesBtn">一键测速</button>
-            <button type="button" id="adminResetSourcesBtn" title="恢复内置源默认开关状态（保留自定义源）">重置开关</button>
+      <div id="adminPaneOverview" class="admin-main-pane">
+        <div id="adminKpiGrid" class="admin-kpi-grid"></div>
+
+        <div class="admin-section">
+          <div class="admin-section-title">
+            <span>注册权限模式</span>
+            <span class="admin-section-sub">实时生效</span>
+          </div>
+          <div id="regModeSwitcher" class="mode-switcher">
+            <button type="button" class="mode-pill" data-mode="invite">
+              <span>仅邀请码注册</span>
+              <small>需输入有效邀请码</small>
+            </button>
+            <button type="button" class="mode-pill" data-mode="open">
+              <span>开放自由注册</span>
+              <small>访客可直接注册</small>
+            </button>
+            <button type="button" class="mode-pill" data-mode="closed">
+              <span>关闭注册</span>
+              <small>暂停新账号加入</small>
+            </button>
           </div>
         </div>
-        <div id="adminSourcesTabs" class="admin-sources-tabs" role="tablist">
-          <button type="button" class="admin-sources-tab active" data-src-tab="list">采集源列表</button>
-          <button type="button" class="admin-sources-tab" data-src-tab="add">添加 / JSON导入</button>
-          <button type="button" class="admin-sources-tab" data-src-tab="subs">订阅源同步</button>
+
+        <div class="admin-section">
+          <div class="admin-section-title">
+            <span>缓存与运维工具</span>
+            <span id="adminCacheHint" class="admin-section-sub">可按模块刷新服务端 KV 缓存</span>
+          </div>
+          <div class="admin-cache-actions">
+            <button type="button" id="adminClearPlayCacheBtn">清理搜源缓存</button>
+            <button type="button" id="adminClearDiscoverCacheBtn">清理榜单与排行缓存</button>
+            <button type="button" id="adminClearAllCacheBtn" class="primary">清理全部服务端缓存</button>
+          </div>
         </div>
-        <div id="adminSourcesPaneList">
-          <div id="adminSourcesList" class="admin-list admin-sources-list"></div>
+      </div>
+
+      <div id="adminPaneSources" class="admin-main-pane hidden">
+        <div class="admin-section">
+          <div class="admin-section-title">
+            <span>播放采集源与订阅</span>
+            <div class="admin-src-head-actions">
+              <span id="adminSourcesCount" class="admin-section-sub">0/0 启用</span>
+              <button type="button" id="adminTestSourcesBtn">一键测速</button>
+              <button type="button" id="adminResetSourcesBtn" title="恢复内置源默认开关状态（保留自定义源）">重置开关</button>
+            </div>
+          </div>
+          <div id="adminSourcesTabs" class="admin-sources-tabs" role="tablist">
+            <button type="button" class="admin-sources-tab active" data-src-tab="list">采集源列表</button>
+            <button type="button" class="admin-sources-tab" data-src-tab="add">添加 / JSON导入</button>
+            <button type="button" class="admin-sources-tab" data-src-tab="subs">订阅源同步</button>
+          </div>
+          <div id="adminSourcesPaneList">
+            <div class="admin-filter-row">
+              <input id="adminSourcesFilterInput" type="search" placeholder="筛选源名称 / Key / 接口域名..." autocomplete="off" />
+              <select id="adminSourcesFilterMode" aria-label="采集源筛选">
+                <option value="all">全部来源</option>
+                <option value="enabled">仅看启用</option>
+                <option value="custom">仅自定义</option>
+              </select>
+            </div>
+            <div id="adminSourcesList" class="admin-list admin-sources-list"></div>
+          </div>
+          <div id="adminSourcesPaneAdd" class="hidden">
+            <form id="adminAddSourceForm" class="admin-src-form">
+              <input id="adminSrcNameInput" type="text" placeholder="名称（如：精选源）" maxlength="40" required />
+              <input id="adminSrcApiInput" type="url" placeholder="MacCMS JSON 接口地址（https://.../api.php/provide/vod/）" maxlength="500" required />
+              <label class="admin-src-check">
+                <input id="adminSrcCdnCheck" type="checkbox" />
+                <span>海内外双通</span>
+              </label>
+              <button type="submit" id="adminAddSourceBtn" class="primary">添加采集源</button>
+            </form>
+            <form id="adminImportSourcesForm" class="admin-src-import">
+              <textarea id="adminImportJsonInput" rows="3" placeholder='支持粘贴 JSON 数组（兼容 KVideo 格式），例：[{"id":"my_src","name":"我的源","baseUrl":"https://example.com/api.php/provide/vod/"}]'></textarea>
+              <div class="admin-src-import-foot">
+                <span class="tmdb-config-hint" style="margin:0;">自动去重并跳过成人分组源；最多保留 50 条自定义源，搜索并发上限 30 条。</span>
+                <button type="submit" id="adminImportSourcesBtn">批量导入 JSON</button>
+              </div>
+            </form>
+          </div>
+          <div id="adminSourcesPaneSubs" class="hidden">
+            <form id="adminAddSubForm" class="admin-src-sub-form">
+              <input id="adminSubNameInput" type="text" placeholder="订阅名称（如：每日更新源）" maxlength="40" required />
+              <input id="adminSubUrlInput" type="url" placeholder="远程 JSON 订阅链接（https://...）" maxlength="500" required />
+              <button type="submit" id="adminAddSubBtn" class="primary">添加并同步</button>
+            </form>
+            <div id="adminSubList" class="admin-list"></div>
+          </div>
         </div>
-        <div id="adminSourcesPaneAdd" class="hidden">
-          <form id="adminAddSourceForm" class="admin-src-form">
-            <input id="adminSrcNameInput" type="text" placeholder="名称（如：精选源）" maxlength="40" required />
-            <input id="adminSrcApiInput" type="url" placeholder="MacCMS JSON 接口地址（https://.../api.php/provide/vod/）" maxlength="500" required />
-            <label class="admin-src-check">
-              <input id="adminSrcCdnCheck" type="checkbox" />
-              <span>海内外双通</span>
-            </label>
-            <button type="submit" id="adminAddSourceBtn" class="primary">添加采集源</button>
+
+        <div class="admin-section">
+          <div class="admin-section-title">
+            <span>元数据与 TMDB 接口</span>
+            <span id="adminTmdbStatus" class="admin-section-sub">未配置</span>
+          </div>
+          <div id="tmdbModeSwitcher" class="mode-switcher">
+            <button type="button" class="mode-pill" data-tmdb-mode="tmdb">
+              <span>TMDB 优先</span>
+              <small>三频道全走 TMDB</small>
+            </button>
+            <button type="button" class="mode-pill" data-tmdb-mode="hybrid">
+              <span>混合模式</span>
+              <small>影视用 TMDB / 动漫用 BGM</small>
+            </button>
+            <button type="button" class="mode-pill" data-tmdb-mode="bgm">
+              <span>仅 Bangumi</span>
+              <small>停用 TMDB 榜单与搜索</small>
+            </button>
+          </div>
+          <form id="adminTmdbForm" class="tmdb-config-row">
+            <input id="adminTmdbKeyInput" type="password" placeholder="粘贴 TMDB v3 API Key 或 v4 Read Access Token（留空保持不变）" autocomplete="off" />
+            <button type="button" id="testTmdbBtn">测试连通</button>
+            <button type="submit" id="saveTmdbBtn" class="primary">保存密钥</button>
+            <button type="button" id="clearTmdbBtn" class="danger hidden">清除密钥</button>
           </form>
-          <form id="adminImportSourcesForm" class="admin-src-import">
-            <textarea id="adminImportJsonInput" rows="3" placeholder='支持粘贴 JSON 数组（兼容 KVideo 格式），例：[{"id":"my_src","name":"我的源","baseUrl":"https://example.com/api.php/provide/vod/"}]'></textarea>
-            <div class="admin-src-import-foot">
-              <span class="tmdb-config-hint" style="margin:0;">自动去重并跳过成人分组源；最多保留 50 条自定义源，搜索并发上限 30 条。</span>
-              <button type="submit" id="adminImportSourcesBtn">批量导入 JSON</button>
+          <div class="tmdb-config-hint">自动识别 v3 API Key 与 v4 Bearer Token；若已在 Cloudflare 配置 Secret <code>TMDB_API_KEY</code>，则优先使用环境变量。</div>
+        </div>
+      </div>
+
+      <div id="adminPaneUsers" class="admin-main-pane hidden">
+        <div class="admin-section">
+          <div class="admin-section-title">
+            <span>邀请码管理</span>
+            <div class="admin-src-head-actions">
+              <span id="adminInviteCount" class="admin-section-sub">0 个</span>
+              <button type="button" id="adminClearExhaustedInvitesBtn">清理已用完</button>
+            </div>
+          </div>
+          <form id="createInviteForm" class="invite-create-row">
+            <input id="inviteNoteInput" type="text" placeholder="备注（如：给朋友）" maxlength="60" />
+            <select id="inviteMaxUsesSelect" title="可用次数">
+              <option value="1">1 次</option>
+              <option value="5">5 次</option>
+              <option value="10">10 次</option>
+              <option value="0">不限次</option>
+            </select>
+            <input id="inviteCustomCodeInput" type="text" placeholder="自定义码（留空自动生成）" maxlength="32" />
+            <button type="submit" id="createInviteBtn" class="primary">生成邀请码</button>
+          </form>
+          <div id="adminInviteList" class="admin-list"></div>
+        </div>
+
+        <div class="admin-section">
+          <div class="admin-section-title">
+            <span>已注册用户</span>
+            <span id="adminUserCount" class="admin-section-sub">0 人</span>
+          </div>
+          <form id="adminCreateUserForm" class="admin-create-user-form">
+            <input id="adminCreateUsernameInput" type="text" placeholder="新建用户名（2-24位字母数字下划线）" maxlength="24" autocomplete="off" required />
+            <input id="adminCreatePasswordInput" type="password" placeholder="初始密码（6-72位）" maxlength="72" autocomplete="new-password" required />
+            <button type="submit" id="adminCreateUserBtn" class="primary">新建用户</button>
+          </form>
+          <div class="admin-filter-row">
+            <input id="adminUserSearchInput" type="search" placeholder="按用户名或邀请码筛选..." autocomplete="off" />
+            <select id="adminUserStatusFilter" aria-label="用户状态筛选">
+              <option value="all">全部状态</option>
+              <option value="active">正常</option>
+              <option value="disabled">已禁用</option>
+            </select>
+          </div>
+          <div id="adminUserList" class="admin-list"></div>
+        </div>
+      </div>
+
+      <div id="adminPaneSecurity" class="admin-main-pane hidden">
+        <div class="admin-section">
+          <div class="admin-section-title">
+            <span>管理员登录密码（admin）</span>
+            <span id="adminPwModeBadge" class="admin-section-sub">当前：默认环境变量密码</span>
+          </div>
+          <form id="adminPasswordForm" class="admin-pw-form">
+            <div>
+              <label class="field-label" for="adminCurPwInput">当前密码</label>
+              <input id="adminCurPwInput" type="password" autocomplete="current-password" placeholder="输入当前管理员密码" required />
+            </div>
+            <div>
+              <label class="field-label" for="adminNewPwInput">新密码（6-72 位）</label>
+              <input id="adminNewPwInput" type="password" autocomplete="new-password" minlength="6" maxlength="72" placeholder="输入新密码（建议包含字母与数字）" required />
+            </div>
+            <div>
+              <label class="field-label" for="adminConfirmPwInput">确认新密码</label>
+              <input id="adminConfirmPwInput" type="password" autocomplete="new-password" minlength="6" maxlength="72" placeholder="再次输入新密码" required />
+            </div>
+            <div class="admin-pw-foot">
+              <label class="admin-src-check">
+                <input id="adminShowPwCheck" type="checkbox" />
+                <span>显示密码</span>
+              </label>
+              <span id="adminPwStrength" class="admin-pw-strength">强度：未填写</span>
+            </div>
+            <div id="adminPwError" class="login-error"></div>
+            <div class="admin-cache-actions">
+              <button type="submit" id="adminSavePwBtn" class="primary">更新管理员密码</button>
+              <button type="button" id="adminResetDefaultPwBtn" class="danger hidden">恢复默认环境变量密码</button>
             </div>
           </form>
+          <div class="admin-security-note">
+            新密码经 PBKDF2-SHA256 独立加盐哈希后持久化保存；修改或重置后将立即轮换管理员会话版本（<code>sv</code>），其他已登录管理员设备会自动失效并需重新验证。若需兜底，仍可通过「恢复默认环境变量密码」切回 Cloudflare Secret（<code>ACCESS_PASSWORD</code>）。
+          </div>
         </div>
-        <div id="adminSourcesPaneSubs" class="hidden">
-          <form id="adminAddSubForm" class="admin-src-sub-form">
-            <input id="adminSubNameInput" type="text" placeholder="订阅名称（如：每日更新源）" maxlength="40" required />
-            <input id="adminSubUrlInput" type="url" placeholder="远程 JSON 订阅链接（https://...）" maxlength="500" required />
-            <button type="submit" id="adminAddSubBtn" class="primary">添加并同步</button>
-          </form>
-          <div id="adminSubList" class="admin-list"></div>
-        </div>
-      </div>
-
-      <div class="admin-section">
-        <div class="admin-section-title">
-          <span>邀请码管理</span>
-          <span id="adminInviteCount" class="admin-section-sub">0 个</span>
-        </div>
-        <form id="createInviteForm" class="invite-create-row">
-          <input id="inviteNoteInput" type="text" placeholder="备注（如：给朋友）" maxlength="60" />
-          <select id="inviteMaxUsesSelect" title="可用次数">
-            <option value="1">1 次</option>
-            <option value="5">5 次</option>
-            <option value="10">10 次</option>
-            <option value="0">不限次</option>
-          </select>
-          <input id="inviteCustomCodeInput" type="text" placeholder="自定义码（留空自动生成）" maxlength="32" />
-          <button type="submit" id="createInviteBtn" class="primary">生成邀请码</button>
-        </form>
-        <div id="adminInviteList" class="admin-list"></div>
-      </div>
-
-      <div class="admin-section">
-        <div class="admin-section-title">
-          <span>已注册用户</span>
-          <span id="adminUserCount" class="admin-section-sub">0 人</span>
-        </div>
-        <div id="adminUserList" class="admin-list"></div>
       </div>
     </div>
   </div>
 
-  <!-- 普通用户修改密码弹窗 -->
+  <!-- 登录用户（含管理员与普通用户）修改密码弹窗 -->
   <div id="changePwBackdrop" class="modal-backdrop hidden">
     <div class="modal auth-modal">
       <div class="modal-header">
