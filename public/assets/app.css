@@ -5228,6 +5228,9 @@
       flex-direction: column;
       gap: 10px;
     }
+    .admin-pw-form input:not([type="checkbox"]) {
+      width: 100%;
+    }
     .admin-pw-foot {
       display: flex;
       align-items: center;
