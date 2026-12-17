@@ -97,6 +97,7 @@ import {
   safeJsonForScript,
   searchBgm,
   searchPlaySources,
+  createPlaySearchStream,
   searchShortDramas,
   searchTmdb,
   tmdbFetch,
@@ -117,7 +118,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261217-3";
+const ASSET_VER = "20261217-4";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -542,6 +543,37 @@ async function handleRequest(request, env, ctx) {
         } catch (err) {
           return jsonResponse({ error: err.message }, 502);
         }
+      }
+
+      if (pathname === "/api/play/search-stream" && method === "GET") {
+        if (!user) {
+          return jsonResponse({ error: "请先登录或注册后再使用播放功能" }, 401);
+        }
+        const kw = (url.searchParams.get("kw") || "").trim();
+        if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
+        if (kw.length > 60) return jsonResponse({ error: "关键词过长" }, 400);
+        const refresh = url.searchParams.get("refresh") === "1";
+        const includeBns = url.searchParams.get("includeBns") === "1";
+        const mediaType = (url.searchParams.get("mediaType") || "").trim().toLowerCase();
+        const wantBns = includeBns && (!mediaType || mediaType === "anime");
+        const stream = createPlaySearchStream({
+          env,
+          ctx,
+          kw,
+          refresh,
+          wantBns,
+          searchBnsFn: () => searchBainiaosheAnime(env, kw, refresh),
+          readBnsSessionFn: () => readBainiaosheSession(env, user),
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-store",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          },
+        });
       }
 
       if (pathname.startsWith("/api/bainiaoshe/")) {

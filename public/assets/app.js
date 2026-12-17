@@ -2804,6 +2804,107 @@
       return btn;
     }
 
+    function comparePlayResultsClient(a, b, bnsConnected) {
+      const aBns = a?.source === "bainiaoshe";
+      const bBns = b?.source === "bainiaoshe";
+      if (aBns !== bBns) {
+        if (bnsConnected === true) return aBns ? -1 : 1;
+        return aBns ? 1 : -1;
+      }
+      const scoreDiff = (b.score || 0) - (a.score || 0);
+      if (Math.abs(scoreDiff) > 5) return scoreDiff;
+      const cdnDiff = (b.globalCdn ? 1 : 0) - (a.globalCdn ? 1 : 0);
+      if (cdnDiff !== 0) return cdnDiff;
+      if (scoreDiff !== 0) return scoreDiff;
+      const epDiff = (b.epCount || 0) - (a.epCount || 0);
+      if (epDiff !== 0) return epDiff;
+      return (a.latency || 99999) - (b.latency || 99999);
+    }
+
+    async function searchPlayStream(keyword, { refresh = false, mediaType = "", signal, onEvent } = {}) {
+      const kw = String(keyword || "").trim();
+      if (!kw) return { keyword: "", results: [], errors: [] };
+      const mt = String(mediaType || "").trim().toLowerCase();
+      const includeBns = !mt || mt === "anime";
+      const qs =
+        "/api/play/search-stream?kw=" +
+        encodeURIComponent(kw) +
+        (mt ? "&mediaType=" + encodeURIComponent(mt) : "") +
+        (includeBns ? "&includeBns=1" : "") +
+        (refresh ? "&refresh=1" : "");
+      const res = await fetch(qs, {
+        signal,
+        headers: { Accept: "text/event-stream" },
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "搜索片源失败 (" + res.status + ")");
+      }
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (!res.body || typeof res.body.getReader !== "function" || !ct.includes("text/event-stream")) {
+        const fallback = await searchPlay(kw, refresh, mt);
+        onEvent?.({ type: "start", totalSources: 1, cached: false });
+        onEvent?.({
+          type: "batch",
+          source: "fallback",
+          results: Array.isArray(fallback.results) ? fallback.results : [],
+          completedSources: 1,
+          totalSources: 1,
+        });
+        onEvent?.({
+          type: "complete",
+          errors: Array.isArray(fallback.errors) ? fallback.errors : [],
+          bnsConnected: fallback.bnsConnected,
+          completedSources: 1,
+          totalSources: 1,
+        });
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let gotComplete = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const raw = line.slice(5).trim();
+            if (!raw) continue;
+            try {
+              const msg = JSON.parse(raw);
+              if (msg?.type === "complete") gotComplete = true;
+              onEvent?.(msg);
+            } catch {
+              // ignore malformed SSE chunk
+            }
+          }
+        }
+        const tail = decoder.decode();
+        if (tail) buffer += tail;
+        if (buffer.trim().startsWith("data:")) {
+          const raw = buffer.trim().slice(5).trim();
+          if (raw) {
+            try {
+              const msg = JSON.parse(raw);
+              if (msg?.type === "complete") gotComplete = true;
+              onEvent?.(msg);
+            } catch {}
+          }
+        }
+        if (!gotComplete) {
+          onEvent?.({ type: "complete", errors: [] });
+        }
+      } finally {
+        try { reader.releaseLock(); } catch {}
+      }
+    }
+
     async function searchPlay(keyword, refresh = false, mediaType = "") {
       const kw = String(keyword || "").trim();
       if (!kw) return { keyword: "", results: [], errors: [] };
@@ -2857,6 +2958,7 @@
     const PLAY_PROGRESS_LS = "anime_play_progress_v1";
     const PLAY_SEEN_PREFIX = "anime_ep_seen_v1:";
     const PLAY_RATE_LS = "anime_play_rate_v1";
+    const PLAY_SKIP_LS = "anime_play_skip_v1";
     const PLAY_ACTIVE_TAB_LS = "anime_play_active_tab_v1";
     const PLAY_TAB_ID = "tab_" + Math.random().toString(36).slice(2) + "_" + Date.now();
     const VALID_PLAY_RATES = [0.75, 1, 1.25, 1.5, 2];
@@ -2874,11 +2976,14 @@
     let hlsInstance = null;
     let onPlayFatal = null; // 致命错误的兜底回调（自动切源 / 连播）
     let playSearchSeq = 0; // 防止旧请求覆盖新会话
+    let playSearchAbortCtrl = null; // 中止进行中的 SSE 搜源
     let playUrlSeq = 0; // 防止异步 loadHlsLib() 后旧播放覆盖当前播放
     let pendingSeekHandler = null;
     let playBroadcastCh = null;
     let crossTabListenersBound = false;
     let playStallTimer = null;
+    let stageToastTimer = null;
+    let skipEditScope = "show"; // "show" | "global"
     let epListReversed = false;
     let sourcesExpanded = false;
     let episodeSynopsisSeq = 0;
@@ -3282,6 +3387,193 @@
       document.getElementById("dplayerFsSub").textContent = sub || "";
     }
 
+    function showStageToast(text, durationMs = 1500) {
+      const el = document.getElementById("dplayerStageToast");
+      if (!el || !text) return;
+      el.textContent = String(text);
+      el.classList.remove("hidden");
+      if (stageToastTimer) clearTimeout(stageToastTimer);
+      stageToastTimer = setTimeout(() => {
+        el.classList.add("hidden");
+        stageToastTimer = null;
+      }, Math.max(400, Number(durationMs) || 1500));
+    }
+
+    /* ---------- 跳过片头 / 片尾配置与检测 ---------- */
+
+    const DEFAULT_SKIP_GLOBAL = {
+      autoSkipIntro: false,
+      introSec: 90,
+      autoSkipOutro: false,
+      outroSec: 90,
+    };
+
+    function sanitizeSkipSec(val, fallback = 90) {
+      const n = Math.round(Number(val));
+      if (!Number.isFinite(n) || n < 0) return fallback;
+      return Math.min(600, n);
+    }
+
+    function readSkipStore() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(PLAY_SKIP_LS) || "{}");
+        const g = raw && typeof raw.global === "object" && raw.global ? raw.global : {};
+        const perShow = raw && typeof raw.perShow === "object" && raw.perShow ? raw.perShow : {};
+        return {
+          global: {
+            autoSkipIntro: Boolean(g.autoSkipIntro),
+            introSec: sanitizeSkipSec(g.introSec, DEFAULT_SKIP_GLOBAL.introSec),
+            autoSkipOutro: Boolean(g.autoSkipOutro),
+            outroSec: sanitizeSkipSec(g.outroSec, DEFAULT_SKIP_GLOBAL.outroSec),
+          },
+          perShow,
+        };
+      } catch {
+        return { global: { ...DEFAULT_SKIP_GLOBAL }, perShow: {} };
+      }
+    }
+
+    function writeSkipStore(store) {
+      try {
+        const keys = Object.keys(store.perShow || {});
+        if (keys.length > 120) {
+          const trimmed = {};
+          keys.slice(-100).forEach((k) => { trimmed[k] = store.perShow[k]; });
+          store.perShow = trimmed;
+        }
+        localStorage.setItem(PLAY_SKIP_LS, JSON.stringify(store));
+      } catch {}
+    }
+
+    function getEffectiveSkipConfig(showKey, mediaType = "") {
+      const store = readSkipStore();
+      const custom = showKey && store.perShow ? store.perShow[showKey] : null;
+      const isCustom = Boolean(custom && typeof custom === "object");
+      const base = isCustom ? custom : store.global;
+      const introSec = sanitizeSkipSec(base.introSec, store.global.introSec);
+      const outroSec = sanitizeSkipSec(base.outroSec, store.global.outroSec);
+      // 短剧每集常仅 1~3 分钟：除非当前剧集单独保存过设置，否则不应用全局 90s 自动跳过
+      const isShortDefault = mediaType === "short" && !isCustom;
+      return {
+        autoSkipIntro: isShortDefault ? false : Boolean(base.autoSkipIntro) && introSec > 0,
+        introSec,
+        autoSkipOutro: isShortDefault ? false : Boolean(base.autoSkipOutro) && outroSec > 0,
+        outroSec,
+        isCustom,
+        global: store.global,
+      };
+    }
+
+    function saveSkipConfig(scope, showKey, partial) {
+      const store = readSkipStore();
+      const targetKey = scope === "show" && showKey ? "show" : "global";
+      const prev =
+        targetKey === "show"
+          ? (store.perShow[showKey] || { ...store.global })
+          : store.global;
+      const next = {
+        autoSkipIntro: typeof partial.autoSkipIntro === "boolean" ? partial.autoSkipIntro : Boolean(prev.autoSkipIntro),
+        introSec: partial.introSec !== undefined ? sanitizeSkipSec(partial.introSec, prev.introSec) : sanitizeSkipSec(prev.introSec, 90),
+        autoSkipOutro: typeof partial.autoSkipOutro === "boolean" ? partial.autoSkipOutro : Boolean(prev.autoSkipOutro),
+        outroSec: partial.outroSec !== undefined ? sanitizeSkipSec(partial.outroSec, prev.outroSec) : sanitizeSkipSec(prev.outroSec, 90),
+      };
+      if (targetKey === "show") store.perShow[showKey] = next;
+      else store.global = next;
+      writeSkipStore(store);
+      syncSkipUI();
+    }
+
+    function clearShowSkipConfig(showKey) {
+      if (!showKey) return;
+      const store = readSkipStore();
+      if (store.perShow && Object.prototype.hasOwnProperty.call(store.perShow, showKey)) {
+        delete store.perShow[showKey];
+        writeSkipStore(store);
+      }
+      syncSkipUI();
+    }
+
+    function syncSkipUI() {
+      const btn = document.getElementById("dplayerSkipBtn");
+      const panel = document.getElementById("dplayerSkipPanel");
+      if (!btn || !panel) return;
+      const showKey = playSession ? playSession.key : "";
+      const mediaType = playSession ? playSession.mediaType : "";
+      const eff = getEffectiveSkipConfig(showKey, mediaType);
+      const activeScope = showKey ? skipEditScope : "global";
+
+      const parts = [];
+      if (eff.autoSkipIntro) parts.push("头" + eff.introSec + "s");
+      if (eff.autoSkipOutro) parts.push("尾" + eff.outroSec + "s");
+      btn.classList.toggle("active", parts.length > 0);
+      btn.textContent = parts.length > 0 ? "跳过 " + parts.join("/") : "跳过片头/尾";
+
+      panel.querySelectorAll(".dplayer-skip-scope-btn").forEach((b) => {
+        const sc = b.dataset.scope;
+        b.disabled = sc === "show" && !showKey;
+        b.classList.toggle("active", sc === activeScope);
+      });
+      const resetBtn = document.getElementById("dplayerSkipResetBtn");
+      if (resetBtn) resetBtn.classList.toggle("hidden", !showKey || !eff.isCustom);
+
+      const store = readSkipStore();
+      const editing = activeScope === "show" && showKey ? (store.perShow[showKey] || eff) : store.global;
+      const introCb = document.getElementById("dplayerSkipIntroEnable");
+      const introInput = document.getElementById("dplayerSkipIntroSec");
+      const outroCb = document.getElementById("dplayerSkipOutroEnable");
+      const outroInput = document.getElementById("dplayerSkipOutroSec");
+      if (introCb) introCb.checked = Boolean(editing.autoSkipIntro);
+      if (introInput) introInput.value = String(sanitizeSkipSec(editing.introSec, 90));
+      if (outroCb) outroCb.checked = Boolean(editing.autoSkipOutro);
+      if (outroInput) outroInput.value = String(sanitizeSkipSec(editing.outroSec, 90));
+    }
+
+    function maybeAutoSkipIntro(video) {
+      if (!playSession || !video || video.readyState < 2) return;
+      const epSkip = playSession.epSkip || (playSession.epSkip = { introDone: false, outroDone: false, startAt: 0 });
+      if (epSkip.introDone) return;
+      const cfg = getEffectiveSkipConfig(playSession.key, playSession.mediaType);
+      if (!cfg.autoSkipIntro || cfg.introSec <= 0) return;
+      if (!Number.isFinite(video.duration) || video.duration <= cfg.introSec + 30) return;
+      if ((epSkip.startAt || 0) >= cfg.introSec) {
+        epSkip.introDone = true;
+        return;
+      }
+      if (video.currentTime < cfg.introSec - 1) {
+        epSkip.introDone = true;
+        try {
+          video.currentTime = cfg.introSec;
+          showStageToast("已自动跳过片头 (" + formatDuration(cfg.introSec) + ")", 2200);
+        } catch {}
+      }
+    }
+
+    /* ---------- HEVC / H.265 检测 ---------- */
+
+    function browserSupportsHevcMse() {
+      if (typeof MediaSource === "undefined" || typeof MediaSource.isTypeSupported !== "function") {
+        return false;
+      }
+      return (
+        MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+        MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"')
+      );
+    }
+
+    function warnHevcIfNeeded(reason) {
+      if (!playSession || playSession.epHevcWarned) return;
+      playSession.epHevcWarned = true;
+      const tip = document.getElementById("dplayerTip");
+      if (tip) {
+        tip.textContent =
+          reason === "manifest"
+            ? "检测到该线路为 HEVC/H.265 编码，当前浏览器可能仅出声无画面，建议切换其他线路。"
+            : "当前线路画面异常（无视频轨或可能为 H.265 编码），如黑屏建议切换其他线路。";
+        tip.classList.add("error");
+      }
+      showStageToast("检测到 H.265 编码，如黑屏请切换线路", 4000);
+    }
+
     /* ---------- 底层播放 ---------- */
 
     function createCleanPlaylistLoader(Hls) {
@@ -3318,6 +3610,7 @@
       setOverlay("正在加载视频…", false, true);
 
       destroyPlayer();
+      if (playSession) playSession.epHevcWarned = false;
       const mySeq = ++playUrlSeq;
       notifyOtherTabsPlaying();
       onPlayFatal = fatalHandler;
@@ -3372,9 +3665,17 @@
             });
             hlsInstance.loadSource(url);
             hlsInstance.attachMedia(video);
-            hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+            hlsInstance.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
               if (mySeq !== playUrlSeq) return;
               setOverlay("正在缓冲…", false, true);
+              const levels = data?.levels || hlsInstance?.levels || [];
+              const hasHevc = Array.isArray(levels) && levels.some((lv) => {
+                const codec = String(lv?.videoCodec || lv?.codecs || lv?.attrs?.CODECS || "");
+                return /(hev1|hvc1|h265|hevc)/i.test(codec);
+              });
+              if (hasHevc && !browserSupportsHevcMse()) {
+                warnHevcIfNeeded("manifest");
+              }
             });
             hlsInstance.on(Hls.Events.ERROR, (_evt, data) => {
               if (mySeq !== playUrlSeq) return;
@@ -3436,7 +3737,14 @@
         return;
       }
       if (countEl) {
-        countEl.textContent = playSession.results.length ? "共 " + playSession.results.length + " 条" : "";
+        const sp = playSession.searching ? playSession.streamProgress : null;
+        if (sp && sp.total > 0) {
+          countEl.textContent = "已找到 " + playSession.results.length + " 条 · 搜源中 " + sp.done + "/" + sp.total;
+          countEl.classList.add("is-streaming");
+        } else {
+          countEl.classList.remove("is-streaming");
+          countEl.textContent = playSession.results.length ? "共 " + playSession.results.length + " 条" : "";
+        }
       }
       if (toggleBtn) {
         const showToggle = playSession.results.length > 6;
@@ -3476,12 +3784,22 @@
           badge.textContent = (dup && r.year ? r.year + " · " : "") + count + "集";
         }
         btn.appendChild(badge);
+        const lat = Number(r.latency);
+        let latText = "";
+        if (Number.isFinite(lat) && lat > 0) {
+          latText = lat < 1000 ? Math.round(lat) + "ms" : (lat / 1000).toFixed(1) + "s";
+          const latEl = document.createElement("span");
+          latEl.className = "dplayer-latency " + (lat < 600 ? "is-fast" : lat < 1500 ? "is-mid" : "is-slow");
+          latEl.textContent = latText;
+          btn.appendChild(latEl);
+        }
         btn.title =
           r.title +
           (r.remarks ? " · " + r.remarks : "") +
           " · " +
           count +
           " 集" +
+          (latText ? " · 响应 " + latText : "") +
           (isBns ? (bnsStatus.connected ? "（白鸟社账号已连接）" : "（需登录白鸟社账号播放）") : "") +
           (isFailed ? "（线路异常）" : "");
         btn.addEventListener("click", () => switchSource(i));
@@ -3757,6 +4075,12 @@
 
       const sub = cur.sourceName + " · " + ep.label;
       const startAt = Number(opts.startAt) || 0;
+      const skipCfg = getEffectiveSkipConfig(playSession.key, playSession.mediaType);
+      playSession.epSkip = {
+        introDone: startAt >= 5 && (!skipCfg.autoSkipIntro || startAt >= skipCfg.introSec),
+        outroDone: false,
+        startAt,
+      };
       // 先落盘再渲染：续播条与底部按钮都读这份记录，顺序反了会显示上一集
       saveLocalProgress({
         epIndex: flatIdx,
@@ -3973,6 +4297,17 @@
     function teardownPlayer() {
       const prevKey = playSession ? playSession.key : "";
       const prevTitle = playSession ? playSession.title : "";
+      if (playSearchAbortCtrl) {
+        try { playSearchAbortCtrl.abort(); } catch {}
+        playSearchAbortCtrl = null;
+      }
+      if (stageToastTimer) {
+        clearTimeout(stageToastTimer);
+        stageToastTimer = null;
+      }
+      document.getElementById("dplayerStageToast")?.classList.add("hidden");
+      document.getElementById("dplayerSeekHud")?.classList.add("hidden");
+      document.getElementById("dplayerSkipPanel")?.classList.add("hidden");
       if (playSession) pushProgressToServer({ immediate: true });
       flushLocalProgress();
       clearTimeout(progressSaveTimer);
@@ -3981,8 +4316,10 @@
       hlsInstance = null;
       onPlayFatal = null;
       playSession = null;
+      skipEditScope = "show";
       sourcesExpanded = false;
       remoteProgressSyncTimer = null;
+      syncSkipUI();
       const box = document.getElementById("dplayerEps");
       if (box) box.innerHTML = "";
       const src = document.getElementById("dplayerSources");
@@ -3991,7 +4328,10 @@
         src.classList.remove("expanded");
       }
       const srcCnt = document.getElementById("dplayerSrcCount");
-      if (srcCnt) srcCnt.textContent = "";
+      if (srcCnt) {
+        srcCnt.textContent = "";
+        srcCnt.classList.remove("is-streaming");
+      }
       const srcToggle = document.getElementById("dplayerSourcesToggleBtn");
       if (srcToggle) srcToggle.classList.add("hidden");
       setSynopsisEmpty("");
@@ -4025,6 +4365,7 @@
           saveLocalProgress({
             duration: Number.isFinite(video.duration) ? video.duration : 0,
           });
+          maybeAutoSkipIntro(video);
         }
       };
       video.addEventListener("loadeddata", onReady);
@@ -4040,14 +4381,128 @@
         notifyOtherTabsPlaying();
         try { video.playbackRate = currentPlayRate; } catch {}
       });
-      video.addEventListener("playing", dismissOverlay);
+      video.addEventListener("playing", () => {
+        dismissOverlay();
+        maybeAutoSkipIntro(video);
+      });
       video.addEventListener("canplay", dismissOverlay);
       video.addEventListener("timeupdate", () => {
         if (video.currentTime > 0.15) dismissOverlay();
+        if (!playSession) return;
+        maybeAutoSkipIntro(video);
+        if (
+          !playSession.epHevcWarned &&
+          !video.paused &&
+          video.readyState >= 2 &&
+          video.currentTime > 1.8 &&
+          video.videoWidth === 0
+        ) {
+          warnHevcIfNeeded("no-video-track");
+        }
+        const cfg = getEffectiveSkipConfig(playSession.key, playSession.mediaType);
+        const epSkip = playSession.epSkip || (playSession.epSkip = { introDone: false, outroDone: false, startAt: 0 });
+        if (
+          cfg.autoSkipOutro &&
+          cfg.outroSec > 0 &&
+          !epSkip.outroDone &&
+          !video.paused &&
+          Number.isFinite(video.duration) &&
+          video.duration > cfg.outroSec + 60 &&
+          video.currentTime > 30
+        ) {
+          const remaining = video.duration - video.currentTime;
+          if (remaining > 0 && remaining <= cfg.outroSec) {
+            epSkip.outroDone = true;
+            if (playSession.epIndex + 1 < playSession.eps.length) {
+              saveLocalProgress({ position: 0, duration: 0 });
+              pushProgressToServer({ immediate: true, position: 0, duration: 0 });
+              showStageToast("已跳过片尾，即将播放下一集", 2000);
+              playNextEpisode();
+            } else {
+              showStageToast("已到达最后一集片尾", 2000);
+            }
+          }
+        }
       });
       video.addEventListener("waiting", () => {
         // 只在确实还没出画面时提示缓冲
         if (video.readyState < 2) setOverlay("正在缓冲…", false, true);
+      });
+
+      // 移动端双击左右半区快进/快退（支持连击累加）
+      let touchStartX = 0;
+      let touchStartY = 0;
+      let touchMoved = false;
+      let lastTapTime = 0;
+      let lastTapSide = null;
+      let comboSide = null;
+      let comboTotal = 0;
+      let comboTimer = null;
+
+      const applySeekCombo = (dir) => {
+        const delta = dir === "left" ? -10 : 10;
+        const nextTime = Math.min(video.duration, Math.max(0, (video.currentTime || 0) + delta));
+        try { video.currentTime = nextTime; } catch {}
+        comboTotal = (comboSide === dir ? comboTotal : 0) + 10;
+        comboSide = dir;
+        const hud = document.getElementById("dplayerSeekHud");
+        if (hud) {
+          hud.classList.remove("hidden", "is-left", "is-right");
+          hud.classList.add(dir === "left" ? "is-left" : "is-right");
+          hud.textContent = dir === "left" ? "« " + comboTotal + " 秒" : comboTotal + " 秒 »";
+          void hud.offsetWidth;
+        }
+        if (comboTimer) clearTimeout(comboTimer);
+        comboTimer = setTimeout(() => {
+          document.getElementById("dplayerSeekHud")?.classList.add("hidden");
+          comboSide = null;
+          comboTotal = 0;
+          comboTimer = null;
+        }, 750);
+      };
+
+      video.addEventListener("touchstart", (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        touchMoved = false;
+      }, { passive: true });
+
+      video.addEventListener("touchmove", (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - touchStartX;
+        const dy = e.touches[0].clientY - touchStartY;
+        if (Math.hypot(dx, dy) > 18) touchMoved = true;
+      }, { passive: true });
+
+      video.addEventListener("touchend", (e) => {
+        if (!playSession || touchMoved || !e.changedTouches || e.changedTouches.length !== 1) return;
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+        const touch = e.changedTouches[0];
+        const rect = video.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const x = touch.clientX - rect.left;
+        const y = touch.clientY - rect.top;
+        // 避开底部原生控制条区域（下 22%）及中央区域（38%~62%）
+        if (y > rect.height * 0.78) return;
+        if (x >= rect.width * 0.38 && x <= rect.width * 0.62) return;
+        const side = x < rect.width * 0.38 ? "left" : "right";
+        const now = Date.now();
+        if (comboSide && comboSide === side) {
+          e.preventDefault();
+          applySeekCombo(side);
+          return;
+        }
+        if (now - lastTapTime < 320 && lastTapSide === side) {
+          e.preventDefault();
+          lastTapTime = 0;
+          lastTapSide = null;
+          comboTotal = 0;
+          applySeekCombo(side);
+          return;
+        }
+        lastTapTime = now;
+        lastTapSide = side;
       });
 
       let lastLocalPosSaveMs = 0;
@@ -4138,8 +4593,19 @@
 
       openDetailPlayer();
       bindPlayerEvents();
+      if (playSearchAbortCtrl) {
+        try { playSearchAbortCtrl.abort(); } catch {}
+        playSearchAbortCtrl = null;
+      }
+      if (playSession) {
+        destroyPlayer();
+        playSession = null;
+      }
       epListReversed = false;
       sourcesExpanded = false;
+      skipEditScope = "show";
+      document.getElementById("dplayerSkipPanel")?.classList.add("hidden");
+      syncSkipUI();
 
       const tip = document.getElementById("dplayerTip");
       const epsBox = document.getElementById("dplayerEps");
@@ -4148,7 +4614,10 @@
       srcBox.innerHTML = "";
       srcBox.classList.remove("expanded");
       const srcCnt = document.getElementById("dplayerSrcCount");
-      if (srcCnt) srcCnt.textContent = "";
+      if (srcCnt) {
+        srcCnt.textContent = "";
+        srcCnt.classList.remove("is-streaming");
+      }
       document.getElementById("dplayerSourcesToggleBtn")?.classList.add("hidden");
       tip.textContent = "";
       tip.classList.remove("error");
@@ -4160,96 +4629,360 @@
 
       const seq = ++playSearchSeq;
       const cacheScopeKey = mt + ":" + kw;
+      const remoteProgPromise =
+        !opts.skipResume && currentUser && !remoteProgressLoaded
+          ? loadRemoteProgress().catch(() => {})
+          : Promise.resolve();
 
       // 已缓存则秒开；手动点「刷新源」时强制绕过缓存
-      let data = opts.forceRefresh ? null : readSearchCache(cacheScopeKey);
-      if (!data) {
-        try {
-          data = await searchPlay(kw, Boolean(opts.forceRefresh), mt);
-          if (isShort && baseKw && baseKw !== kw && (!data.results || data.results.every((r) => flattenEps(r).length === 0))) {
-            const fallbackData = await searchPlay(baseKw, Boolean(opts.forceRefresh), mt);
-            if (fallbackData && Array.isArray(fallbackData.results) && fallbackData.results.length > 0) {
-              data = fallbackData;
-            }
+      const cachedData = opts.forceRefresh ? null : readSearchCache(cacheScopeKey);
+      if (cachedData) {
+        if (typeof cachedData.bnsConnected === "boolean") {
+          bnsStatus.connected = cachedData.bnsConnected;
+          syncBnsUI();
+        }
+        const results = (cachedData.results || []).filter((r) => flattenEps(r).length > 0);
+        if (results.length === 0) {
+          setOverlay("没有找到可用片源", true, false);
+          tip.textContent =
+            "没有找到《" + title + "》的播放资源。" +
+            (cachedData.errors && cachedData.errors.length ? "（" + cachedData.errors.join("、") + " 暂时不可用）" : "") +
+            " 可以试试去掉季数后缀，或换一部同类影片。";
+          tip.classList.add("error");
+          return;
+        }
+        playSession = {
+          key,
+          title,
+          mediaType: mt,
+          bgmId: Number(opts.bgmId) || null,
+          results,
+          srcIndex: 0,
+          epIndex: 0,
+          eps: [],
+          triedSources: new Set(),
+          searching: false,
+          streamProgress: null,
+        };
+        syncSkipUI();
+        renderSourceTabs();
+        renderEpisodeGrid();
+        loadEpisodeSynopsis(playSession.bgmId);
+
+        await remoteProgPromise;
+        if (seq !== playSearchSeq) return;
+        const rec = opts.skipResume ? null : resolveProgress(key, title);
+        let startSrc = 0;
+        if (opts.preferSource) {
+          const found = results.findIndex((r) => r.source + "|" + r.title === opts.preferSource);
+          if (found >= 0) startSrc = found;
+        } else if (rec && rec.source) {
+          const found = results.findIndex((r) => r.source === rec.source);
+          if (found >= 0) startSrc = found;
+        }
+        playSession.srcIndex = startSrc;
+        renderSourceTabs();
+
+        const startEp = typeof opts.epIndex === "number" ? opts.epIndex : rec ? Number(rec.epIndex) || 0 : 0;
+        const savedPos =
+          rec && Number(rec.position) > 5 && (!Number(rec.duration) || Number(rec.position) < Number(rec.duration) - 15)
+            ? Number(rec.position)
+            : 0;
+        const startAt =
+          typeof opts.startAt === "number"
+            ? Math.max(0, opts.startAt)
+            : opts.skipResume
+              ? 0
+              : savedPos;
+
+        renderEpisodeGrid();
+        const safeEp = Math.min(Math.max(0, startEp), playSession.eps.length - 1);
+        pickEpisode(safeEp, { startAt });
+        renderResumeBar();
+        refreshDetailPlayBtn(key, title);
+        return;
+      }
+
+      // 实时流式并发搜源：首批命中即可开播，后续线路动态合入并保留测速延迟
+      const abortCtrl = new AbortController();
+      playSearchAbortCtrl = abortCtrl;
+      const streamMap = new Map();
+      let streamErrors = [];
+      let bnsConnectedFlag;
+      let totalSources = 0;
+      let completedSources = 0;
+      let streamDone = false;
+      let playbackStarted = false;
+      let earlyStartTimer = null;
+
+      const getSortedValidResults = () => {
+        const arr = [...streamMap.values()].filter((r) => flattenEps(r).length > 0);
+        arr.sort((a, b) => comparePlayResultsClient(a, b, bnsConnectedFlag));
+        return arr;
+      };
+
+      const mergeIncomingResults = () => {
+        if (!playSession || seq !== playSearchSeq) return;
+        const activeObj = playSession.results[playSession.srcIndex];
+        const failedObjs = new Set(
+          [...(playSession.triedSources || [])].map((idx) => playSession.results[idx]).filter(Boolean)
+        );
+        const nextResults = getSortedValidResults();
+        playSession.results = nextResults;
+        if (activeObj) {
+          const newIdx = nextResults.indexOf(activeObj);
+          playSession.srcIndex = newIdx >= 0 ? newIdx : 0;
+        } else {
+          playSession.srcIndex = 0;
+        }
+        const nextTried = new Set();
+        failedObjs.forEach((obj) => {
+          const idx = nextResults.indexOf(obj);
+          if (idx >= 0) nextTried.add(idx);
+        });
+        playSession.triedSources = nextTried;
+        playSession.searching = !streamDone;
+        playSession.streamProgress = !streamDone && totalSources > 0 ? { done: completedSources, total: totalSources } : null;
+        renderSourceTabs();
+      };
+
+      const beginPlaybackFromCurrentResults = async () => {
+        if (playbackStarted || seq !== playSearchSeq) return;
+        const initialResults = getSortedValidResults();
+        if (initialResults.length === 0) return;
+        playbackStarted = true;
+        if (earlyStartTimer) {
+          clearTimeout(earlyStartTimer);
+          earlyStartTimer = null;
+        }
+
+        await remoteProgPromise;
+        if (seq !== playSearchSeq) return;
+
+        // await 期间可能有更多更快/更匹配线路到达，再取一次最新排序列表
+        const results = getSortedValidResults();
+        if (results.length === 0) return;
+
+        const rec = opts.skipResume ? null : resolveProgress(key, title);
+        let startSrc = 0;
+        if (opts.preferSource) {
+          const found = results.findIndex((r) => r.source + "|" + r.title === opts.preferSource);
+          if (found >= 0) startSrc = found;
+        } else if (rec && rec.source) {
+          const found = results.findIndex((r) => r.source === rec.source);
+          if (found >= 0) startSrc = found;
+        }
+
+        playSession = {
+          key,
+          title,
+          mediaType: mt,
+          bgmId: Number(opts.bgmId) || null,
+          results,
+          srcIndex: startSrc,
+          epIndex: 0,
+          eps: [],
+          triedSources: new Set(),
+          searching: !streamDone,
+          streamProgress: !streamDone && totalSources > 0 ? { done: completedSources, total: totalSources } : null,
+        };
+        syncSkipUI();
+        renderSourceTabs();
+        renderEpisodeGrid();
+        loadEpisodeSynopsis(playSession.bgmId);
+
+        const startEp = typeof opts.epIndex === "number" ? opts.epIndex : rec ? Number(rec.epIndex) || 0 : 0;
+        const savedPos =
+          rec && Number(rec.position) > 5 && (!Number(rec.duration) || Number(rec.position) < Number(rec.duration) - 15)
+            ? Number(rec.position)
+            : 0;
+        const startAt =
+          typeof opts.startAt === "number"
+            ? Math.max(0, opts.startAt)
+            : opts.skipResume
+              ? 0
+              : savedPos;
+
+        const safeEp = Math.min(Math.max(0, startEp), playSession.eps.length - 1);
+        pickEpisode(safeEp, { startAt });
+        renderResumeBar();
+        refreshDetailPlayBtn(key, title);
+      };
+
+      const maybeScheduleEarlyStart = () => {
+        if (playbackStarted || seq !== playSearchSeq) return;
+        const results = getSortedValidResults();
+        if (results.length === 0) return;
+        const rec = opts.skipResume ? null : resolveProgress(key, title);
+        const preferredMatched = Boolean(
+          (opts.preferSource && results.some((r) => r.source + "|" + r.title === opts.preferSource)) ||
+          (!opts.preferSource && rec?.source && results.some((r) => r.source === rec.source))
+        );
+        if (preferredMatched) {
+          if (earlyStartTimer) {
+            clearTimeout(earlyStartTimer);
+            earlyStartTimer = null;
           }
-          writeSearchCache(cacheScopeKey, data);
-        } catch (err) {
-          if (seq !== playSearchSeq) return;
+          beginPlaybackFromCurrentResults();
+          return;
+        }
+        const hasStrongHit = results.length >= 2 || results.some((r) => (r.score || 0) >= 85 || r.globalCdn);
+        if (hasStrongHit && !earlyStartTimer) {
+          earlyStartTimer = setTimeout(() => {
+            earlyStartTimer = null;
+            if (!playbackStarted && seq === playSearchSeq) {
+              beginPlaybackFromCurrentResults();
+            }
+          }, 280);
+        }
+      };
+
+      try {
+        await searchPlayStream(kw, {
+          refresh: Boolean(opts.forceRefresh),
+          mediaType: mt,
+          signal: abortCtrl.signal,
+          onEvent: (msg) => {
+            if (seq !== playSearchSeq || !msg) return;
+            if (msg.type === "start") {
+              totalSources = Number(msg.totalSources) || 0;
+              if (srcCnt && totalSources > 0) {
+                srcCnt.textContent = "搜源中 0/" + totalSources;
+                srcCnt.classList.add("is-streaming");
+              }
+            } else if (msg.type === "batch" || msg.type === "bns") {
+              if (typeof msg.completedSources === "number") completedSources = msg.completedSources;
+              if (typeof msg.totalSources === "number") totalSources = msg.totalSources;
+              if (msg.type === "bns" && typeof msg.bnsConnected === "boolean") {
+                bnsConnectedFlag = msg.bnsConnected;
+                bnsStatus.connected = msg.bnsConnected;
+                syncBnsUI();
+              }
+              const list = Array.isArray(msg.results) ? msg.results : [];
+              for (const item of list) {
+                if (!item || !item.source || flattenEps(item).length === 0) continue;
+                const dkey = item.source + "|" + item.title;
+                if (!streamMap.has(dkey)) streamMap.set(dkey, item);
+              }
+              if (!playbackStarted) {
+                const count = getSortedValidResults().length;
+                if (count > 0) {
+                  setOverlay(
+                    "已找到 " + count + " 条线路，正在测速 (" + completedSources + "/" + (totalSources || "?") + ")…",
+                    false,
+                    true
+                  );
+                }
+                if (srcCnt && totalSources > 0) {
+                  srcCnt.textContent = "已找到 " + count + " 条 · 搜源中 " + completedSources + "/" + totalSources;
+                  srcCnt.classList.add("is-streaming");
+                }
+                maybeScheduleEarlyStart();
+              } else {
+                mergeIncomingResults();
+              }
+            } else if (msg.type === "progress") {
+              if (typeof msg.completedSources === "number") completedSources = msg.completedSources;
+              if (typeof msg.totalSources === "number") totalSources = msg.totalSources;
+              if (playbackStarted && playSession) {
+                playSession.streamProgress = { done: completedSources, total: totalSources };
+                const cntEl = document.getElementById("dplayerSrcCount");
+                if (cntEl && totalSources > 0) {
+                  cntEl.textContent =
+                    "已找到 " + playSession.results.length + " 条 · 搜源中 " + completedSources + "/" + totalSources;
+                  cntEl.classList.add("is-streaming");
+                }
+              } else if (srcCnt && totalSources > 0) {
+                const count = getSortedValidResults().length;
+                srcCnt.textContent =
+                  (count > 0 ? "已找到 " + count + " 条 · " : "") + "搜源中 " + completedSources + "/" + totalSources;
+                srcCnt.classList.add("is-streaming");
+              }
+            } else if (msg.type === "complete") {
+              streamDone = true;
+              if (Array.isArray(msg.errors)) streamErrors = msg.errors;
+              if (typeof msg.bnsConnected === "boolean") {
+                bnsConnectedFlag = msg.bnsConnected;
+                bnsStatus.connected = msg.bnsConnected;
+                syncBnsUI();
+              }
+              if (playbackStarted) mergeIncomingResults();
+            } else if (msg.type === "error") {
+              throw new Error(msg.message || "流式搜源异常");
+            }
+          },
+        });
+      } catch (err) {
+        if (earlyStartTimer) {
+          clearTimeout(earlyStartTimer);
+          earlyStartTimer = null;
+        }
+        if (err?.name === "AbortError" || seq !== playSearchSeq) return;
+        if (!playbackStarted) {
           setOverlay("搜索播放资源失败", true, false);
           tip.textContent = err.message || "搜索失败，请稍后重试。";
           tip.classList.add("error");
           return;
         }
-      }
-      if (seq !== playSearchSeq) return; // 期间切了别的片子
-      if (typeof data.bnsConnected === "boolean") {
-        bnsStatus.connected = data.bnsConnected;
-        syncBnsUI();
+      } finally {
+        if (playSearchAbortCtrl === abortCtrl) playSearchAbortCtrl = null;
       }
 
-      const results = (data.results || []).filter((r) => flattenEps(r).length > 0);
-      if (results.length === 0) {
-        setOverlay("没有找到可用片源", true, false);
-        tip.textContent =
-          "没有找到《" + title + "》的播放资源。" +
-          (data.errors && data.errors.length ? "（" + data.errors.join("、") + " 暂时不可用）" : "") +
-          " 可以试试去掉季数后缀，或换一部同类影片。";
-        tip.classList.add("error");
-        return;
+      if (seq !== playSearchSeq) return;
+      if (earlyStartTimer) {
+        clearTimeout(earlyStartTimer);
+        earlyStartTimer = null;
+      }
+      streamDone = true;
+
+      let finalResults = getSortedValidResults();
+      if (!playbackStarted && finalResults.length === 0 && isShort && baseKw && baseKw !== kw) {
+        try {
+          const fallbackData = await searchPlay(baseKw, Boolean(opts.forceRefresh), mt);
+          if (seq !== playSearchSeq) return;
+          if (fallbackData && Array.isArray(fallbackData.results) && fallbackData.results.length > 0) {
+            fallbackData.results.forEach((item) => {
+              if (item && item.source && flattenEps(item).length > 0) {
+                streamMap.set(item.source + "|" + item.title, item);
+              }
+            });
+            streamErrors = Array.isArray(fallbackData.errors) ? fallbackData.errors : streamErrors;
+            finalResults = getSortedValidResults();
+          }
+        } catch {}
       }
 
-      playSession = {
-        key,
-        title,
-        mediaType: opts.mediaType || "anime",
-        bgmId: Number(opts.bgmId) || null,
-        results,
-        srcIndex: 0,
-        epIndex: 0,
-        eps: [],
-        triedSources: new Set(),
-      };
-      renderSourceTabs();
-      renderEpisodeGrid();
-      loadEpisodeSynopsis(playSession.bgmId);
-
-      // 上次的线路优先
-      // 跨设备场景：本地没有记录时，服务端记录可能还在路上，必须先等它回来，
-      // 否则 resolveProgress 拿到 null 会从第 1 集重新开始。
-      if (!opts.skipResume && currentUser && !remoteProgressLoaded) {
-        await loadRemoteProgress();
-        if (seq !== playSearchSeq) return;
+      if (finalResults.length > 0) {
+        writeSearchCache(cacheScopeKey, {
+          keyword: kw,
+          results: finalResults.slice(0, 40),
+          errors: streamErrors,
+          bnsConnected: bnsConnectedFlag,
+          fetchedAt: Date.now(),
+        });
       }
-      const rec = opts.skipResume ? null : resolveProgress(key, title);
-      let startSrc = 0;
-      if (opts.preferSource) {
-        const found = results.findIndex((r) => r.source + "|" + r.title === opts.preferSource);
-        if (found >= 0) startSrc = found;
-      } else if (rec && rec.source) {
-        const found = results.findIndex((r) => r.source === rec.source);
-        if (found >= 0) startSrc = found;
+
+      if (!playbackStarted) {
+        if (finalResults.length === 0) {
+          if (srcCnt) {
+            srcCnt.textContent = "";
+            srcCnt.classList.remove("is-streaming");
+          }
+          setOverlay("没有找到可用片源", true, false);
+          tip.textContent =
+            "没有找到《" + title + "》的播放资源。" +
+            (streamErrors.length ? "（" + streamErrors.join("、") + " 暂时不可用）" : "") +
+            " 可以试试去掉季数后缀，或换一部同类影片。";
+          tip.classList.add("error");
+          return;
+        }
+        await beginPlaybackFromCurrentResults();
       }
-      playSession.srcIndex = startSrc;
-      renderSourceTabs();
-
-      const startEp = typeof opts.epIndex === "number" ? opts.epIndex : rec ? Number(rec.epIndex) || 0 : 0;
-      const savedPos =
-        rec && Number(rec.position) > 5 && (!Number(rec.duration) || Number(rec.position) < Number(rec.duration) - 15)
-          ? Number(rec.position)
-          : 0;
-      const startAt =
-        typeof opts.startAt === "number"
-          ? Math.max(0, opts.startAt)
-          : opts.skipResume
-            ? 0
-            : savedPos;
-
-      renderEpisodeGrid();
-      const safeEp = Math.min(Math.max(0, startEp), playSession.eps.length - 1);
-      pickEpisode(safeEp, { startAt });
-      renderResumeBar();
-      // 起播后按钮文案应立刻变成「继续播放」，否则用户会以为记录没生效
-      refreshDetailPlayBtn(key, title);
+      if (playSession && seq === playSearchSeq) {
+        playSession.searching = false;
+        playSession.streamProgress = null;
+        renderSourceTabs();
+      }
     }
 
     function openDetail(id) {
@@ -5325,6 +6058,100 @@
       sourcesExpanded = !sourcesExpanded;
       renderSourceTabs();
     });
+    document.getElementById("dplayerSkipBtn")?.addEventListener("click", () => {
+      const panel = document.getElementById("dplayerSkipPanel");
+      if (!panel) return;
+      const willOpen = panel.classList.contains("hidden");
+      if (willOpen) syncSkipUI();
+      panel.classList.toggle("hidden", !willOpen);
+    });
+    document.getElementById("dplayerSkipPanel")?.addEventListener("click", (e) => {
+      const scopeBtn = e.target.closest(".dplayer-skip-scope-btn[data-scope]");
+      if (scopeBtn) {
+        skipEditScope = scopeBtn.dataset.scope === "global" ? "global" : "show";
+        syncSkipUI();
+        return;
+      }
+      const presetBtn = e.target.closest(".dplayer-skip-preset[data-target][data-sec]");
+      if (presetBtn) {
+        const sec = sanitizeSkipSec(presetBtn.dataset.sec, 90);
+        const showKey = playSession ? playSession.key : "";
+        const scope = showKey ? skipEditScope : "global";
+        if (presetBtn.dataset.target === "intro") {
+          saveSkipConfig(scope, showKey, { autoSkipIntro: true, introSec: sec });
+          showStageToast("已设为跳过片头 " + sec + " 秒");
+        } else {
+          saveSkipConfig(scope, showKey, { autoSkipOutro: true, outroSec: sec });
+          showStageToast("已设为跳过片尾 " + sec + " 秒");
+        }
+      }
+    });
+    document.getElementById("dplayerSkipIntroEnable")?.addEventListener("change", (e) => {
+      const showKey = playSession ? playSession.key : "";
+      const sec = document.getElementById("dplayerSkipIntroSec")?.value;
+      saveSkipConfig(showKey ? skipEditScope : "global", showKey, {
+        autoSkipIntro: Boolean(e.target.checked),
+        introSec: sanitizeSkipSec(sec, 90),
+      });
+    });
+    document.getElementById("dplayerSkipIntroSec")?.addEventListener("change", (e) => {
+      const showKey = playSession ? playSession.key : "";
+      saveSkipConfig(showKey ? skipEditScope : "global", showKey, {
+        introSec: sanitizeSkipSec(e.target.value, 90),
+      });
+    });
+    document.getElementById("dplayerSkipOutroEnable")?.addEventListener("change", (e) => {
+      const showKey = playSession ? playSession.key : "";
+      const sec = document.getElementById("dplayerSkipOutroSec")?.value;
+      saveSkipConfig(showKey ? skipEditScope : "global", showKey, {
+        autoSkipOutro: Boolean(e.target.checked),
+        outroSec: sanitizeSkipSec(sec, 90),
+      });
+    });
+    document.getElementById("dplayerSkipOutroSec")?.addEventListener("change", (e) => {
+      const showKey = playSession ? playSession.key : "";
+      saveSkipConfig(showKey ? skipEditScope : "global", showKey, {
+        outroSec: sanitizeSkipSec(e.target.value, 90),
+      });
+    });
+    document.getElementById("dplayerSkipIntroHereBtn")?.addEventListener("click", () => {
+      const video = document.getElementById("dplayerVideo");
+      const sec = sanitizeSkipSec(Math.floor(video?.currentTime || 0), 0);
+      if (sec <= 0) {
+        showStageToast("请先播放到片头结束位置再设置");
+        return;
+      }
+      const showKey = playSession ? playSession.key : "";
+      saveSkipConfig(showKey ? skipEditScope : "global", showKey, {
+        autoSkipIntro: true,
+        introSec: sec,
+      });
+      showStageToast("已设为当前时间跳过片头 (" + formatDuration(sec) + ")");
+    });
+    document.getElementById("dplayerSkipOutroHereBtn")?.addEventListener("click", () => {
+      const video = document.getElementById("dplayerVideo");
+      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
+        showStageToast("视频尚未加载完毕");
+        return;
+      }
+      const rem = sanitizeSkipSec(Math.floor(video.duration - (video.currentTime || 0)), 0);
+      if (rem <= 0) {
+        showStageToast("当前已接近末尾");
+        return;
+      }
+      const showKey = playSession ? playSession.key : "";
+      saveSkipConfig(showKey ? skipEditScope : "global", showKey, {
+        autoSkipOutro: true,
+        outroSec: rem,
+      });
+      showStageToast("已设为剩余 " + formatDuration(rem) + " 跳过片尾");
+    });
+    document.getElementById("dplayerSkipResetBtn")?.addEventListener("click", () => {
+      if (playSession?.key) {
+        clearShowSkipConfig(playSession.key);
+        showStageToast("已恢复使用全局跳过设置");
+      }
+    });
 
     detailBackdrop.addEventListener("click", (e) => {
       if (e.target === detailBackdrop) closeDetail();
@@ -5450,29 +6277,64 @@
         const inControl = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || e.target?.isContentEditable;
         if (!inControl) {
           const video = document.getElementById("dplayerVideo");
-          if (e.code === "Space" || e.key === " ") {
+          const keyLow = String(e.key || "").toLowerCase();
+          if (e.code === "Space" || e.key === " " || keyLow === "k") {
             e.preventDefault();
             if (video) {
-              if (video.paused) video.play().catch(() => {});
-              else video.pause();
+              if (video.paused) {
+                video.play().catch(() => {});
+                showStageToast("播放", 900);
+              } else {
+                video.pause();
+                showStageToast("暂停", 900);
+              }
             }
             return;
           }
-          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight" || keyLow === "j" || keyLow === "l") {
             e.preventDefault();
             if (video && Number.isFinite(video.currentTime)) {
-              const delta = e.key === "ArrowLeft" ? -10 : 10;
+              const delta = (e.key === "ArrowLeft" || keyLow === "j") ? -10 : 10;
               const nextTime = Math.max(0, video.currentTime + delta);
               video.currentTime = Number.isFinite(video.duration) ? Math.min(video.duration, nextTime) : nextTime;
+              showStageToast(delta < 0 ? "快退 10 秒" : "快进 10 秒", 1000);
             }
             return;
           }
-          if (e.key === "f" || e.key === "F") {
+          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            if (video) {
+              const step = e.key === "ArrowUp" ? 0.1 : -0.1;
+              const baseVol = video.muted ? 0 : video.volume;
+              const nextVol = Math.min(1, Math.max(0, Math.round((baseVol + step) * 10) / 10));
+              video.volume = nextVol;
+              video.muted = nextVol === 0;
+              showStageToast("音量 " + Math.round(nextVol * 100) + "%", 1100);
+            }
+            return;
+          }
+          if (keyLow === "m") {
+            e.preventDefault();
+            if (video) {
+              video.muted = !video.muted;
+              showStageToast(video.muted ? "已静音" : "已取消静音 (" + Math.round((video.volume || 1) * 100) + "%)", 1200);
+            }
+            return;
+          }
+          if (keyLow === "p") {
+            const pipBtn = document.getElementById("dplayerPipBtn");
+            if (pipBtn && !pipBtn.classList.contains("hidden")) {
+              e.preventDefault();
+              pipBtn.click();
+            }
+            return;
+          }
+          if (keyLow === "f") {
             e.preventDefault();
             document.getElementById("dplayerFsBtn")?.click();
             return;
           }
-          if (e.key === "n" || e.key === "N") {
+          if (keyLow === "n") {
             e.preventDefault();
             playNextEpisode();
             return;

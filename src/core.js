@@ -186,10 +186,22 @@ export function parsePlayEpisodes(vodPlayUrl) {
   return m3u8Groups.length > 0 ? m3u8Groups : groups;
 }
 
+export function comparePlayResults(a, b) {
+  const scoreDiff = (b.score || 0) - (a.score || 0);
+  if (Math.abs(scoreDiff) > 5) return scoreDiff;
+  const cdnDiff = (b.globalCdn ? 1 : 0) - (a.globalCdn ? 1 : 0);
+  if (cdnDiff !== 0) return cdnDiff;
+  if (scoreDiff !== 0) return scoreDiff;
+  const epDiff = (b.epCount || 0) - (a.epCount || 0);
+  if (epDiff !== 0) return epDiff;
+  return (a.latency || 99999) - (b.latency || 99999);
+}
+
 export async function searchOnePlaySource(source, keyword) {
   const sep = source.api.includes("?") ? "&" : "?";
   const target =
     source.api + sep + "ac=videolist&wd=" + encodeURIComponent(keyword) + "&pg=1";
+  const startedAt = Date.now();
   let res;
   try {
     res = await fetch(target, {
@@ -209,6 +221,7 @@ export async function searchOnePlaySource(source, keyword) {
   } catch {
     return [];
   }
+  const latency = Math.max(1, Date.now() - startedAt);
   const list = Array.isArray(data?.list) ? data.list : [];
   const out = [];
   for (const row of list) {
@@ -227,6 +240,7 @@ export async function searchOnePlaySource(source, keyword) {
       source: source.key,
       sourceName: source.name,
       globalCdn: Boolean(source.globalCdn),
+      latency,
       title,
       year: String(row.vod_year || "").trim(),
       area: String(row.vod_area || "").trim(),
@@ -267,15 +281,8 @@ export async function searchPlaySources(env, keyword, refresh = false, ctx = nul
     if (list.length === 0) errors.push(active[idx].name);
     else results.push(...list);
   });
-  // 跨源优先高匹配度；分差 <= 5 时优先海内外双通源，再按总集数降序
-  results.sort((a, b) => {
-    const scoreDiff = (b.score || 0) - (a.score || 0);
-    if (Math.abs(scoreDiff) > 5) return scoreDiff;
-    const cdnDiff = (b.globalCdn ? 1 : 0) - (a.globalCdn ? 1 : 0);
-    if (cdnDiff !== 0) return cdnDiff;
-    if (scoreDiff !== 0) return scoreDiff;
-    return (b.epCount || 0) - (a.epCount || 0);
-  });
+  // 跨源优先高匹配度；分差 <= 5 时优先海内外双通源，再按总集数降序、延迟升序
+  results.sort(comparePlayResults);
   const payload = {
     keyword: kw,
     results: results.slice(0, 36),
@@ -290,6 +297,198 @@ export async function searchPlaySources(env, keyword, refresh = false, ctx = nul
     else await putOp;
   }
   return payload;
+}
+
+export function createPlaySearchStream({
+  env,
+  ctx = null,
+  kw,
+  refresh = false,
+  wantBns = false,
+  searchBnsFn = null,
+  readBnsSessionFn = null,
+}) {
+  const keyword = String(kw || "").trim();
+  const encoder = new TextEncoder();
+  const active = PLAY_SOURCES.filter((s) => s.enabled && s.searchable !== false);
+  const hasBnsTask = Boolean(wantBns && typeof searchBnsFn === "function");
+  let closed = false;
+
+  return new ReadableStream({
+    async start(controller) {
+      const send = (payload) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode("data: " + JSON.stringify(payload) + "\n\n"));
+        } catch {
+          closed = true;
+        }
+      };
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // ignore close errors on aborted streams
+        }
+      };
+
+      const totalSources = active.length + (hasBnsTask ? 1 : 0);
+      const cacheKey = PLAY_SEARCH_CACHE_KEY + keyword.toLowerCase();
+
+      try {
+        let cached = null;
+        if (!refresh && env?.ANIME_KV) {
+          try {
+            const hit = await env.ANIME_KV.get(cacheKey, "json");
+            if (hit && Array.isArray(hit.results)) cached = hit;
+          } catch {
+            cached = null;
+          }
+        }
+
+        if (cached) {
+          send({ type: "start", totalSources, cached: true });
+          send({
+            type: "batch",
+            source: "cache",
+            cached: true,
+            results: cached.results,
+            completedSources: active.length,
+            totalSources,
+          });
+          let bnsConnected;
+          if (hasBnsTask) {
+            const t0 = Date.now();
+            const [bnsRes, bnsSession] = await Promise.all([
+              searchBnsFn().catch(() => []),
+              typeof readBnsSessionFn === "function" ? readBnsSessionFn().catch(() => null) : Promise.resolve(null),
+            ]);
+            const latency = Math.max(1, Date.now() - t0);
+            bnsConnected = Boolean(bnsSession && (bnsSession.token || bnsSession.cookie));
+            const bnsList = (Array.isArray(bnsRes) ? bnsRes : []).map((r) => ({ ...r, latency }));
+            send({
+              type: "bns",
+              results: bnsList,
+              bnsConnected,
+              latency,
+              completedSources: totalSources,
+              totalSources,
+            });
+          }
+          send({
+            type: "complete",
+            totalSources,
+            completedSources: totalSources,
+            errors: Array.isArray(cached.errors) ? cached.errors : [],
+            bnsConnected,
+            cached: true,
+          });
+          finish();
+          return;
+        }
+
+        send({ type: "start", totalSources, cached: false });
+
+        let completedSources = 0;
+        const allVodResults = [];
+        const errors = [];
+        let bnsConnected;
+
+        const vodTasks = active.map(async (source) => {
+          const t0 = Date.now();
+          const list = await searchOnePlaySource(source, keyword).catch(() => []);
+          const latency = Math.max(1, Date.now() - t0);
+          completedSources++;
+          if (list.length > 0) {
+            allVodResults.push(...list);
+            send({
+              type: "batch",
+              source: source.key,
+              sourceName: source.name,
+              latency,
+              results: list,
+              completedSources,
+              totalSources,
+            });
+          } else {
+            errors.push(source.name);
+            send({
+              type: "progress",
+              source: source.key,
+              sourceName: source.name,
+              latency,
+              failed: true,
+              completedSources,
+              totalSources,
+            });
+          }
+        });
+
+        const tasks = [...vodTasks];
+        if (hasBnsTask) {
+          tasks.push(
+            (async () => {
+              const t0 = Date.now();
+              const [bnsRes, bnsSession] = await Promise.all([
+                searchBnsFn().catch(() => []),
+                typeof readBnsSessionFn === "function" ? readBnsSessionFn().catch(() => null) : Promise.resolve(null),
+              ]);
+              const latency = Math.max(1, Date.now() - t0);
+              bnsConnected = Boolean(bnsSession && (bnsSession.token || bnsSession.cookie));
+              const bnsList = (Array.isArray(bnsRes) ? bnsRes : []).map((r) => ({ ...r, latency }));
+              completedSources++;
+              send({
+                type: "bns",
+                results: bnsList,
+                bnsConnected,
+                latency,
+                completedSources,
+                totalSources,
+              });
+            })()
+          );
+        }
+
+        const workPromise = Promise.all(tasks).then(async () => {
+          allVodResults.sort(comparePlayResults);
+          if (env?.ANIME_KV && allVodResults.length > 0) {
+            const payload = {
+              keyword,
+              results: allVodResults.slice(0, 36),
+              errors,
+              fetchedAt: Date.now(),
+            };
+            await env.ANIME_KV.put(cacheKey, JSON.stringify(payload), {
+              expirationTtl: PLAY_SEARCH_TTL_SECONDS,
+            }).catch(() => {});
+          }
+        });
+
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(workPromise);
+        }
+
+        await workPromise;
+        send({
+          type: "complete",
+          totalSources,
+          completedSources,
+          errors,
+          bnsConnected,
+          cached: false,
+        });
+      } catch (err) {
+        send({ type: "error", message: err?.message || "流式搜源失败" });
+      } finally {
+        finish();
+      }
+    },
+    cancel() {
+      closed = true;
+    },
+  });
 }
 
 const SHORT_DRAMA_SPECS = {

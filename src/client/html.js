@@ -328,6 +328,8 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <span id="dplayerFsTitle" class="dplayer-fs-title"></span>
               <span id="dplayerFsSub" class="dplayer-fs-sub"></span>
             </div>
+            <div id="dplayerSeekHud" class="dplayer-seek-hud hidden" aria-hidden="true"></div>
+            <div id="dplayerStageToast" class="dplayer-stage-toast hidden" aria-hidden="true"></div>
             <button type="button" id="dplayerFsBtn" class="dplayer-fs-btn" aria-label="全屏播放">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/>
@@ -361,13 +363,52 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                   <button type="button" class="dplayer-speed-btn" data-rate="1.5">1.5x</button>
                   <button type="button" class="dplayer-speed-btn" data-rate="2">2x</button>
                 </div>
-                <button type="button" id="dplayerPipBtn" class="dplayer-tool-btn hidden" title="画中画">画中画</button>
+                <button type="button" id="dplayerPipBtn" class="dplayer-tool-btn hidden" title="画中画 (P)">画中画</button>
               </div>
               <div class="dplayer-tool-group">
                 <button type="button" id="dplayerBnsLoginBtn" class="dplayer-tool-btn hidden" title="登录白鸟社账号以播放白鸟社动漫源">白鸟社登录</button>
                 <a id="dplayerBnsWebLink" class="dplayer-tool-btn hidden" href="https://bainiaoshe.com/#/anime" target="_blank" rel="noopener noreferrer" title="在白鸟社网页版查看或播放">白鸟社 ↗</a>
+                <button type="button" id="dplayerSkipBtn" class="dplayer-tool-btn" title="设置自动跳过片头/片尾">跳过片头/尾</button>
                 <button type="button" id="dplayerRefreshSrcBtn" class="dplayer-tool-btn" title="重新搜索最新片源">刷新源</button>
                 <button type="button" id="dplayerReverseBtn" class="dplayer-tool-btn" title="切换选集正序/倒序">倒序</button>
+              </div>
+            </div>
+            <div id="dplayerSkipPanel" class="dplayer-skip-panel hidden">
+              <div class="dplayer-skip-head">
+                <span class="dplayer-skip-title">跳过片头 / 片尾</span>
+                <div class="dplayer-skip-scope" role="group" aria-label="生效范围">
+                  <button type="button" class="dplayer-skip-scope-btn active" data-scope="show">当前剧集</button>
+                  <button type="button" class="dplayer-skip-scope-btn" data-scope="global">全局默认</button>
+                </div>
+                <button type="button" id="dplayerSkipResetBtn" class="dplayer-skip-reset hidden" title="清除当前剧集独立设置，恢复使用全局默认">恢复默认</button>
+              </div>
+              <div class="dplayer-skip-row">
+                <label class="dplayer-skip-toggle">
+                  <input type="checkbox" id="dplayerSkipIntroEnable" />
+                  <span>自动跳过片头</span>
+                </label>
+                <div class="dplayer-skip-ctrl">
+                  <input type="number" id="dplayerSkipIntroSec" min="0" max="600" step="5" value="90" aria-label="跳过片头秒数" />
+                  <span class="dplayer-skip-unit">秒</span>
+                  <button type="button" class="dplayer-skip-preset" data-target="intro" data-sec="60">60s</button>
+                  <button type="button" class="dplayer-skip-preset" data-target="intro" data-sec="85">85s</button>
+                  <button type="button" class="dplayer-skip-preset" data-target="intro" data-sec="90">90s</button>
+                  <button type="button" id="dplayerSkipIntroHereBtn" class="dplayer-skip-here" title="将当前播放位置设为片头时长">设为当前时间</button>
+                </div>
+              </div>
+              <div class="dplayer-skip-row">
+                <label class="dplayer-skip-toggle">
+                  <input type="checkbox" id="dplayerSkipOutroEnable" />
+                  <span>自动跳过片尾</span>
+                </label>
+                <div class="dplayer-skip-ctrl">
+                  <input type="number" id="dplayerSkipOutroSec" min="0" max="600" step="5" value="90" aria-label="跳过片尾秒数" />
+                  <span class="dplayer-skip-unit">秒</span>
+                  <button type="button" class="dplayer-skip-preset" data-target="outro" data-sec="60">60s</button>
+                  <button type="button" class="dplayer-skip-preset" data-target="outro" data-sec="90">90s</button>
+                  <button type="button" class="dplayer-skip-preset" data-target="outro" data-sec="120">120s</button>
+                  <button type="button" id="dplayerSkipOutroHereBtn" class="dplayer-skip-here" title="将当前剩余时长设为片尾时长">设为剩余时间</button>
+                </div>
               </div>
             </div>
             <div class="dplayer-row dplayer-sources-row">
