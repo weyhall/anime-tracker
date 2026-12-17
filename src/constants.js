@@ -3,6 +3,7 @@ export const SESSION_COOKIE = "anime_session";
 export const SESSION_TTL_SECONDS = 2592000;
 export const AUTH_CONFIG_KEY = "auth_config_v1";
 export const META_CONFIG_KEY = "meta_config_v1";
+export const PLAY_SOURCES_CONFIG_KEY = "play_sources_config_v1";
 export const AUTH_INVITES_KEY = "auth_invites_v1";
 export const AUTH_USERS_INDEX_KEY = "auth_users_index_v1";
 export const AUTH_USER_PREFIX = "auth_user_v1:";

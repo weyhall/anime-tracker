@@ -176,7 +176,9 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <div id="discoverCats" class="discover-cats"></div>
         <div class="discover-tools">
           <span id="discoverSourcePill" class="discover-source-pill hidden"></span>
-          <input id="discoverFilterInput" class="discover-search" type="search" placeholder="筛选榜单片名/导演 (/)" />
+          <div class="search-dd-wrap">
+            <input id="discoverFilterInput" class="discover-search" type="search" placeholder="筛选榜单片名/导演 (/)" autocomplete="off" />
+          </div>
           <button type="button" id="hideSavedBtn" class="filter-chip">隐藏已在清单</button>
           <button type="button" id="discoverRefreshBtn">
             <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/></svg>
@@ -210,7 +212,9 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
           </div>
         </div>
         <div class="ranking-tools">
-          <input id="rankingFilterInput" class="ranking-search" type="search" placeholder="筛选片名、用户或短评 (/)" />
+          <div class="search-dd-wrap">
+            <input id="rankingFilterInput" class="ranking-search" type="search" placeholder="筛选片名、用户或短评 (/)" autocomplete="off" />
+          </div>
           <button type="button" id="rankingRefreshBtn">
             <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/></svg>
             <span>刷新排行</span>
@@ -240,7 +244,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <section class="toolbar">
           <div class="search-box">
             <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="searchInput" class="search-input" type="search" placeholder="搜索片名、标签或短评（按 / 聚焦）" />
+            <input id="searchInput" class="search-input" type="search" placeholder="搜索片名、标签或短评（按 / 聚焦）" autocomplete="off" />
           </div>
           <select id="sortSelect" class="sort-select">
             <option value="updated">按最近更新</option>
@@ -681,7 +685,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
   <div id="adminBackdrop" class="modal-backdrop hidden">
     <div id="adminModal" class="modal admin-modal">
       <div class="modal-header">
-        <h2>管理后台 · 邀请码与用户</h2>
+        <h2>管理后台 · 站点设置与用户</h2>
         <button type="button" id="closeAdminX" class="ghost-btn" aria-label="关闭">
           <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -734,6 +738,51 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
           <button type="button" id="clearTmdbBtn" class="danger hidden">清除密钥</button>
         </form>
         <div class="tmdb-config-hint">自动识别 v3 API Key 与 v4 Bearer Token；若已在 Cloudflare 配置 Secret <code>TMDB_API_KEY</code>，则优先使用环境变量。</div>
+      </div>
+
+      <div class="admin-section">
+        <div class="admin-section-title">
+          <span>播放采集源与订阅</span>
+          <div class="admin-src-head-actions">
+            <span id="adminSourcesCount" class="admin-section-sub">0/0 启用</span>
+            <button type="button" id="adminTestSourcesBtn">一键测速</button>
+            <button type="button" id="adminResetSourcesBtn" title="恢复内置源默认开关状态（保留自定义源）">重置开关</button>
+          </div>
+        </div>
+        <div id="adminSourcesTabs" class="admin-sources-tabs" role="tablist">
+          <button type="button" class="admin-sources-tab active" data-src-tab="list">采集源列表</button>
+          <button type="button" class="admin-sources-tab" data-src-tab="add">添加 / JSON导入</button>
+          <button type="button" class="admin-sources-tab" data-src-tab="subs">订阅源同步</button>
+        </div>
+        <div id="adminSourcesPaneList">
+          <div id="adminSourcesList" class="admin-list admin-sources-list"></div>
+        </div>
+        <div id="adminSourcesPaneAdd" class="hidden">
+          <form id="adminAddSourceForm" class="admin-src-form">
+            <input id="adminSrcNameInput" type="text" placeholder="名称（如：精选源）" maxlength="40" required />
+            <input id="adminSrcApiInput" type="url" placeholder="MacCMS JSON 接口地址（https://.../api.php/provide/vod/）" maxlength="500" required />
+            <label class="admin-src-check">
+              <input id="adminSrcCdnCheck" type="checkbox" />
+              <span>海内外双通</span>
+            </label>
+            <button type="submit" id="adminAddSourceBtn" class="primary">添加采集源</button>
+          </form>
+          <form id="adminImportSourcesForm" class="admin-src-import">
+            <textarea id="adminImportJsonInput" rows="3" placeholder='支持粘贴 JSON 数组（兼容 KVideo 格式），例：[{"id":"my_src","name":"我的源","baseUrl":"https://example.com/api.php/provide/vod/"}]'></textarea>
+            <div class="admin-src-import-foot">
+              <span class="tmdb-config-hint" style="margin:0;">自动去重并跳过成人分组源；最多保留 50 条自定义源，搜索并发上限 30 条。</span>
+              <button type="submit" id="adminImportSourcesBtn">批量导入 JSON</button>
+            </div>
+          </form>
+        </div>
+        <div id="adminSourcesPaneSubs" class="hidden">
+          <form id="adminAddSubForm" class="admin-src-sub-form">
+            <input id="adminSubNameInput" type="text" placeholder="订阅名称（如：每日更新源）" maxlength="40" required />
+            <input id="adminSubUrlInput" type="url" placeholder="远程 JSON 订阅链接（https://...）" maxlength="500" required />
+            <button type="submit" id="adminAddSubBtn" class="primary">添加并同步</button>
+          </form>
+          <div id="adminSubList" class="admin-list"></div>
+        </div>
       </div>
 
       <div class="admin-section">

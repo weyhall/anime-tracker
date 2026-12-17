@@ -1,8 +1,10 @@
 import {
   BGM_UA,
   DISCOVER_COLLECTIONS,
+  DOUBAN_UA,
   LOGIN_RATE_MAX_IP_FAILS,
   LOGIN_RATE_MAX_USER_FAILS,
+  PLAY_SOURCES,
   SECURITY_HEADERS,
   TOKEN_CALENDAR_PREFIX,
   TOKEN_WEBHOOK_PREFIX,
@@ -18,13 +20,17 @@ import {
   hashUserPassword,
   jsonResponse,
   maskSecretKey,
+  parseSourcesJsonImport,
+  randomHexToken,
   sanitizeInt,
   sanitizeItem,
+  sanitizePlaySourceInput,
   sanitizePositiveIntOrNull,
   sanitizeProgressRecord,
   sanitizeText,
   toBase64Url,
   todayString,
+  validateExternalHttpUrl,
   validatePassword,
   validateUsername,
   verifyPassword,
@@ -53,11 +59,13 @@ import {
   readInvites,
   readMetaConfig,
   readPlayProgress,
+  readPlaySourcesConfig,
   readUserByUsername,
   readWatchHistory,
   recordLoginFailure,
   recordTransitionEvent,
   releaseInviteAtomic,
+  resolveEffectivePlaySources,
   resolveUserByToken,
   rotateUserIntegrationToken,
   saveUserIntegrations,
@@ -67,6 +75,7 @@ import {
   writeAuthConfig,
   writeInvites,
   writeMetaConfig,
+  writePlaySourcesConfig,
   writeUserRecord,
 } from "./storage.js";
 import {
@@ -100,6 +109,7 @@ import {
   createPlaySearchStream,
   searchShortDramas,
   searchTmdb,
+  testPlaySourceHealth,
   tmdbFetch,
 } from "./core.js";
 import { buildServiceWorkerJs } from "./pwa.js";
@@ -118,7 +128,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261217-4";
+const ASSET_VER = "20261217-5";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1205,12 +1215,13 @@ async function handleRequest(request, env, ctx) {
         }
 
         if (pathname === "/api/admin/overview" && method === "GET") {
-          const [authCfg, invites, users, metaCfg, rt] = await Promise.all([
+          const [authCfg, invites, users, metaCfg, rt, playSources] = await Promise.all([
             readAuthConfig(env),
             readInvites(env),
             readAllUsersWithCounts(env),
             readMetaConfig(env),
             resolveTmdbRuntime(env),
+            resolveEffectivePlaySources(env),
           ]);
           return jsonResponse({
             registrationMode: authCfg.registrationMode,
@@ -1223,7 +1234,275 @@ async function handleRequest(request, env, ctx) {
               keyMask: maskSecretKey(rt.apiKey),
               hasKvKey: Boolean(metaCfg.tmdbApiKey),
             },
+            playSources,
           });
+        }
+
+        if (pathname === "/api/admin/sources" && method === "GET") {
+          return jsonResponse(await resolveEffectivePlaySources(env));
+        }
+
+        if (pathname === "/api/admin/sources/toggle" && method === "PATCH") {
+          const body = await parseJsonBody(request);
+          const key = typeof body?.key === "string" ? body.key.trim().toLowerCase() : "";
+          if (!key) return jsonResponse({ error: "缺少源 key" }, 400);
+          const cfg = await readPlaySourcesConfig(env);
+          const builtin = PLAY_SOURCES.find((s) => s.key === key);
+          if (builtin) {
+            const prev = cfg.overrides[key] || {};
+            cfg.overrides[key] = {
+              enabled: typeof body.enabled === "boolean" ? body.enabled : (typeof prev.enabled === "boolean" ? prev.enabled : Boolean(builtin.enabled)),
+              globalCdn: typeof body.globalCdn === "boolean" ? body.globalCdn : (typeof prev.globalCdn === "boolean" ? prev.globalCdn : Boolean(builtin.globalCdn)),
+            };
+          } else {
+            const idx = (cfg.customSources || []).findIndex((s) => s.key === key);
+            if (idx < 0) return jsonResponse({ error: "未找到该采集源" }, 404);
+            const cur = cfg.customSources[idx];
+            cfg.customSources[idx] = {
+              ...cur,
+              enabled: typeof body.enabled === "boolean" ? body.enabled : cur.enabled !== false,
+              globalCdn: typeof body.globalCdn === "boolean" ? body.globalCdn : Boolean(cur.globalCdn),
+            };
+          }
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({ ok: true, ...(await resolveEffectivePlaySources(env)) });
+        }
+
+        if (pathname === "/api/admin/sources" && method === "POST") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const parsed = sanitizePlaySourceInput(body, { allowAdult: true });
+          if (!parsed.ok) return jsonResponse({ error: parsed.error || "源配置无效" }, 400);
+          const builtinKeys = new Set(PLAY_SOURCES.map((s) => s.key));
+          if (builtinKeys.has(parsed.source.key)) {
+            return jsonResponse({ error: "源 key 与内置源冲突，请更换 key" }, 400);
+          }
+          const cfg = await readPlaySourcesConfig(env);
+          const custom = [...(cfg.customSources || [])];
+          const existingIdx = custom.findIndex((s) => s.key === parsed.source.key);
+          const entry = { ...parsed.source, sourceOrigin: "manual" };
+          if (existingIdx >= 0) {
+            custom[existingIdx] = entry;
+          } else {
+            if (custom.length >= 50) return jsonResponse({ error: "自定义采集源最多保留 50 条" }, 400);
+            custom.push(entry);
+          }
+          cfg.customSources = custom;
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({ ok: true, ...(await resolveEffectivePlaySources(env)) });
+        }
+
+        if (pathname === "/api/admin/sources/import" && method === "POST") {
+          const body = await parseJsonBody(request);
+          if (!body) return jsonResponse({ error: "无效的 JSON 请求体" }, 400);
+          const parsed = parseSourcesJsonImport(body.jsonText !== undefined ? body.jsonText : body.sources);
+          if (!parsed.ok) return jsonResponse({ error: parsed.error || "导入格式无效" }, 400);
+          const cfg = await readPlaySourcesConfig(env);
+          const builtinKeys = new Set(PLAY_SOURCES.map((s) => s.key));
+          const custom = [...(cfg.customSources || [])];
+          let imported = 0;
+          let skipped = parsed.skipped || 0;
+          for (const src of parsed.sources) {
+            if (builtinKeys.has(src.key)) {
+              skipped++;
+              continue;
+            }
+            const normApi = src.api.replace(/\/+$/, "").toLowerCase();
+            const dupIdx = custom.findIndex(
+              (c) => c.key === src.key || String(c.api || "").replace(/\/+$/, "").toLowerCase() === normApi
+            );
+            const entry = { ...src, sourceOrigin: "import" };
+            if (dupIdx >= 0) {
+              custom[dupIdx] = { ...custom[dupIdx], ...entry, key: custom[dupIdx].key };
+              imported++;
+            } else if (custom.length < 50) {
+              custom.push(entry);
+              imported++;
+            } else {
+              skipped++;
+            }
+          }
+          cfg.customSources = custom;
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({
+            ok: true,
+            imported,
+            skipped,
+            skippedAdult: parsed.skippedAdult || 0,
+            ...(await resolveEffectivePlaySources(env)),
+          });
+        }
+
+        const fetchAndParseSubscription = async (subUrl) => {
+          const check = validateExternalHttpUrl(subUrl);
+          if (!check.ok) throw new Error(check.error);
+          const res = await fetch(check.url, {
+            headers: { "User-Agent": DOUBAN_UA, Accept: "application/json, text/plain, */*" },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) throw new Error("订阅地址返回 HTTP " + res.status);
+          const text = await res.text();
+          if (text.length > 512 * 1024) throw new Error("订阅文件超过 512KB 限制");
+          const parsed = parseSourcesJsonImport(text);
+          if (!parsed.ok) throw new Error(parsed.error);
+          return { cleanUrl: check.url, parsed };
+        };
+
+        const mergeSubscriptionIntoConfig = (cfg, subId, parsed) => {
+          const builtinKeys = new Set(PLAY_SOURCES.map((s) => s.key));
+          const custom = [...(cfg.customSources || [])];
+          let imported = 0;
+          let skipped = parsed.skipped || 0;
+          for (const src of parsed.sources) {
+            if (builtinKeys.has(src.key)) {
+              skipped++;
+              continue;
+            }
+            const normApi = src.api.replace(/\/+$/, "").toLowerCase();
+            const dupIdx = custom.findIndex(
+              (c) => c.key === src.key || String(c.api || "").replace(/\/+$/, "").toLowerCase() === normApi
+            );
+            const entry = { ...src, sourceOrigin: "sub:" + subId };
+            if (dupIdx >= 0) {
+              custom[dupIdx] = { ...custom[dupIdx], ...entry, key: custom[dupIdx].key };
+              imported++;
+            } else if (custom.length < 50) {
+              custom.push(entry);
+              imported++;
+            } else {
+              skipped++;
+            }
+          }
+          cfg.customSources = custom;
+          return { imported, skipped };
+        };
+
+        if (pathname === "/api/admin/sources/subscriptions" && method === "POST") {
+          const body = await parseJsonBody(request);
+          const subUrl = typeof body?.url === "string" ? body.url.trim() : "";
+          const name = sanitizeText(body?.name || "", 40) || "订阅源";
+          const cfg = await readPlaySourcesConfig(env);
+          if ((cfg.subscriptions || []).length >= 10) {
+            return jsonResponse({ error: "最多支持 10 个订阅链接" }, 400);
+          }
+          let fetched;
+          try {
+            fetched = await fetchAndParseSubscription(subUrl);
+          } catch (err) {
+            return jsonResponse({ error: err.message || "拉取订阅失败" }, 400);
+          }
+          const subId = "sub_" + randomHexToken(6);
+          const merged = mergeSubscriptionIntoConfig(cfg, subId, fetched.parsed);
+          cfg.subscriptions = [
+            ...(cfg.subscriptions || []),
+            {
+              id: subId,
+              name,
+              url: fetched.cleanUrl,
+              lastSyncedAt: new Date().toISOString(),
+              lastCount: merged.imported,
+            },
+          ];
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({
+            ok: true,
+            imported: merged.imported,
+            skipped: merged.skipped,
+            skippedAdult: fetched.parsed.skippedAdult || 0,
+            ...(await resolveEffectivePlaySources(env)),
+          });
+        }
+
+        if (pathname.startsWith("/api/admin/sources/subscriptions/") && pathname.endsWith("/sync") && method === "POST") {
+          const subId = decodeURIComponent(
+            pathname.slice("/api/admin/sources/subscriptions/".length, -"/sync".length)
+          ).trim();
+          const cfg = await readPlaySourcesConfig(env);
+          const subIdx = (cfg.subscriptions || []).findIndex((s) => s.id === subId);
+          if (subIdx < 0) return jsonResponse({ error: "未找到该订阅" }, 404);
+          let fetched;
+          try {
+            fetched = await fetchAndParseSubscription(cfg.subscriptions[subIdx].url);
+          } catch (err) {
+            return jsonResponse({ error: err.message || "同步订阅失败" }, 502);
+          }
+          const merged = mergeSubscriptionIntoConfig(cfg, subId, fetched.parsed);
+          cfg.subscriptions[subIdx] = {
+            ...cfg.subscriptions[subIdx],
+            lastSyncedAt: new Date().toISOString(),
+            lastCount: merged.imported,
+          };
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({
+            ok: true,
+            imported: merged.imported,
+            skipped: merged.skipped,
+            ...(await resolveEffectivePlaySources(env)),
+          });
+        }
+
+        if (pathname.startsWith("/api/admin/sources/subscriptions/") && method === "DELETE") {
+          const subId = decodeURIComponent(pathname.slice("/api/admin/sources/subscriptions/".length)).trim();
+          if (!subId || subId.includes("/")) return jsonResponse({ error: "Not Found" }, 404);
+          const cfg = await readPlaySourcesConfig(env);
+          const nextSubs = (cfg.subscriptions || []).filter((s) => s.id !== subId);
+          if (nextSubs.length === (cfg.subscriptions || []).length) {
+            return jsonResponse({ error: "未找到该订阅" }, 404);
+          }
+          cfg.subscriptions = nextSubs;
+          if (url.searchParams.get("removeSources") === "1") {
+            cfg.customSources = (cfg.customSources || []).filter((s) => s.sourceOrigin !== "sub:" + subId);
+          }
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({ ok: true, ...(await resolveEffectivePlaySources(env)) });
+        }
+
+        if (pathname === "/api/admin/sources/test" && method === "POST") {
+          const body = (await parseJsonBody(request)) || {};
+          const { sources } = await resolveEffectivePlaySources(env);
+          const targetKey = typeof body.key === "string" ? body.key.trim().toLowerCase() : "";
+          const targets = targetKey
+            ? sources.filter((s) => s.key === targetKey)
+            : sources.filter((s) => s.enabled && s.searchable !== false).slice(0, 24);
+          if (targets.length === 0) return jsonResponse({ error: "未找到待测速采集源" }, 404);
+          const results = await Promise.all(targets.map((s) => testPlaySourceHealth(s)));
+          return jsonResponse({ ok: true, results });
+        }
+
+        if (pathname === "/api/admin/sources/reset" && method === "POST") {
+          const body = (await parseJsonBody(request)) || {};
+          const cfg = await readPlaySourcesConfig(env);
+          cfg.overrides = {};
+          if (body.clearCustom === true) {
+            cfg.customSources = [];
+            cfg.subscriptions = [];
+          }
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({ ok: true, ...(await resolveEffectivePlaySources(env)) });
+        }
+
+        if (pathname.startsWith("/api/admin/sources/") && method === "DELETE") {
+          const key = decodeURIComponent(pathname.slice("/api/admin/sources/".length)).trim().toLowerCase();
+          if (!key || key.includes("/")) return jsonResponse({ error: "Not Found" }, 404);
+          if (PLAY_SOURCES.some((s) => s.key === key)) {
+            return jsonResponse({ error: "内置源不支持删除，请点击停用" }, 400);
+          }
+          const cfg = await readPlaySourcesConfig(env);
+          const next = (cfg.customSources || []).filter((s) => s.key !== key);
+          if (next.length === (cfg.customSources || []).length) {
+            return jsonResponse({ error: "未找到该自定义源" }, 404);
+          }
+          cfg.customSources = next;
+          cfg.version = (Number(cfg.version) || 0) + 1;
+          await writePlaySourcesConfig(env, cfg);
+          return jsonResponse({ ok: true, ...(await resolveEffectivePlaySources(env)) });
         }
 
         if (pathname === "/api/admin/tmdb" && method === "PATCH") {

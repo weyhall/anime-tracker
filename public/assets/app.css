@@ -1007,6 +1007,8 @@
       box-shadow: var(--shadow-sm);
       cursor: pointer;
       contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 116px;
       transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
     }
     .ranking-row:hover {
@@ -1441,6 +1443,8 @@
       cursor: pointer;
       position: relative;
       contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 320px;
       transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
     }
     /* 悬停时加一圈柔光轮廓，让卡片从网格里「浮起来」 */
@@ -1821,7 +1825,12 @@
       overflow: hidden;
       cursor: pointer;
       contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 230px;
       transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+    .cards-grid.compact .anime-card {
+      contain-intrinsic-size: auto 76px;
     }
     .anime-card:hover {
       transform: translateY(-2px);
@@ -2022,6 +2031,8 @@
       flex-direction: column;
       cursor: pointer;
       contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 280px;
       transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
     }
     .poster-wall-card:hover {
@@ -4585,6 +4596,13 @@
         left: 8px;
         right: 8px;
       }
+      .anime-card,
+      .poster-card,
+      .poster-wall-card,
+      .ranking-row {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
     }
 
     /* ---------------- 线路延迟徽章 & 播放器 HUD & 跳过片头/尾 ---------------- */
@@ -4819,6 +4837,240 @@
       }
       .dplayer-seek-hud.is-left { left: 6%; }
       .dplayer-seek-hud.is-right { right: 6%; }
+    }
+
+    /* ---------------- 搜索历史下拉 ---------------- */
+    .search-dd-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .search-history-dd {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      min-width: 220px;
+      z-index: 60;
+      border-radius: 12px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+      overflow: hidden;
+      animation: dpSeekPop 0.14s ease;
+    }
+    .search-history-dd.hidden { display: none; }
+    .search-history-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 11px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .search-history-clear {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+    }
+    .search-history-clear:hover {
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .search-history-list {
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 4px;
+      scrollbar-width: thin;
+    }
+    .search-history-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      cursor: pointer;
+      color: var(--text-secondary);
+      font-size: 13px;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .search-history-item:hover,
+    .search-history-item.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .search-history-ico {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      opacity: 0.7;
+    }
+    .search-history-text {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .search-history-del {
+      flex: none;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .search-history-del:hover {
+      background: rgba(244, 63, 94, 0.14);
+      color: #f43f5e;
+    }
+
+    /* ---------------- 管理后台 · 播放采集源与订阅 ---------------- */
+    .admin-src-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .admin-src-head-actions button {
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 8px;
+    }
+    .admin-sources-tabs {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
+      background: var(--surface-solid);
+      margin-bottom: 10px;
+    }
+    .admin-sources-tab {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+      border-right: 1px solid var(--border);
+    }
+    .admin-sources-tab:last-child { border-right: none; }
+    .admin-sources-tab.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .admin-sources-list {
+      max-height: 290px;
+    }
+    .admin-src-form {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr) auto auto;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .admin-src-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .admin-src-check input {
+      width: 14px;
+      height: 14px;
+      accent-color: var(--accent);
+    }
+    .admin-src-import {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .admin-src-import textarea {
+      width: 100%;
+      font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      resize: vertical;
+    }
+    .admin-src-import-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .admin-src-sub-form {
+      display: grid;
+      grid-template-columns: 140px minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .admin-src-tag {
+      font-size: 11px;
+      font-weight: 650;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .admin-src-tag.is-custom {
+      background: var(--accent-soft);
+      border-color: transparent;
+      color: var(--accent);
+    }
+    .admin-src-tag.is-cdn {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: transparent;
+      color: #38bdf8;
+    }
+    .admin-src-tag.is-sub {
+      background: rgba(168, 85, 247, 0.14);
+      border-color: transparent;
+      color: #c084fc;
+    }
+    .admin-src-url {
+      font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 360px;
+    }
+    .admin-src-health {
+      font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 650;
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+    .admin-src-health.is-fast { background: rgba(34, 197, 94, 0.14); color: #22c55e; }
+    .admin-src-health.is-mid { background: rgba(245, 158, 11, 0.15); color: #f59e0b; }
+    .admin-src-health.is-slow,
+    .admin-src-health.is-fail { background: rgba(244, 63, 94, 0.14); color: #f43f5e; }
+    @media (max-width: 640px) {
+      .admin-src-form,
+      .admin-src-sub-form {
+        grid-template-columns: 1fr;
+      }
+      .admin-src-url {
+        max-width: 100%;
+      }
     }
 
 

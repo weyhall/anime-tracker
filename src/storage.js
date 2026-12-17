@@ -9,6 +9,8 @@ import {
   MAX_USER_ITEMS,
   META_CONFIG_KEY,
   PLAY_PROGRESS_PREFIX,
+  PLAY_SOURCES,
+  PLAY_SOURCES_CONFIG_KEY,
   RANKING_CACHE_KEY,
   SEED_ITEMS,
   SESSION_COOKIE,
@@ -128,6 +130,100 @@ export async function writeMetaConfig(env, cfg) {
   }
   if (!env || !env.ANIME_KV) throw new Error("未绑定 ANIME_KV，无法保存配置");
   await env.ANIME_KV.put(META_CONFIG_KEY, val);
+}
+
+/* ---------------- Play Sources Config ---------------- */
+function normalizePlaySourcesConfig(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { version: 0, overrides: {}, customSources: [], subscriptions: [], updatedAt: "" };
+  }
+  return {
+    version: Math.max(0, Number(raw.version) || 0),
+    overrides:
+      raw.overrides && typeof raw.overrides === "object" && !Array.isArray(raw.overrides)
+        ? raw.overrides
+        : {},
+    customSources: Array.isArray(raw.customSources) ? raw.customSources.slice(0, 50) : [],
+    subscriptions: Array.isArray(raw.subscriptions) ? raw.subscriptions.slice(0, 10) : [],
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+  };
+}
+
+export async function readPlaySourcesConfig(env) {
+  if (env && env.DB) {
+    try {
+      const row = await env.DB.prepare("SELECT value FROM app_config WHERE key = ?")
+        .bind(PLAY_SOURCES_CONFIG_KEY)
+        .first();
+      if (row && row.value) {
+        return normalizePlaySourcesConfig(JSON.parse(row.value));
+      }
+    } catch {}
+  }
+  if (!env || !env.ANIME_KV) {
+    return normalizePlaySourcesConfig(null);
+  }
+  try {
+    const raw = await env.ANIME_KV.get(PLAY_SOURCES_CONFIG_KEY, "json");
+    return normalizePlaySourcesConfig(raw);
+  } catch {}
+  return normalizePlaySourcesConfig(null);
+}
+
+export async function writePlaySourcesConfig(env, cfg) {
+  const norm = normalizePlaySourcesConfig(cfg);
+  const payload = {
+    version: Math.max(1, Number(norm.version) || 1),
+    overrides: norm.overrides,
+    customSources: norm.customSources.slice(0, 50),
+    subscriptions: norm.subscriptions.slice(0, 10),
+    updatedAt: new Date().toISOString(),
+  };
+  const val = JSON.stringify(payload);
+  if (env && env.DB) {
+    await env.DB.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)")
+      .bind(PLAY_SOURCES_CONFIG_KEY, val)
+      .run();
+    return payload;
+  }
+  if (!env || !env.ANIME_KV) throw new Error("未绑定 ANIME_KV，无法保存采集源配置");
+  await env.ANIME_KV.put(PLAY_SOURCES_CONFIG_KEY, val);
+  return payload;
+}
+
+export async function resolveEffectivePlaySources(env) {
+  const cfg = await readPlaySourcesConfig(env);
+  const builtinKeys = new Set(PLAY_SOURCES.map((s) => s.key));
+  const builtin = PLAY_SOURCES.map((s) => {
+    const ov = cfg.overrides && cfg.overrides[s.key];
+    return {
+      ...s,
+      enabled: ov && typeof ov.enabled === "boolean" ? ov.enabled : Boolean(s.enabled),
+      globalCdn: ov && typeof ov.globalCdn === "boolean" ? ov.globalCdn : Boolean(s.globalCdn),
+      builtin: true,
+      sourceOrigin: "builtin",
+    };
+  });
+  const custom = [];
+  for (const c of cfg.customSources || []) {
+    if (!c || !c.key || builtinKeys.has(c.key) || !c.api) continue;
+    custom.push({
+      key: String(c.key),
+      name: String(c.name || c.key),
+      api: String(c.api),
+      enabled: c.enabled !== false,
+      globalCdn: Boolean(c.globalCdn),
+      searchable: c.searchable !== false,
+      builtin: false,
+      sourceOrigin: String(c.sourceOrigin || "manual"),
+    });
+  }
+  return {
+    version: cfg.version || 0,
+    sources: [...builtin, ...custom],
+    subscriptions: cfg.subscriptions || [],
+    updatedAt: cfg.updatedAt || "",
+  };
 }
 
 /* ---------------- Invites ---------------- */

@@ -58,6 +58,9 @@
     let currentUser = null;
     let registrationMode = "invite";
     let adminOverviewData = null;
+    let adminSourcesState = { version: 0, sources: [], subscriptions: [], updatedAt: "" };
+    const adminSourceHealthMap = new Map();
+    let adminSourcesActiveTab = "list";
     let activeAuthTab = "login";
     let activeChannel = "anime";
     let activeSubView = "discover";
@@ -6436,11 +6439,294 @@
       if (clearBtn) clearBtn.classList.toggle("hidden", !cfg.hasKvKey);
     }
 
+    function clearClientPlaySearchCache() {
+      playSearchCache.clear();
+      try {
+        const toRemove = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith(PLAY_CACHE_PREFIX)) toRemove.push(k);
+        }
+        toRemove.forEach((k) => sessionStorage.removeItem(k));
+      } catch {}
+    }
+
+    function syncAdminSourcesTabs() {
+      document.querySelectorAll("#adminSourcesTabs .admin-sources-tab").forEach((b) => {
+        b.classList.toggle("active", b.dataset.srcTab === adminSourcesActiveTab);
+      });
+      document.getElementById("adminSourcesPaneList")?.classList.toggle("hidden", adminSourcesActiveTab !== "list");
+      document.getElementById("adminSourcesPaneAdd")?.classList.toggle("hidden", adminSourcesActiveTab !== "add");
+      document.getElementById("adminSourcesPaneSubs")?.classList.toggle("hidden", adminSourcesActiveTab !== "subs");
+    }
+
+    function renderAdminSources(psData) {
+      if (psData && typeof psData === "object") {
+        adminSourcesState = {
+          version: Number(psData.version) || 0,
+          sources: Array.isArray(psData.sources) ? psData.sources : [],
+          subscriptions: Array.isArray(psData.subscriptions) ? psData.subscriptions : [],
+          updatedAt: psData.updatedAt || "",
+        };
+      }
+      syncAdminSourcesTabs();
+      const sources = adminSourcesState.sources || [];
+      const enabledCount = sources.filter((s) => s.enabled && s.searchable !== false).length;
+      const customCount = sources.filter((s) => !s.builtin).length;
+      const countEl = document.getElementById("adminSourcesCount");
+      if (countEl) {
+        countEl.textContent =
+          "已启用 " + enabledCount + "/" + sources.length + " 条" + (customCount ? " · 自定义 " + customCount + " 条" : "");
+      }
+
+      const listEl = document.getElementById("adminSourcesList");
+      if (listEl) {
+        listEl.innerHTML = "";
+        if (sources.length === 0) {
+          const emp = document.createElement("div");
+          emp.className = "admin-empty";
+          emp.textContent = "暂无播放采集源。";
+          listEl.appendChild(emp);
+        } else {
+          for (const s of sources) {
+            const row = document.createElement("div");
+            row.className = "admin-row";
+            const info = document.createElement("div");
+            info.className = "admin-row-info";
+            const main = document.createElement("div");
+            main.className = "admin-row-main";
+
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = s.name || s.key;
+            main.appendChild(nameSpan);
+
+            const originTag = document.createElement("span");
+            if (s.builtin) {
+              originTag.className = "admin-src-tag";
+              originTag.textContent = "内置";
+            } else if (String(s.sourceOrigin || "").startsWith("sub:")) {
+              originTag.className = "admin-src-tag is-sub";
+              originTag.textContent = "订阅";
+            } else {
+              originTag.className = "admin-src-tag is-custom";
+              originTag.textContent = "自定义";
+            }
+            main.appendChild(originTag);
+
+            if (s.globalCdn) {
+              const cdnTag = document.createElement("span");
+              cdnTag.className = "admin-src-tag is-cdn";
+              cdnTag.textContent = "双通";
+              main.appendChild(cdnTag);
+            }
+
+            if (s.searchable === false) {
+              const dirTag = document.createElement("span");
+              dirTag.className = "admin-src-tag";
+              dirTag.textContent = "仅目录";
+              main.appendChild(dirTag);
+            }
+
+            const statusPill = document.createElement("span");
+            statusPill.className = s.enabled ? "status-pill-ok" : "status-pill-ban";
+            statusPill.textContent = s.enabled ? "启用" : "停用";
+            main.appendChild(statusPill);
+
+            const health = adminSourceHealthMap.get(s.key);
+            if (health) {
+              const hEl = document.createElement("span");
+              if (health.ok) {
+                const lat = Number(health.latency) || 0;
+                hEl.className = "admin-src-health " + (lat < 600 ? "is-fast" : lat < 1500 ? "is-mid" : "is-slow");
+                hEl.textContent = lat < 1000 ? lat + "ms" : (lat / 1000).toFixed(1) + "s";
+              } else {
+                hEl.className = "admin-src-health is-fail";
+                hEl.textContent = health.error || "异常";
+              }
+              main.appendChild(hEl);
+            }
+
+            const meta = document.createElement("div");
+            meta.className = "admin-src-url";
+            meta.title = s.api || "";
+            meta.textContent = s.key + " · " + (s.api || "");
+            info.append(main, meta);
+
+            const acts = document.createElement("div");
+            acts.className = "admin-row-actions";
+
+            const toggleBtn = document.createElement("button");
+            toggleBtn.type = "button";
+            toggleBtn.textContent = s.enabled ? "停用" : "启用";
+            toggleBtn.addEventListener("click", async () => {
+              toggleBtn.disabled = true;
+              try {
+                const res = await api("/api/admin/sources/toggle", {
+                  method: "PATCH",
+                  body: JSON.stringify({ key: s.key, enabled: !s.enabled }),
+                });
+                clearClientPlaySearchCache();
+                renderAdminSources(res);
+                showToast((s.name || s.key) + (s.enabled ? " 已停用" : " 已启用"));
+              } catch (err) {
+                showToast(err.message);
+              } finally {
+                toggleBtn.disabled = false;
+              }
+            });
+            acts.appendChild(toggleBtn);
+
+            const cdnBtn = document.createElement("button");
+            cdnBtn.type = "button";
+            cdnBtn.textContent = s.globalCdn ? "取消双通" : "设双通";
+            cdnBtn.addEventListener("click", async () => {
+              cdnBtn.disabled = true;
+              try {
+                const res = await api("/api/admin/sources/toggle", {
+                  method: "PATCH",
+                  body: JSON.stringify({ key: s.key, globalCdn: !s.globalCdn }),
+                });
+                clearClientPlaySearchCache();
+                renderAdminSources(res);
+              } catch (err) {
+                showToast(err.message);
+              } finally {
+                cdnBtn.disabled = false;
+              }
+            });
+            acts.appendChild(cdnBtn);
+
+            const testBtn = document.createElement("button");
+            testBtn.type = "button";
+            testBtn.textContent = "测速";
+            testBtn.addEventListener("click", async () => {
+              testBtn.disabled = true;
+              testBtn.textContent = "测速中...";
+              try {
+                const res = await api("/api/admin/sources/test", {
+                  method: "POST",
+                  body: JSON.stringify({ key: s.key }),
+                });
+                const r = res?.results?.[0];
+                if (r) adminSourceHealthMap.set(s.key, r);
+                renderAdminSources();
+                if (r) showToast((s.name || s.key) + (r.ok ? " 连通正常（" + r.latency + "ms）" : " 测试失败：" + (r.error || "异常")));
+              } catch (err) {
+                showToast(err.message);
+              } finally {
+                testBtn.disabled = false;
+                testBtn.textContent = "测速";
+              }
+            });
+            acts.appendChild(testBtn);
+
+            if (!s.builtin) {
+              const delBtn = document.createElement("button");
+              delBtn.type = "button";
+              delBtn.className = "danger";
+              delBtn.textContent = "删除";
+              delBtn.addEventListener("click", async () => {
+                if (!confirm("确定删除自定义采集源「" + (s.name || s.key) + "」？")) return;
+                try {
+                  const res = await api("/api/admin/sources/" + encodeURIComponent(s.key), { method: "DELETE" });
+                  clearClientPlaySearchCache();
+                  adminSourceHealthMap.delete(s.key);
+                  renderAdminSources(res);
+                  showToast("已删除采集源");
+                } catch (err) {
+                  showToast(err.message);
+                }
+              });
+              acts.appendChild(delBtn);
+            }
+
+            row.append(info, acts);
+            listEl.appendChild(row);
+          }
+        }
+      }
+
+      const subListEl = document.getElementById("adminSubList");
+      if (subListEl) {
+        subListEl.innerHTML = "";
+        const subs = adminSourcesState.subscriptions || [];
+        if (subs.length === 0) {
+          const emp = document.createElement("div");
+          emp.className = "admin-empty";
+          emp.textContent = "暂无订阅链接，添加远程源 JSON 地址即可一键同步更新。";
+          subListEl.appendChild(emp);
+        } else {
+          for (const sub of subs) {
+            const row = document.createElement("div");
+            row.className = "admin-row";
+            const info = document.createElement("div");
+            info.className = "admin-row-info";
+            const main = document.createElement("div");
+            main.className = "admin-row-main";
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = sub.name || "订阅源";
+            const cntBadge = document.createElement("span");
+            cntBadge.className = "status-pill-ok";
+            cntBadge.textContent = "同步 " + (Number(sub.lastCount) || 0) + " 条";
+            main.append(nameSpan, cntBadge);
+            const meta = document.createElement("div");
+            meta.className = "admin-src-url";
+            meta.title = sub.url || "";
+            meta.textContent = (sub.lastSyncedAt ? sub.lastSyncedAt.slice(0, 16).replace("T", " ") + " · " : "") + (sub.url || "");
+            info.append(main, meta);
+
+            const acts = document.createElement("div");
+            acts.className = "admin-row-actions";
+            const syncBtn = document.createElement("button");
+            syncBtn.type = "button";
+            syncBtn.textContent = "立即同步";
+            syncBtn.addEventListener("click", async () => {
+              syncBtn.disabled = true;
+              syncBtn.textContent = "同步中...";
+              try {
+                const res = await api("/api/admin/sources/subscriptions/" + encodeURIComponent(sub.id) + "/sync", { method: "POST" });
+                clearClientPlaySearchCache();
+                renderAdminSources(res);
+                showToast("订阅同步成功，导入/更新 " + (res.imported || 0) + " 条");
+              } catch (err) {
+                showToast(err.message);
+              } finally {
+                syncBtn.disabled = false;
+                syncBtn.textContent = "立即同步";
+              }
+            });
+            const delSubBtn = document.createElement("button");
+            delSubBtn.type = "button";
+            delSubBtn.className = "danger";
+            delSubBtn.textContent = "删除";
+            delSubBtn.addEventListener("click", async () => {
+              if (!confirm("确定删除订阅「" + (sub.name || "订阅源") + "」？（同时移除该订阅导入的自定义源）")) return;
+              try {
+                const res = await api(
+                  "/api/admin/sources/subscriptions/" + encodeURIComponent(sub.id) + "?removeSources=1",
+                  { method: "DELETE" }
+                );
+                clearClientPlaySearchCache();
+                renderAdminSources(res);
+                showToast("已删除订阅及相关采集源");
+              } catch (err) {
+                showToast(err.message);
+              }
+            });
+            acts.append(syncBtn, delSubBtn);
+            row.append(info, acts);
+            subListEl.appendChild(row);
+          }
+        }
+      }
+    }
+
     function renderAdminOverview(data) {
       adminOverviewData = data;
       registrationMode = data.registrationMode || "invite";
       syncAuthUI();
       syncAdminTmdbUI(data.tmdb);
+      if (data.playSources) renderAdminSources(data.playSources);
 
       document.querySelectorAll("#regModeSwitcher .mode-pill").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === registrationMode);
@@ -6762,6 +7048,144 @@
         showToast(err.message);
       } finally {
         btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminSourcesTabs")?.addEventListener("click", (e) => {
+      const btn = e.target.closest(".admin-sources-tab[data-src-tab]");
+      if (!btn) return;
+      adminSourcesActiveTab = btn.dataset.srcTab || "list";
+      syncAdminSourcesTabs();
+    });
+
+    document.getElementById("adminTestSourcesBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("adminTestSourcesBtn");
+      btn.disabled = true;
+      btn.textContent = "测速中...";
+      try {
+        const res = await api("/api/admin/sources/test", { method: "POST", body: JSON.stringify({}) });
+        const list = Array.isArray(res?.results) ? res.results : [];
+        let okCount = 0;
+        list.forEach((r) => {
+          if (r && r.key) adminSourceHealthMap.set(r.key, r);
+          if (r?.ok) okCount++;
+        });
+        adminSourcesActiveTab = "list";
+        renderAdminSources();
+        showToast("测速完成：" + okCount + "/" + list.length + " 条可用");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "一键测速";
+      }
+    });
+
+    document.getElementById("adminResetSourcesBtn")?.addEventListener("click", async () => {
+      if (!confirm("确定重置所有内置采集源的启用/双通开关为默认状态？（保留自定义源与订阅）")) return;
+      const btn = document.getElementById("adminResetSourcesBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/sources/reset", {
+          method: "POST",
+          body: JSON.stringify({ clearCustom: false }),
+        });
+        clearClientPlaySearchCache();
+        renderAdminSources(res);
+        showToast("已恢复内置源默认开关");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminAddSourceForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nameInput = document.getElementById("adminSrcNameInput");
+      const apiInput = document.getElementById("adminSrcApiInput");
+      const cdnCheck = document.getElementById("adminSrcCdnCheck");
+      const btn = document.getElementById("adminAddSourceBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/sources", {
+          method: "POST",
+          body: JSON.stringify({
+            name: nameInput.value.trim(),
+            api: apiInput.value.trim(),
+            globalCdn: Boolean(cdnCheck?.checked),
+          }),
+        });
+        nameInput.value = "";
+        apiInput.value = "";
+        if (cdnCheck) cdnCheck.checked = false;
+        clearClientPlaySearchCache();
+        adminSourcesActiveTab = "list";
+        renderAdminSources(res);
+        showToast("已添加自定义采集源");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminImportSourcesForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const area = document.getElementById("adminImportJsonInput");
+      const jsonText = area.value.trim();
+      if (!jsonText) {
+        showToast("请先粘贴采集源 JSON");
+        return;
+      }
+      const btn = document.getElementById("adminImportSourcesBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/sources/import", {
+          method: "POST",
+          body: JSON.stringify({ jsonText }),
+        });
+        area.value = "";
+        clearClientPlaySearchCache();
+        adminSourcesActiveTab = "list";
+        renderAdminSources(res);
+        showToast(
+          "已导入 " + (res.imported || 0) + " 条" +
+          (res.skippedAdult ? "，跳过成人源 " + res.skippedAdult + " 条" : "") +
+          (res.skipped ? "，跳过重复/无效 " + res.skipped + " 条" : "")
+        );
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("adminAddSubForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nameInput = document.getElementById("adminSubNameInput");
+      const urlInput = document.getElementById("adminSubUrlInput");
+      const btn = document.getElementById("adminAddSubBtn");
+      btn.disabled = true;
+      btn.textContent = "同步中...";
+      try {
+        const res = await api("/api/admin/sources/subscriptions", {
+          method: "POST",
+          body: JSON.stringify({
+            name: nameInput.value.trim(),
+            url: urlInput.value.trim(),
+          }),
+        });
+        nameInput.value = "";
+        urlInput.value = "";
+        clearClientPlaySearchCache();
+        renderAdminSources(res);
+        showToast("订阅添加成功，已同步 " + (res.imported || 0) + " 条采集源");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "添加并同步";
       }
     });
 
@@ -7392,7 +7816,186 @@
       }
       showToast("已退出登录，当前为访客浏览模式");
     });
+    /* ---------- 搜索历史下拉 ---------- */
+    const SEARCH_HISTORY_LS = "anime_search_history_v1";
+
+    function readSearchHistory() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(SEARCH_HISTORY_LS) || "[]");
+        return Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function writeSearchHistory(list) {
+      try {
+        localStorage.setItem(SEARCH_HISTORY_LS, JSON.stringify(list.slice(0, 12)));
+      } catch {}
+    }
+
+    function addSearchHistory(query) {
+      const q = String(query || "").trim();
+      if (q.length < 2 || q.length > 60) return;
+      const lower = q.toLowerCase();
+      const next = [q, ...readSearchHistory().filter((x) => x.toLowerCase() !== lower)].slice(0, 12);
+      writeSearchHistory(next);
+    }
+
+    function removeSearchHistory(query) {
+      const lower = String(query || "").trim().toLowerCase();
+      writeSearchHistory(readSearchHistory().filter((x) => x.toLowerCase() !== lower));
+    }
+
+    function clearSearchHistory() {
+      try { localStorage.removeItem(SEARCH_HISTORY_LS); } catch {}
+    }
+
+    function attachSearchHistoryDropdown(inputEl, onApply) {
+      if (!inputEl || !inputEl.parentElement) return;
+      const dd = document.createElement("div");
+      dd.className = "search-history-dd hidden";
+      dd.setAttribute("role", "listbox");
+      dd.setAttribute("aria-label", "搜索历史");
+      dd.addEventListener("mousedown", (e) => e.preventDefault());
+      inputEl.parentElement.appendChild(dd);
+
+      let highlighted = -1;
+      let currentMatches = [];
+
+      const close = () => {
+        highlighted = -1;
+        dd.classList.add("hidden");
+      };
+
+      const renderDd = () => {
+        const typed = inputEl.value.trim().toLowerCase();
+        const all = readSearchHistory();
+        currentMatches = typed ? all.filter((x) => x.toLowerCase().includes(typed)) : all;
+        dd.innerHTML = "";
+        if (currentMatches.length === 0) {
+          close();
+          return;
+        }
+        if (highlighted >= currentMatches.length) highlighted = currentMatches.length - 1;
+
+        const head = document.createElement("div");
+        head.className = "search-history-head";
+        const label = document.createElement("span");
+        label.textContent = "最近搜索";
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "search-history-clear";
+        clearBtn.textContent = "清空";
+        clearBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          clearSearchHistory();
+          close();
+        });
+        head.append(label, clearBtn);
+        dd.appendChild(head);
+
+        const list = document.createElement("div");
+        list.className = "search-history-list";
+        currentMatches.forEach((q, idx) => {
+          const item = document.createElement("div");
+          item.className = "search-history-item" + (idx === highlighted ? " active" : "");
+          item.setAttribute("role", "option");
+
+          const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          svg.setAttribute("viewBox", "0 0 24 24");
+          svg.setAttribute("fill", "none");
+          svg.setAttribute("stroke", "currentColor");
+          svg.setAttribute("stroke-width", "2");
+          svg.setAttribute("class", "search-history-ico");
+          svg.innerHTML = '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>';
+
+          const textEl = document.createElement("span");
+          textEl.className = "search-history-text";
+          textEl.textContent = q;
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "search-history-del";
+          delBtn.setAttribute("aria-label", "删除此记录");
+          delBtn.textContent = "×";
+          delBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            removeSearchHistory(q);
+            highlighted = -1;
+            renderDd();
+          });
+
+          item.addEventListener("click", () => {
+            inputEl.value = q;
+            addSearchHistory(q);
+            close();
+            if (typeof onApply === "function") onApply(q);
+          });
+
+          item.append(svg, textEl, delBtn);
+          list.appendChild(item);
+        });
+        dd.appendChild(list);
+        dd.classList.remove("hidden");
+      };
+
+      inputEl.addEventListener("focus", renderDd);
+      inputEl.addEventListener("input", () => {
+        highlighted = -1;
+        if (document.activeElement === inputEl) renderDd();
+      });
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (!dd.classList.contains("hidden")) {
+            e.stopPropagation();
+            close();
+          }
+          return;
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          if (dd.classList.contains("hidden")) {
+            renderDd();
+          }
+          if (currentMatches.length === 0) return;
+          e.preventDefault();
+          if (e.key === "ArrowDown") {
+            highlighted = highlighted < currentMatches.length - 1 ? highlighted + 1 : 0;
+          } else {
+            highlighted = highlighted > 0 ? highlighted - 1 : currentMatches.length - 1;
+          }
+          renderDd();
+          return;
+        }
+        if (e.key === "Enter") {
+          if (!dd.classList.contains("hidden") && highlighted >= 0 && currentMatches[highlighted]) {
+            e.preventDefault();
+            const q = currentMatches[highlighted];
+            inputEl.value = q;
+            addSearchHistory(q);
+            close();
+            if (typeof onApply === "function") onApply(q);
+          } else {
+            const q = inputEl.value.trim();
+            if (q) addSearchHistory(q);
+            close();
+          }
+        }
+      });
+      inputEl.addEventListener("blur", () => {
+        const q = inputEl.value.trim();
+        if (q) addSearchHistory(q);
+        setTimeout(close, 120);
+      });
+    }
+
     searchInput.addEventListener("input", debounce(renderLibrary, 120));
+    attachSearchHistoryDropdown(searchInput, () => renderLibrary());
+    attachSearchHistoryDropdown(discoverFilterInput, () => renderDiscoverPanel());
+    attachSearchHistoryDropdown(rankingFilterInput, () => {
+      renderSummary();
+      renderRankingPanel();
+    });
     sortSelect.addEventListener("change", renderLibrary);
 
     window.addEventListener("scroll", () => {

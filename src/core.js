@@ -42,6 +42,7 @@ import {
   readAuthConfig,
   readMetaConfig,
   recordTransitionEvent,
+  resolveEffectivePlaySources,
   saveUserIntegrations,
   writeAnimeList,
 } from "./storage.js";
@@ -256,10 +257,50 @@ export async function searchOnePlaySource(source, keyword) {
   return out.slice(0, 2);
 }
 
+export async function testPlaySourceHealth(source) {
+  if (!source || !source.api) {
+    return { key: source?.key || "", name: source?.name || "", ok: false, latency: 0, status: 0, count: 0, error: "缺少接口地址" };
+  }
+  const sep = source.api.includes("?") ? "&" : "?";
+  const target = source.api + sep + "ac=list&pg=1";
+  const t0 = Date.now();
+  try {
+    const res = await fetch(target, {
+      headers: {
+        "User-Agent": DOUBAN_UA,
+        Accept: "application/json, text/plain, */*",
+      },
+      signal: AbortSignal.timeout(5500),
+    });
+    const latency = Math.max(1, Date.now() - t0);
+    if (!res.ok) {
+      return { key: source.key, name: source.name, ok: false, latency, status: res.status, count: 0, error: "HTTP " + res.status };
+    }
+    const data = await res.json().catch(() => null);
+    const list = Array.isArray(data?.list) ? data.list : null;
+    if (!list) {
+      return { key: source.key, name: source.name, ok: false, latency, status: res.status, count: 0, error: "非有效 MacCMS JSON" };
+    }
+    return { key: source.key, name: source.name, ok: true, latency, status: res.status, count: list.length };
+  } catch (err) {
+    const latency = Math.max(1, Date.now() - t0);
+    return {
+      key: source.key,
+      name: source.name,
+      ok: false,
+      latency,
+      status: 0,
+      count: 0,
+      error: err?.name === "TimeoutError" ? "请求超时" : (err?.message || "连接失败"),
+    };
+  }
+}
+
 export async function searchPlaySources(env, keyword, refresh = false, ctx = null) {
   const kw = String(keyword || "").trim();
   if (!kw) return { keyword: "", results: [], errors: [] };
-  const cacheKey = PLAY_SEARCH_CACHE_KEY + kw.toLowerCase();
+  const { version, sources } = await resolveEffectivePlaySources(env);
+  const cacheKey = PLAY_SEARCH_CACHE_KEY + (version ? "cfg" + version + ":" : "") + kw.toLowerCase();
   if (!refresh && env?.ANIME_KV) {
     try {
       const cached = await env.ANIME_KV.get(cacheKey, "json");
@@ -269,7 +310,7 @@ export async function searchPlaySources(env, keyword, refresh = false, ctx = nul
     }
   }
 
-  const active = PLAY_SOURCES.filter((s) => s.enabled && s.searchable !== false);
+  const active = sources.filter((s) => s.enabled && s.searchable !== false).slice(0, 30);
   const settled = await Promise.all(
     active.map((s) =>
       searchOnePlaySource(s, kw).catch(() => [])
@@ -310,7 +351,6 @@ export function createPlaySearchStream({
 }) {
   const keyword = String(kw || "").trim();
   const encoder = new TextEncoder();
-  const active = PLAY_SOURCES.filter((s) => s.enabled && s.searchable !== false);
   const hasBnsTask = Boolean(wantBns && typeof searchBnsFn === "function");
   let closed = false;
 
@@ -334,8 +374,10 @@ export function createPlaySearchStream({
         }
       };
 
+      const { version, sources } = await resolveEffectivePlaySources(env);
+      const active = sources.filter((s) => s.enabled && s.searchable !== false).slice(0, 30);
       const totalSources = active.length + (hasBnsTask ? 1 : 0);
-      const cacheKey = PLAY_SEARCH_CACHE_KEY + keyword.toLowerCase();
+      const cacheKey = PLAY_SEARCH_CACHE_KEY + (version ? "cfg" + version + ":" : "") + keyword.toLowerCase();
 
       try {
         let cached = null;

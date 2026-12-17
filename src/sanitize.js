@@ -450,3 +450,139 @@ export function generateInviteCode() {
   return out;
 }
 
+export function validateExternalHttpUrl(raw) {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s || s.length > 500) {
+    return { ok: false, error: "URL 不能为空且长度不能超过 500 个字符" };
+  }
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return { ok: false, error: "URL 格式无效" };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, error: "仅支持 http:// 或 https:// 协议" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "URL 不允许携带账号或密码" };
+  }
+  let host = (parsed.hostname || "").toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return { ok: false, error: "禁止填写本地或内网域名" };
+  }
+  if (
+    host === "0.0.0.0" ||
+    host === "::" ||
+    host === "::1" ||
+    /^\d+$/.test(host) ||
+    /^0x[0-9a-f]+$/i.test(host) ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^(fc|fd|fe[89ab])/i.test(host) ||
+    (!host.includes(".") && !host.includes(":"))
+  ) {
+    return { ok: false, error: "禁止访问内网或保留 IP 地址" };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+export function sanitizePlaySourceInput(raw, { allowAdult = false } = {}) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, error: "源配置必须是对象" };
+  }
+  if (!allowAdult && String(raw.group || "").trim().toLowerCase() === "adult") {
+    return { ok: false, skippedAdult: true, error: "已自动跳过成人分组源" };
+  }
+  const apiRaw = String(raw.api || raw.baseUrl || "").trim();
+  const urlCheck = validateExternalHttpUrl(apiRaw);
+  if (!urlCheck.ok) {
+    return { ok: false, error: urlCheck.error };
+  }
+  let name = sanitizeText(raw.name || raw.title || "", 40);
+  if (!name) {
+    try {
+      name = new URL(urlCheck.url).hostname.slice(0, 40);
+    } catch {
+      name = "自定义源";
+    }
+  }
+  let key = String(raw.key || raw.id || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 32);
+  if (key.length < 2) {
+    key = "src_" + fnv1aHex(urlCheck.url);
+  }
+  return {
+    ok: true,
+    source: {
+      key,
+      name,
+      api: urlCheck.url,
+      enabled: raw.enabled !== false,
+      globalCdn: Boolean(raw.globalCdn),
+      searchable: raw.searchable !== false,
+    },
+  };
+}
+
+export function parseSourcesJsonImport(input) {
+  let data = input;
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (!trimmed) return { ok: false, error: "JSON 内容不能为空" };
+    if (trimmed.length > 512 * 1024) return { ok: false, error: "JSON 内容过大（超过 512KB）" };
+    try {
+      data = JSON.parse(trimmed);
+    } catch {
+      return { ok: false, error: "JSON 解析失败，请检查格式" };
+    }
+  }
+  let list = null;
+  if (Array.isArray(data)) list = data;
+  else if (data && Array.isArray(data.sources)) list = data.sources;
+  else if (data && Array.isArray(data.list)) list = data.list;
+  if (!list) {
+    return { ok: false, error: "未识别的源格式（需为数组，或含 sources / list 字段）" };
+  }
+
+  const out = [];
+  const seenKeys = new Set();
+  const seenApis = new Set();
+  let skipped = 0;
+  let skippedAdult = 0;
+
+  for (const item of list) {
+    const res = sanitizePlaySourceInput(item, { allowAdult: false });
+    if (!res.ok) {
+      if (res.skippedAdult) skippedAdult++;
+      else skipped++;
+      continue;
+    }
+    const apiNorm = res.source.api.replace(/\/+$/, "").toLowerCase();
+    if (seenApis.has(apiNorm)) {
+      skipped++;
+      continue;
+    }
+    let finalKey = res.source.key;
+    if (seenKeys.has(finalKey)) {
+      finalKey = (finalKey.slice(0, 23) + "_" + fnv1aHex(apiNorm)).slice(0, 32);
+    }
+    seenKeys.add(finalKey);
+    seenApis.add(apiNorm);
+    out.push({ ...res.source, key: finalKey });
+    if (out.length >= 100) break;
+  }
+
+  return { ok: true, sources: out, skipped, skippedAdult };
+}
+
