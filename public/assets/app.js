@@ -79,7 +79,8 @@
     let activeStatus = "全部";
     let activeTag = "";
     let hideSavedInDiscover = false;
-    const savedView = localStorage.getItem("anime_view");
+    let savedView = "";
+    try { savedView = localStorage.getItem("anime_view") || ""; } catch {}
     let viewMode = VALID_VIEW_MODES.includes(savedView) ? savedView : "grid";
     let activeDetailMode = null; // "saved" | "discover"
     let activeDetailId = null;
@@ -321,7 +322,8 @@
     }
 
     function initTheme() {
-      const stored = localStorage.getItem("anime_theme");
+      let stored = null;
+      try { stored = localStorage.getItem("anime_theme"); } catch {}
       const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
       const saved = stored === "dark" || stored === "light" ? stored : (prefersDark ? "dark" : "light");
       document.documentElement.setAttribute("data-theme", saved);
@@ -483,20 +485,50 @@
     }
 
     let enrichingBg = false;
+    let enrichSeq = 0;
+    const ENRICH_META_FIELDS = [
+      "cover", "summary", "studio", "airDate", "directors", "actors",
+      "bgmId", "bgmScore", "bgmRank", "tmdbId", "tmdbType", "tmdbScore", "imdbId", "originalTitle"
+    ];
     async function enrichMissingInBackground() {
       if (enrichingBg) return;
       enrichingBg = true;
+      const mySeq = ++enrichSeq;
+      const startUid = currentUser?.uid || "";
       try {
         const data = await api("/api/anime/enrich-all", {
           method: "POST",
           body: JSON.stringify({ force: false }),
         });
+        if (mySeq !== enrichSeq || (currentUser?.uid || "") !== startUid) return;
         if (Array.isArray(data.items) && data.updated > 0) {
-          allItems = data.items;
-          render();
-          if (activeDetailMode === "saved" && activeDetailId) {
-            const cur = allItems.find((x) => x.id === activeDetailId);
-            if (cur) renderSavedDetail(cur);
+          const enrichedById = new Map(data.items.map((x) => [x.id, x]));
+          let changed = false;
+          for (let i = 0; i < allItems.length; i++) {
+            const cur = allItems[i];
+            if (!cur || pendingItemIds.has(cur.id)) continue;
+            const fresh = enrichedById.get(cur.id);
+            if (!fresh) continue;
+            const merged = { ...cur };
+            let itemChanged = false;
+            for (const f of ENRICH_META_FIELDS) {
+              if (fresh[f] !== undefined && fresh[f] !== cur[f]) {
+                merged[f] = fresh[f];
+                itemChanged = true;
+              }
+            }
+            if (itemChanged) {
+              allItems[i] = merged;
+              changed = true;
+            }
+          }
+          if (changed) {
+            markRankingsDirty();
+            render();
+            if (activeDetailMode === "saved" && activeDetailId && !isEditingDetailNote) {
+              const cur = allItems.find((x) => x.id === activeDetailId);
+              if (cur) renderSavedDetail(cur);
+            }
           }
         }
       } catch {
@@ -1494,7 +1526,7 @@
       return list;
     }
 
-    async function patchItem(id, payload) {
+    async function patchItem(id, payload, { skipRender = false } = {}) {
       const data = await api("/api/anime/" + encodeURIComponent(id), {
         method: "PATCH",
         body: JSON.stringify(payload),
@@ -1502,9 +1534,11 @@
       const idx = allItems.findIndex((x) => x.id === id);
       if (idx !== -1) allItems[idx] = data.item;
       markRankingsDirty();
-      render();
-      if (activeDetailMode === "saved" && activeDetailId === id) {
-        renderSavedDetail(data.item);
+      if (!skipRender) {
+        render();
+        if (activeDetailMode === "saved" && activeDetailId === id) {
+          renderSavedDetail(data.item);
+        }
       }
       return data.item;
     }
@@ -1527,7 +1561,7 @@
             renderSavedDetail(allItems[idx]);
           }
         }
-        await patchItem(item.id, { watched: nextWatched, status: nextStatus });
+        await patchItem(item.id, { watched: nextWatched, status: nextStatus }, { skipRender: idx !== -1 });
         showToast(done ? "已将《" + item.title + "》标为未观看" : "已看完《" + item.title + "》");
       } catch (err) {
         if (idx !== -1 && prevSnapshot) {
@@ -1567,7 +1601,7 @@
             renderSavedDetail(allItems[idx]);
           }
         }
-        await patchItem(item.id, { watched: nextWatched, status: nextStatus });
+        await patchItem(item.id, { watched: nextWatched, status: nextStatus }, { skipRender: idx !== -1 });
         showToast("已更新进度：" + item.title + " (" + nextWatched + "/" + (item.total || "?") + ")");
       } catch (err) {
         if (idx !== -1 && prevSnapshot) {
@@ -1845,23 +1879,30 @@
         await api("/api/anime/" + encodeURIComponent(item.id), { method: "DELETE" });
         allItems = allItems.filter((x) => x.id !== item.id);
         lastDeletedItem = item;
+        const restoreTarget = { ...item };
+        let undone = false;
         if (activeDetailId === item.id) closeDetail();
         markRankingsDirty();
         render();
         showToast("已删除《" + item.title + "》", "撤销", async () => {
-          if (!lastDeletedItem) return;
-          const restoreTarget = lastDeletedItem;
-          lastDeletedItem = null;
+          if (undone) return;
+          undone = true;
+          if (lastDeletedItem && lastDeletedItem.id === restoreTarget.id) {
+            lastDeletedItem = null;
+          }
           try {
             const res = await api("/api/anime", {
               method: "POST",
               body: JSON.stringify(restoreTarget),
             });
-            allItems.unshift(res.item);
+            if (!allItems.some((x) => x.id === res.item.id)) {
+              allItems.unshift(res.item);
+            }
             markRankingsDirty();
             render();
             showToast("已恢复《" + res.item.title + "》");
           } catch (err) {
+            undone = false;
             showToast("恢复失败：" + err.message);
           }
         }, 5500);
@@ -2468,7 +2509,7 @@
       }
 
       const extLink = document.getElementById("detailExtLink");
-      if (merged.url) {
+      if (merged.url && isSafeHttpUrl(merged.url)) {
         extLink.href = merged.url;
         extLink.textContent =
           merged.source === "tmdb"
@@ -2520,9 +2561,20 @@
       hlsLoaderPromise = new Promise((resolve, reject) => {
         const s = document.createElement("script");
         s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js";
+        s.integrity = "sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2";
+        s.crossOrigin = "anonymous";
         s.async = true;
-        s.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error("hls.js 加载失败")));
-        s.onerror = () => reject(new Error("hls.js 加载失败，请检查网络"));
+        s.onload = () => {
+          if (window.Hls) resolve(window.Hls);
+          else {
+            hlsLoaderPromise = null;
+            reject(new Error("hls.js 加载失败"));
+          }
+        };
+        s.onerror = () => {
+          hlsLoaderPromise = null;
+          reject(new Error("hls.js 加载失败，请检查网络"));
+        };
         document.head.appendChild(s);
       });
       return hlsLoaderPromise;
@@ -2658,8 +2710,12 @@
         if (ev.key === PLAY_ACTIVE_TAB_LS && ev.newValue && !String(ev.newValue).startsWith(PLAY_TAB_ID + ":")) {
           pauseForOtherTab();
         }
+        if (ev.key === PLAY_PROGRESS_LS) {
+          localProgressCache = null;
+        }
       });
       window.addEventListener("pagehide", () => {
+        flushLocalProgress();
         if (playSession) teardownPlayer();
       });
     }
@@ -2688,19 +2744,41 @@
 
     /* ---------- 本地进度（含秒级断点） ---------- */
 
+    let localProgressCache = null;
+    let localProgressDirty = false;
+    let localProgressFlushTimer = null;
+
     function readLocalProgress() {
+      if (localProgressCache !== null) return localProgressCache;
       try {
         const raw = JSON.parse(localStorage.getItem(PLAY_PROGRESS_LS) || "{}");
-        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+        localProgressCache = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
       } catch {
-        return {};
+        localProgressCache = {};
       }
+      return localProgressCache;
     }
 
-    function writeLocalProgress(map) {
+    function flushLocalProgress() {
+      if (localProgressFlushTimer) {
+        clearTimeout(localProgressFlushTimer);
+        localProgressFlushTimer = null;
+      }
+      if (!localProgressDirty || !localProgressCache) return;
       try {
-        localStorage.setItem(PLAY_PROGRESS_LS, JSON.stringify(map));
+        localStorage.setItem(PLAY_PROGRESS_LS, JSON.stringify(localProgressCache));
       } catch {}
+      localProgressDirty = false;
+    }
+
+    function writeLocalProgress(map, immediate = false) {
+      localProgressCache = map;
+      localProgressDirty = true;
+      if (immediate) {
+        flushLocalProgress();
+      } else if (!localProgressFlushTimer) {
+        localProgressFlushTimer = setTimeout(flushLocalProgress, 3000);
+      }
     }
 
     function getLocalProgress(key) {
@@ -2765,23 +2843,32 @@
     }
 
     let remoteProgressCache = {}; // key -> record（当前会话内的服务端记录镜像）
+    let remoteProgressLoaded = false;
+    let remoteProgressPromise = null;
 
     async function loadRemoteProgress(force = false) {
       if (!currentUser) {
         remoteProgressCache = {};
+        remoteProgressLoaded = false;
         return {};
       }
       if (!force && remoteProgressLoaded) return remoteProgressCache;
-      remoteProgressLoaded = true;
-      try {
-        const data = await api("/api/play/progress");
-        remoteProgressCache = data && data.items ? data.items : {};
-      } catch {
-        remoteProgressCache = {};
-      }
-      return remoteProgressCache;
+      if (!force && remoteProgressPromise) return remoteProgressPromise;
+      remoteProgressPromise = (async () => {
+        try {
+          const data = await api("/api/play/progress");
+          remoteProgressCache = data && data.items ? data.items : {};
+          remoteProgressLoaded = true;
+        } catch {
+          remoteProgressCache = {};
+          remoteProgressLoaded = false;
+        } finally {
+          remoteProgressPromise = null;
+        }
+        return remoteProgressCache;
+      })();
+      return remoteProgressPromise;
     }
-    let remoteProgressLoaded = false;
 
     /** 合并本地（有秒数）与服务端（跨设备）记录 */
     function resolveProgress(key, title) {
@@ -3674,6 +3761,7 @@
       const prevKey = playSession ? playSession.key : "";
       const prevTitle = playSession ? playSession.title : "";
       if (playSession) pushProgressToServer({ immediate: true });
+      flushLocalProgress();
       clearTimeout(progressSaveTimer);
       document.exitFullscreen?.().catch(() => {});
       destroyPlayer();
@@ -4171,7 +4259,8 @@
     }
 
     function csvCell(v) {
-      const s = v === null || v === undefined ? "" : String(v);
+      let s = v === null || v === undefined ? "" : String(v);
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
       return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     }
 
@@ -5232,6 +5321,7 @@
     });
 
     function openAdminModal() {
+      if (!currentUser || currentUser.role !== "admin") return;
       adminBackdrop.classList.remove("hidden");
       syncBodyScrollLock();
       loadAdminOverview();
@@ -5760,7 +5850,7 @@
         const count = calendarOnlyMine
           ? (d.items || []).filter((x) => x.inMyList).length
           : (d.items || []).length;
-        return '<button type="button" class="cal-day-tab' + (isActive ? " active" : "") + (isToday ? " is-today" : "") + '" data-cal-tab="' + d.weekday + '">' +
+        return '<button type="button" class="cal-day-tab' + (isActive ? " active" : "") + (isToday ? " is-today" : "") + '" data-cal-tab="' + escapeHtml(String(Number(d.weekday) || "")) + '">' +
           escapeHtml(d.label) + " (" + count + ")</button>";
       }).join("");
       if (upcomingTmdb.length > 0) {
@@ -5814,11 +5904,11 @@
         const mineText = x.inMyList
           ? escapeHtml(x.myStatus + (x.myTotal > 0 ? " " + x.myWatched + "/" + x.myTotal : ""))
           : "";
-        return '<article class="cal-card" data-bgm-id="' + (x.bgmId || "") + '" data-my-id="' + escapeHtml(x.myItemId || "") + '">' +
+        return '<article class="cal-card" data-bgm-id="' + escapeHtml(x.bgmId ? String(Number(x.bgmId) || "") : "") + '" data-my-id="' + escapeHtml(x.myItemId || "") + '">' +
           '<div class="cal-cover">' +
           (coverSrc ? '<img src="' + escapeHtml(coverSrc) + '" alt="" loading="lazy" />' : "") +
           (mineText ? '<span class="cal-badge-mine">' + mineText + "</span>" : "") +
-          (x.score ? '<span class="cal-badge-score">★ ' + x.score + "</span>" : "") +
+          (x.score ? '<span class="cal-badge-score">★ ' + escapeHtml(String(x.score)) + "</span>" : "") +
           "</div>" +
           '<div class="cal-body">' +
           '<div class="cal-title">' + escapeHtml(x.title) + "</div>" +
@@ -6184,7 +6274,10 @@
           method: "POST",
           body: JSON.stringify({ items }),
         });
-        allItems = data.items || [];
+        if (!Array.isArray(data.items)) {
+          throw new Error("导入响应格式异常");
+        }
+        allItems = data.items;
         markRankingsDirty();
         render();
         showToast("已成功导入 " + allItems.length + " 条记录");
