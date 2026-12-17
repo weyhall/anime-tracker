@@ -61,7 +61,7 @@ jobs:
 
       - name: Run unit tests & build release APK
         working-directory: android-mobile
-        run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
 
       - name: Verify APK signature, targetSdk 37 & 16KB safety
         run: |
