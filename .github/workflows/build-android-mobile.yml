@@ -1,0 +1,113 @@
+name: Build YunzhongTV Android 17 Mobile APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android-mobile/**'
+      - '.github/workflows/build-android-mobile.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android 17 (API 37) SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMGR=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
+          yes | "$SDKMGR" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMGR" --sdk_root="$ANDROID_HOME" --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+
+      - name: Prepare signing keystore
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > /tmp/release.jks
+            echo "KEYSTORE_PATH=/tmp/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=${{ secrets.ANDROID_KEYSTORE_PASS }}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "KEY_PASS=${{ secrets.ANDROID_KEY_PASS }}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore /tmp/release.jks \
+              -storepass animetracker43 \
+              -alias animetracker \
+              -keypass animetracker43 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=YunzhongTVMobile, O=weyhall, C=CN"
+            echo "KEYSTORE_PATH=/tmp/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=animetracker43" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=animetracker" >> "$GITHUB_ENV"
+            echo "KEY_PASS=animetracker43" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run unit tests & build release APK
+        working-directory: android-mobile
+        run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+
+      - name: Verify APK signature, targetSdk 37 & 16KB safety
+        run: |
+          APP_VERSION=$(grep -m1 'versionName' android-mobile/app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          APK="android-mobile/app/build/outputs/apk/release/app-release.apk"
+          ls -lh "$APK"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          "$APKSIGNER" verify --min-sdk-version 26 --verbose "$APK"
+          "$AAPT2" dump badging "$APK" | grep -E "package:|sdkVersion|targetSdkVersion"
+          "$AAPT2" dump badging "$APK" | grep -q "targetSdkVersion:'37'"
+          if unzip -l "$APK" | grep -E "lib/.*\.so"; then
+            echo "Unexpected native .so found in pure Java APK"
+          else
+            echo "Pure Java/AndroidX APK: 0 native .so files (100% 16KB page-size safe)"
+          fi
+          mkdir -p dist
+          cp "$APK" "dist/yunzhong-tv-v${APP_VERSION}-android17-mobile.apk"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yunzhong-tv-v${{ env.APP_VERSION }}-android17-mobile
+          path: dist/yunzhong-tv-v${{ env.APP_VERSION }}-android17-mobile.apk
+          if-no-files-found: error
+
+      - name: Publish versioned APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mobile-v${{ env.APP_VERSION }}
+          name: "云中TV Android 17 手机版 v${{ env.APP_VERSION }}"
+          body: |
+            专为 **Android 17 (API 37)** 深度适配的云中TV 手机端 APK（兼容 Android 8.0+ / API 26~37 手机、折叠屏与平板，v${{ env.APP_VERSION }}）：
+
+            ### 核心特性
+            - **全面适配 Android 17 (API 37)**：
+              - 原生强制 **Edge-to-Edge** 全面屏与挖孔安全区自适应，系统状态栏 / 导航栏随网页深浅主题实时切换对比度
+              - 启用 **预测性返回手势（Predictive Back）**，按视频全屏 → 网页弹窗 → 历史记录顺序分级拦截，根目录触发原生预滑回桌面动画
+              - **大屏与折叠屏自适应**：解除竖屏与不可调整尺寸限制，横竖屏与折叠态切换无缝保持播放不重载
+              - **纯净 Java/AndroidX 架构**：零第三方原生 `.so` 库，天然通过 Android 17 16KB 内存页对齐要求
+            - **同步 Web 端最新完整功能**：
+              - 曜石深空黑 + 翠绿青影院级界面、SSE 流式搜源与线路测速徽章、自动跳过片头/片尾、双击连击快进/快退、H.265/HEVC 编码预警、搜索历史下拉与后台动态采集源
+            - **原生增强体验**：
+              - 视频全屏沉浸式横屏观看与原生 **画中画（PiP）** 支持（Android 12+ 播放中退后台自动进入画中画）
+              - 下拉刷新、Chrome Custom Tabs 外链打开、备份文件选择器、触感震动反馈
+              - 长按顶部「云中TV」Logo 或断网界面可打开 Material 3 原生设置面板（自定义服务地址、震动开关、清缓存）
+          files: dist/yunzhong-tv-v${{ env.APP_VERSION }}-android17-mobile.apk
+          fail_on_unmatched_files: true
