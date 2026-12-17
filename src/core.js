@@ -154,11 +154,19 @@ export function scoreTitleMatch(target, candidate) {
   } else if (b.includes(a)) {
     score = 55 + Math.round((a.length / b.length) * 20);
   }
-  if (score > 0 && tInfo.seasonNumber > 0 && cInfo.seasonNumber > 0) {
-    if (tInfo.seasonNumber === cInfo.seasonNumber) {
-      score = Math.min(100, score + 5);
-    } else {
+  if (score > 0) {
+    const tSeason = tInfo.seasonNumber || 0;
+    const cSeason = cInfo.seasonNumber || 0;
+    if (tSeason > 0 && cSeason > 0) {
+      if (tSeason === cSeason) {
+        score = Math.min(100, score + 5);
+      } else {
+        score = Math.max(1, score - 15);
+      }
+    } else if (tSeason === 0 && cSeason >= 2) {
       score = Math.max(1, score - 15);
+    } else if (tSeason >= 2 && cSeason === 0) {
+      score = Math.max(1, score - 12);
     }
   }
   return score;

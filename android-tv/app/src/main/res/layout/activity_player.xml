@@ -28,9 +28,9 @@
         android:layout_gravity="top"
         android:background="#AA000000"
         android:orientation="vertical"
-        android:paddingLeft="24dp"
-        android:paddingTop="14dp"
-        android:paddingRight="24dp"
+        android:paddingLeft="36dp"
+        android:paddingTop="18dp"
+        android:paddingRight="36dp"
         android:paddingBottom="12dp">
 
         <LinearLayout
@@ -81,10 +81,10 @@
         android:layout_gravity="bottom"
         android:background="#AA000000"
         android:orientation="vertical"
-        android:paddingLeft="24dp"
+        android:paddingLeft="36dp"
         android:paddingTop="10dp"
-        android:paddingRight="24dp"
-        android:paddingBottom="14dp">
+        android:paddingRight="36dp"
+        android:paddingBottom="18dp">
 
         <ProgressBar
             android:id="@+id/playerProgress"

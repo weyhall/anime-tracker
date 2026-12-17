@@ -105,7 +105,7 @@ export const PLAY_SOURCES = [
 ];
 // 源开关变更时递增，作为缓存命名空间的一部分，避免旧缓存继续返回已下线源的地址
 export const PLAY_SOURCES_VERSION = "v5";
-export const PLAY_SEARCH_CACHE_KEY = "cache_play_search_" + PLAY_SOURCES_VERSION + ":";
+export const PLAY_SEARCH_CACHE_KEY = "cache_play_search_" + PLAY_SOURCES_VERSION + "_s2:";
 export const PLAY_SEARCH_TTL_SECONDS = 21600; // 6 小时
 
 

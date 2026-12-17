@@ -100,4 +100,22 @@ public class PlaySourceModelTest {
         Assert.assertEquals(170, Models.PlaySourceResult.findMatchingEpisodeIndex(src.episodes, "EP171", 0));
         Assert.assertEquals(170, Models.PlaySourceResult.findMatchingEpisodeIndex(src.episodes, "", 999));
     }
+
+    @Test
+    public void distinguishesDuplicateSourceNamesByUniqueKey() {
+        Models.PlaySourceResult hongniu = makeSource("hongniu", 95, true, 1, 200);
+        hongniu.title = "蝙蝠侠：骑士陨落";
+
+        Models.PlaySourceResult bfPart2 = makeSource("baofeng", 95, true, 1, 240);
+        bfPart2.title = "蝙蝠侠：骑士陨落第二部";
+
+        Models.PlaySourceResult bfPart1 = makeSource("baofeng", 95, true, 1, 260);
+        bfPart1.title = "蝙蝠侠：骑士陨落";
+
+        List<Models.PlaySourceResult> list = Arrays.asList(hongniu, bfPart2, bfPart1);
+        int idx = Models.PlaySourceResult.resolveSelectedSourceIndex(
+                list, true, bfPart1.uniqueKey(), "hongniu", 2);
+        Assert.assertEquals(2, idx);
+        Assert.assertNotEquals(bfPart2.uniqueKey(), bfPart1.uniqueKey());
+    }
 }

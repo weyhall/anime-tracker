@@ -52,6 +52,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     public static final String EXTRA_SOURCE_INDEX = "source_index";
     public static final String EXTRA_EP_INDEX = "ep_index";
     public static final String EXTRA_RESUME_MS = "resume_ms";
+    public static final String EXTRA_RESULT_SOURCE = "result_source";
+    public static final String EXTRA_RESULT_SOURCE_KEY = "result_source_key";
+    public static final String EXTRA_RESULT_EP_INDEX = "result_ep_index";
+    public static final String EXTRA_RESULT_EP_LABEL = "result_ep_label";
+    public static final String EXTRA_RESULT_POSITION_MS = "result_position_ms";
 
     private static final String PREF_VOD = "tv_vod_prefs_v1";
     private static final String KEY_DECODER_MODE = "decoder_mode";
@@ -457,12 +462,23 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private void showSwitchSourceDialog() {
         if (allSources == null || allSources.isEmpty()) return;
+        java.util.Map<String, Integer> nameCounts = new java.util.HashMap<>();
+        for (Models.PlaySourceResult sr : allSources) {
+            nameCounts.put(sr.sourceName, (nameCounts.containsKey(sr.sourceName) ? nameCounts.get(sr.sourceName) : 0) + 1);
+        }
+        String baseTitle = mediaTitle != null ? mediaTitle.trim().toLowerCase() : "";
         String[] labels = new String[allSources.size()];
         for (int i = 0; i < allSources.size(); i++) {
             Models.PlaySourceResult sr = allSources.get(i);
             String lat = sr.formattedLatency();
+            boolean dupName = (nameCounts.containsKey(sr.sourceName) ? nameCounts.get(sr.sourceName) : 0) > 1;
+            String srTitleNorm = sr.title != null ? sr.title.trim().toLowerCase() : "";
+            boolean diffTitle = !srTitleNorm.isEmpty() && !baseTitle.isEmpty() && !srTitleNorm.equals(baseTitle);
+            String titlePart = (dupName || diffTitle) && sr.title != null && !sr.title.trim().isEmpty()
+                    ? " · " + sr.title.trim()
+                    : "";
             labels[i] = (i == currentSourceIndex ? "✓ " : "   ")
-                    + sr.sourceName + " (" + sr.episodes.size() + "集" + (lat.isEmpty() ? "" : " · " + lat) + ")";
+                    + sr.sourceName + titlePart + " (" + sr.episodes.size() + "集" + (lat.isEmpty() ? "" : " · " + lat) + ")";
         }
         new AlertDialog.Builder(this)
                 .setTitle("切换播放线路")
@@ -656,6 +672,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         hevcWarnedThisEp = false;
         triedSystemFallbackToExo = false;
         triedExoSwFallbackToHw = false;
+        updateActivityResult();
         syncProgressToServer(true, seekMs);
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
         String engine = resolveEffectiveEngine(ep.url);
@@ -1006,6 +1023,20 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         return String.format("%02d:%02d", m, s);
     }
 
+    private void updateActivityResult() {
+        if (playSource == null || playSource.episodes == null
+                || currentEpIndex < 0 || currentEpIndex >= playSource.episodes.size()) {
+            return;
+        }
+        android.content.Intent res = new android.content.Intent();
+        res.putExtra(EXTRA_RESULT_SOURCE, playSource.source);
+        res.putExtra(EXTRA_RESULT_SOURCE_KEY, playSource.uniqueKey());
+        res.putExtra(EXTRA_RESULT_EP_INDEX, currentEpIndex);
+        res.putExtra(EXTRA_RESULT_EP_LABEL, playSource.episodes.get(currentEpIndex).label);
+        res.putExtra(EXTRA_RESULT_POSITION_MS, Math.max(pendingSeekMs, getCurrentPlaybackPositionMs()));
+        setResult(RESULT_OK, res);
+    }
+
     private void syncProgressToServer() {
         syncProgressToServer(false, -1L);
     }
@@ -1087,6 +1118,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             if (code == KeyEvent.KEYCODE_BACK) {
                 long now = System.currentTimeMillis();
                 if (now - lastBackPressMs < 2500L) {
+                    updateActivityResult();
                     finish();
                 } else {
                     lastBackPressMs = now;
@@ -1109,6 +1141,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         super.onPause();
         handler.removeCallbacks(tickTask);
         handler.removeCallbacks(hideHudTask);
+        updateActivityResult();
         syncProgressToServer();
         if (player != null) {
             player.setPlayWhenReady(false);

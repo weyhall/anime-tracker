@@ -25,6 +25,7 @@ import okhttp3.Call;
 
 public class DetailActivity extends Activity {
     public static final String EXTRA_ITEM = "media_item";
+    private static final int REQ_PLAYER = 1001;
 
     private ApiClient api;
     private Models.MediaItem item;
@@ -34,6 +35,7 @@ public class DetailActivity extends Activity {
     private boolean userSelectedSource = false;
     private String userSelectedSourceKey = "";
     private boolean launchedPlayer = false;
+    private long lastLocalPlaybackResultMs = 0L;
     private Call activeSearchCall = null;
     private int searchSeq = 0;
     private boolean isSearchingSources = false;
@@ -102,6 +104,9 @@ public class DetailActivity extends Activity {
             api.fetchPlayProgress(item.progressKey(), new ApiClient.Callback<Models.PlayProgress>() {
                 @Override
                 public void onSuccess(Models.PlayProgress result) {
+                    if (System.currentTimeMillis() - lastLocalPlaybackResultMs < 5000L) {
+                        return;
+                    }
                     resumeProgress = result;
                     updatePlayButtonLabel();
                     if (launchedPlayer) {
@@ -111,10 +116,10 @@ public class DetailActivity extends Activity {
                             userSelectedSourceKey = "";
                         }
                         if (!playSources.isEmpty()) {
-                            renderPlaySources(false);
+                            renderPlaySources();
                         }
                     } else if (!userSelectedSource && !playSources.isEmpty()) {
-                        renderPlaySources(false);
+                        renderPlaySources();
                     }
                 }
 
@@ -178,23 +183,30 @@ public class DetailActivity extends Activity {
             btnStatus.setText("状态：" + item.status);
             btnCollectWant.setVisibility(View.GONE);
             btnCollectWatch.setVisibility(View.GONE);
-            btnPlay.requestFocus();
+            if (getCurrentFocus() == null) btnPlay.requestFocus();
         } else {
             btnPlay.setVisibility(View.VISIBLE);
             btnPlusOne.setVisibility(View.GONE);
             btnStatus.setVisibility(View.GONE);
             btnCollectWant.setVisibility(View.VISIBLE);
             btnCollectWatch.setVisibility("movie".equals(item.mediaType) ? View.GONE : View.VISIBLE);
-            btnPlay.requestFocus();
+            if (getCurrentFocus() == null) btnPlay.requestFocus();
         }
         updatePlayButtonLabel();
     }
 
     private void updatePlayButtonLabel() {
+        String srcSuffix = "";
+        if (!playSources.isEmpty() && selectedSourceIdx >= 0 && selectedSourceIdx < playSources.size()) {
+            Models.PlaySourceResult active = playSources.get(selectedSourceIdx);
+            if (active != null && active.sourceName != null && !active.sourceName.isEmpty()) {
+                srcSuffix = " (" + active.sourceName + ")";
+            }
+        }
         if (resumeProgress != null && resumeProgress.epLabel != null && !resumeProgress.epLabel.isEmpty()) {
-            btnPlay.setText("继续：" + resumeProgress.epLabel);
+            btnPlay.setText("继续：" + resumeProgress.epLabel + srcSuffix);
         } else {
-            btnPlay.setText("立即播放");
+            btnPlay.setText("立即播放" + srcSuffix);
         }
     }
 
@@ -571,13 +583,39 @@ public class DetailActivity extends Activity {
         }
     }
 
-    private void renderPlaySources() {
-        renderPlaySources(false);
+    private String buildSourceTabLabel(Models.PlaySourceResult sr, boolean showTitle) {
+        String lat = sr.formattedLatency();
+        StringBuilder sb = new StringBuilder();
+        sb.append(sr.sourceName);
+        if (showTitle && sr.title != null && !sr.title.trim().isEmpty()) {
+            String t = sr.title.trim();
+            if (t.length() > 16) {
+                t = t.substring(0, 15) + "…";
+            }
+            sb.append(" · ").append(t);
+        }
+        sb.append(" (").append(sr.episodes.size()).append("集");
+        if (!lat.isEmpty()) sb.append(" · ").append(lat);
+        sb.append(")");
+        return sb.toString();
     }
 
-    private void renderPlaySources(boolean focusSelectedTab) {
+    private void updateSourceTabSelectionInPlace() {
+        int count = sourceTabsContainer.getChildCount();
+        for (int i = 0; i < count; i++) {
+            sourceTabsContainer.getChildAt(i).setSelected(i == selectedSourceIdx);
+        }
+    }
+
+    private void renderPlaySources() {
+        renderSourceTabs();
+        renderEpisodeGrid();
+        updatePlayButtonLabel();
+    }
+
+    private void renderSourceTabs() {
+        boolean tabsHadFocus = sourceTabsContainer.hasFocus();
         sourceTabsContainer.removeAllViews();
-        episodeRowsContainer.removeAllViews();
         if (playSources.isEmpty()) {
             if (!isSearchingSources) {
                 tvSourcesHeader.setVisibility(View.GONE);
@@ -598,12 +636,20 @@ public class DetailActivity extends Activity {
                 selectedSourceIdx
         );
 
+        Map<String, Integer> nameCounts = new LinkedHashMap<>();
+        String baseTitle = item.title != null ? item.title.trim().toLowerCase() : "";
+        for (Models.PlaySourceResult r : playSources) {
+            nameCounts.put(r.sourceName, (nameCounts.containsKey(r.sourceName) ? nameCounts.get(r.sourceName) : 0) + 1);
+        }
+
         for (int i = 0; i < playSources.size(); i++) {
             final int idx = i;
             final Models.PlaySourceResult sr = playSources.get(i);
             Button tab = new Button(this);
-            String lat = sr.formattedLatency();
-            tab.setText(sr.sourceName + " (" + sr.episodes.size() + "集" + (lat.isEmpty() ? "" : " · " + lat) + ")");
+            boolean dupName = (nameCounts.containsKey(sr.sourceName) ? nameCounts.get(sr.sourceName) : 0) > 1;
+            String srTitleNorm = sr.title != null ? sr.title.trim().toLowerCase() : "";
+            boolean diffTitle = !srTitleNorm.isEmpty() && !baseTitle.isEmpty() && !srTitleNorm.equals(baseTitle);
+            tab.setText(buildSourceTabLabel(sr, dupName || diffTitle));
             tab.setTextSize(12.5f);
             tab.setTextColor(getResources().getColor(R.color.tv_text));
             tab.setBackgroundResource(R.drawable.bg_chip);
@@ -620,15 +666,31 @@ public class DetailActivity extends Activity {
                     selectedSourceIdx = idx;
                     userSelectedSource = true;
                     userSelectedSourceKey = sr.uniqueKey();
-                    renderPlaySources(true);
+                    updateSourceTabSelectionInPlace();
+                    renderEpisodeGrid();
+                    updatePlayButtonLabel();
                 }
             });
             sourceTabsContainer.addView(tab);
         }
-        if (focusSelectedTab && selectedSourceIdx >= 0 && selectedSourceIdx < sourceTabsContainer.getChildCount()) {
-            sourceTabsContainer.getChildAt(selectedSourceIdx).requestFocus();
+        if (tabsHadFocus && selectedSourceIdx >= 0 && selectedSourceIdx < sourceTabsContainer.getChildCount()) {
+            sourceTabsContainer.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (selectedSourceIdx >= 0 && selectedSourceIdx < sourceTabsContainer.getChildCount()) {
+                        sourceTabsContainer.getChildAt(selectedSourceIdx).requestFocus();
+                    }
+                }
+            });
         }
+    }
 
+    private void renderEpisodeGrid() {
+        episodeRowsContainer.removeAllViews();
+        if (playSources.isEmpty()) return;
+        if (selectedSourceIdx < 0 || selectedSourceIdx >= playSources.size()) {
+            selectedSourceIdx = 0;
+        }
         final Models.PlaySourceResult active = playSources.get(selectedSourceIdx);
         int matchedResumeEpIdx = -1;
         if (resumeProgress != null && !active.episodes.isEmpty()) {
@@ -720,7 +782,14 @@ public class DetailActivity extends Activity {
         int cap = Math.min(playSources.size(), 40);
         if (cap > 0) {
             ArrayList<Models.PlaySourceResult> list = new ArrayList<>(playSources.subList(0, cap));
-            int idx = list.indexOf(src);
+            int idx = -1;
+            String targetKey = src != null ? src.uniqueKey() : "";
+            for (int j = 0; j < list.size(); j++) {
+                if (targetKey.equals(list.get(j).uniqueKey())) {
+                    idx = j;
+                    break;
+                }
+            }
             if (idx < 0 && src != null) {
                 if (list.size() >= 40) {
                     list.set(list.size() - 1, src);
@@ -734,7 +803,49 @@ public class DetailActivity extends Activity {
             i.putExtra(PlayerActivity.EXTRA_ALL_SOURCES, list);
             i.putExtra(PlayerActivity.EXTRA_SOURCE_INDEX, idx);
         }
-        startActivity(i);
+        startActivityForResult(i, REQ_PLAYER);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PLAYER && resultCode == RESULT_OK && data != null) {
+            launchedPlayer = false;
+            lastLocalPlaybackResultMs = System.currentTimeMillis();
+            String retSrc = data.getStringExtra(PlayerActivity.EXTRA_RESULT_SOURCE);
+            String retSrcKey = data.getStringExtra(PlayerActivity.EXTRA_RESULT_SOURCE_KEY);
+            int retEpIdx = data.getIntExtra(PlayerActivity.EXTRA_RESULT_EP_INDEX, 0);
+            String retEpLabel = data.getStringExtra(PlayerActivity.EXTRA_RESULT_EP_LABEL);
+            long retPosMs = data.getLongExtra(PlayerActivity.EXTRA_RESULT_POSITION_MS, 0L);
+
+            if (resumeProgress == null) resumeProgress = new Models.PlayProgress();
+            resumeProgress.key = item.progressKey();
+            if (retSrc != null && !retSrc.isEmpty()) resumeProgress.source = retSrc;
+            resumeProgress.sourceTitle = item.title;
+            resumeProgress.epIndex = retEpIdx;
+            if (retEpLabel != null) resumeProgress.epLabel = retEpLabel;
+            resumeProgress.position = Math.max(0L, retPosMs) / 1000.0;
+
+            if (retSrcKey != null && !retSrcKey.isEmpty()) {
+                userSelectedSource = true;
+                userSelectedSourceKey = retSrcKey;
+            } else if (retSrc != null && !retSrc.isEmpty()) {
+                userSelectedSource = true;
+                userSelectedSourceKey = "";
+            }
+            if (!playSources.isEmpty()) {
+                selectedSourceIdx = Models.PlaySourceResult.resolveSelectedSourceIndex(
+                        playSources,
+                        userSelectedSource && userSelectedSourceKey != null && !userSelectedSourceKey.isEmpty(),
+                        userSelectedSourceKey,
+                        retSrc,
+                        selectedSourceIdx
+                );
+                updateSourceTabSelectionInPlace();
+                renderEpisodeGrid();
+            }
+            updatePlayButtonLabel();
+        }
     }
 
     @Override
