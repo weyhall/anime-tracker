@@ -91,7 +91,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="当季新番"
+                android:text="热门番剧"
                 android:textColor="@color/tv_text"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -138,10 +138,25 @@
         </LinearLayout>
 
         <HorizontalScrollView
-            android:id="@+id/filterScroll"
+            android:id="@+id/myCategoryScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/myCategoryBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <HorizontalScrollView
+            android:id="@+id/filterScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:scrollbars="none"
             android:visibility="gone">
 

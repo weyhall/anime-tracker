@@ -2,9 +2,18 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/tv_sidebar"
+    android:background="@drawable/bg_dialog_dark"
     android:orientation="vertical"
-    android:padding="18dp">
+    android:padding="22dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingBottom="10dp"
+        android:text="全网搜索"
+        android:textColor="@color/tv_text"
+        android:textSize="18sp"
+        android:textStyle="bold" />
 
     <TextView
         android:layout_width="match_parent"
@@ -17,10 +26,13 @@
         android:id="@+id/etSearchQuery"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:hint="输入关键词，例如：进击的巨人"
         android:imeOptions="actionSearch"
         android:inputType="text"
         android:singleLine="true"
         android:textColor="@color/tv_text"
+        android:textColorHint="@color/tv_muted"
         android:textSize="15sp" />
 
     <RadioGroup
@@ -112,5 +124,39 @@
                 android:layout_height="wrap_content"
                 android:orientation="horizontal" />
         </HorizontalScrollView>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:gravity="end"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnCancelSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_chip"
+            android:focusable="true"
+            android:paddingLeft="16dp"
+            android:paddingRight="16dp"
+            android:text="取消"
+            android:textColor="@color/tv_text"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnConfirmSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginLeft="10dp"
+            android:background="@drawable/bg_chip"
+            android:focusable="true"
+            android:paddingLeft="18dp"
+            android:paddingRight="18dp"
+            android:text="开始搜索"
+            android:textColor="@color/tv_text"
+            android:textSize="13sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

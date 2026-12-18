@@ -51,6 +51,83 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:text="我的片单（个人云端收藏）"
+                android:textColor="@color/tv_accent"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnMyAnime"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:singleLine="true"
+                    android:text="我的追番"
+                    android:textColor="@color/tv_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnMyMovie"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginLeft="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:singleLine="true"
+                    android:text="我的电影"
+                    android:textColor="@color/tv_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnMyTv"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginLeft="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:singleLine="true"
+                    android:text="我的剧集"
+                    android:textColor="@color/tv_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnMyShort"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginLeft="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:singleLine="true"
+                    android:text="我的短剧"
+                    android:textColor="@color/tv_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="12dp"
+                android:background="@color/tv_border" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:text="服务器与账号同步"
                 android:textColor="@color/tv_accent"
                 android:textSize="13sp"
@@ -274,9 +351,22 @@
                 android:orientation="horizontal">
 
                 <Button
+                    android:id="@+id/btnSettingManageIptv"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:text="管理直播源"
+                    android:textColor="@color/tv_text"
+                    android:textSize="12.5sp" />
+
+                <Button
                     android:id="@+id/btnSettingClearCache"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
+                    android:layout_marginLeft="8dp"
                     android:background="@drawable/bg_chip"
                     android:focusable="true"
                     android:paddingLeft="14dp"
@@ -291,7 +381,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginLeft="10dp"
                     android:layout_weight="1"
-                    android:text="云中TV TV v1.6.0"
+                    android:text="云中TV TV v1.7.0"
                     android:textColor="@color/tv_muted"
                     android:textSize="12sp" />
 

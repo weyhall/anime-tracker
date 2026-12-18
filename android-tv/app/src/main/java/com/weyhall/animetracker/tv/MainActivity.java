@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
     private TextView tvStatusHint;
     private Button btnManageIptv;
     private Button btnLoadMore;
+    private HorizontalScrollView myCategoryScroll;
+    private LinearLayout myCategoryBar;
     private HorizontalScrollView filterScroll;
     private LinearLayout filterBar;
     private RecyclerView posterGrid;
@@ -113,6 +115,8 @@ public class MainActivity extends Activity {
         tvStatusHint = findViewById(R.id.tvStatusHint);
         btnManageIptv = findViewById(R.id.btnManageIptv);
         btnLoadMore = findViewById(R.id.btnLoadMore);
+        myCategoryScroll = findViewById(R.id.myCategoryScroll);
+        myCategoryBar = findViewById(R.id.myCategoryBar);
         filterScroll = findViewById(R.id.filterScroll);
         filterBar = findViewById(R.id.filterBar);
         posterGrid = findViewById(R.id.posterGrid);
@@ -184,11 +188,9 @@ public class MainActivity extends Activity {
             }
         });
 
-        currentNav = api.isLoggedInHint() ? NAV_MY_ANIME : NAV_DISC_ANIME_HOT;
-        if (NAV_DISC_ANIME_HOT.equals(currentNav)) {
-            activeDiscoverCollection = "anime_hot";
-            activeDiscoverLabel = "年度热门";
-        }
+        currentNav = NAV_DISC_ANIME_HOT;
+        activeDiscoverCollection = "anime_hot";
+        activeDiscoverLabel = "年度热门";
         buildNavRail();
         updateUserLabel();
         loadCurrentNav();
@@ -198,7 +200,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateUserLabel();
-        if (NAV_MY_ANIME.equals(currentNav) || NAV_MY_MOVIE.equals(currentNav) || NAV_MY_TV.equals(currentNav) || NAV_MY_SHORT.equals(currentNav)) {
+        if (isMyLibraryNav(currentNav)) {
             loadCurrentNav();
         } else if (NAV_IPTV.equals(currentNav) && !cachedIptvAll.isEmpty()) {
             renderIptvGroupsBar();
@@ -236,6 +238,20 @@ public class MainActivity extends Activity {
                 || NAV_DISC_MOVIE.equals(nav)
                 || NAV_DISC_TV.equals(nav)
                 || NAV_DISC_SHORT.equals(nav);
+    }
+
+    private static boolean isMyLibraryNav(String nav) {
+        return NAV_MY_ANIME.equals(nav)
+                || NAV_MY_MOVIE.equals(nav)
+                || NAV_MY_TV.equals(nav)
+                || NAV_MY_SHORT.equals(nav);
+    }
+
+    private static String discoverNavLabel(String nav) {
+        if (NAV_DISC_MOVIE.equals(nav)) return "热门电影";
+        if (NAV_DISC_TV.equals(nav)) return "热门剧集";
+        if (NAV_DISC_SHORT.equals(nav)) return "热门短剧";
+        return "热门番剧";
     }
 
     private List<SubCollection> getSubCollections(String nav) {
@@ -297,13 +313,9 @@ public class MainActivity extends Activity {
     private void buildNavRail() {
         navContainer.removeAllViews();
         List<NavEntry> entries = Arrays.asList(
-                new NavEntry(NAV_MY_ANIME, "我的追番"),
-                new NavEntry(NAV_MY_MOVIE, "我的电影"),
-                new NavEntry(NAV_MY_TV, "我的剧集"),
-                new NavEntry(NAV_MY_SHORT, "我的短剧"),
                 new NavEntry(NAV_DISC_ANIME_HOT, "热门番剧"),
-                new NavEntry(NAV_DISC_MOVIE, "最新电影"),
-                new NavEntry(NAV_DISC_TV, "热播剧集"),
+                new NavEntry(NAV_DISC_MOVIE, "热门电影"),
+                new NavEntry(NAV_DISC_TV, "热门剧集"),
                 new NavEntry(NAV_DISC_SHORT, "热门短剧"),
                 new NavEntry(NAV_CALENDAR, "放送日历"),
                 new NavEntry(NAV_IPTV, "IPTV 直播"),
@@ -311,24 +323,37 @@ public class MainActivity extends Activity {
                 new NavEntry(NAV_ACCOUNT, "账号与设置")
         );
         int dp4 = dp(4);
-        int dp10 = dp(10);
-        int dp2 = dp(2);
+        int dp12 = dp(12);
+        int dp3 = dp(3);
+        int dividerColor = getResources().getColor(R.color.tv_border);
         boolean firstFocusRequested = false;
-        for (final NavEntry entry : entries) {
+        for (int idx = 0; idx < entries.size(); idx++) {
+            final NavEntry entry = entries.get(idx);
+            if (idx == 4) {
+                View divider = new View(this);
+                divider.setBackgroundColor(dividerColor);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+                dlp.setMargins(dp(4), dp(6), dp(4), dp(6));
+                divider.setLayoutParams(dlp);
+                navContainer.addView(divider);
+            }
+            boolean selected = entry.key.equals(currentNav)
+                    || (NAV_ACCOUNT.equals(entry.key) && isMyLibraryNav(currentNav));
             Button b = new Button(this);
             b.setText(entry.label);
-            b.setTextSize(13.5f);
+            b.setTextSize(15f);
             b.setSingleLine(true);
             b.setEllipsize(TextUtils.TruncateAt.END);
             b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            b.setPadding(dp10, dp4, dp10, dp4);
+            b.setPadding(dp12, dp4, dp12, dp4);
             b.setTextColor(getResources().getColor(R.color.tv_text));
             b.setBackgroundResource(R.drawable.bg_nav_item);
             b.setFocusable(true);
-            b.setSelected(entry.key.equals(currentNav));
+            b.setSelected(selected);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(34));
-            lp.setMargins(0, dp2, 0, dp2);
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+            lp.setMargins(0, dp3, 0, dp3);
             b.setLayoutParams(lp);
             b.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -337,7 +362,7 @@ public class MainActivity extends Activity {
                 }
             });
             navContainer.addView(b);
-            if (!firstFocusRequested && entry.key.equals(currentNav)) {
+            if (!firstFocusRequested && selected) {
                 firstFocusRequested = true;
                 b.requestFocus();
             }
@@ -397,6 +422,7 @@ public class MainActivity extends Activity {
     private void loadCurrentNav() {
         tvStatusHint.setVisibility(View.VISIBLE);
         tvStatusHint.setText("正在加载...");
+        myCategoryScroll.setVisibility(View.GONE);
         filterScroll.setVisibility(View.GONE);
         final boolean refresh = forceRefreshNext;
         forceRefreshNext = false;
@@ -409,9 +435,10 @@ public class MainActivity extends Activity {
 
         switchGridMode(false);
 
-        if (NAV_MY_ANIME.equals(currentNav) || NAV_MY_MOVIE.equals(currentNav) || NAV_MY_TV.equals(currentNav) || NAV_MY_SHORT.equals(currentNav)) {
+        if (isMyLibraryNav(currentNav)) {
             final String mt = NAV_MY_MOVIE.equals(currentNav) ? "movie" : NAV_MY_TV.equals(currentNav) ? "tv" : NAV_MY_SHORT.equals(currentNav) ? "short" : "anime";
             tvPageTitle.setText(NAV_MY_MOVIE.equals(currentNav) ? "我的电影" : NAV_MY_TV.equals(currentNav) ? "我的剧集" : NAV_MY_SHORT.equals(currentNav) ? "我的短剧" : "我的追番");
+            renderMyCategoryBar();
             api.fetchMyItems(mt, new ApiClient.Callback<List<Models.MediaItem>>() {
                 @Override
                 public void onSuccess(List<Models.MediaItem> result) {
@@ -545,7 +572,7 @@ public class MainActivity extends Activity {
 
     private void updateDiscoverHeader() {
         String countText = discoverLoadedCount > 0 ? "（已加载 " + discoverLoadedCount + " 部）" : "";
-        tvPageTitle.setText(activeDiscoverLabel + countText);
+        tvPageTitle.setText(discoverNavLabel(currentNav) + " · " + activeDiscoverLabel + countText);
         if (isDiscoverNav(currentNav) && discoverHasMore && discoverLoadedCount > 0) {
             btnLoadMore.setVisibility(View.VISIBLE);
             btnLoadMore.setText("加载更多");
@@ -939,7 +966,45 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void renderMyCategoryBar() {
+        myCategoryBar.removeAllViews();
+        myCategoryScroll.setVisibility(View.VISIBLE);
+        List<NavEntry> cats = Arrays.asList(
+                new NavEntry(NAV_MY_ANIME, "我的追番"),
+                new NavEntry(NAV_MY_MOVIE, "我的电影"),
+                new NavEntry(NAV_MY_TV, "我的剧集"),
+                new NavEntry(NAV_MY_SHORT, "我的短剧")
+        );
+        for (final NavEntry cat : cats) {
+            addChipTo(myCategoryBar, cat.label, cat.key.equals(currentNav), new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (cat.key.equals(currentNav)) return;
+                    currentNav = cat.key;
+                    currentStatusFilter = "全部";
+                    loadCurrentNav();
+                }
+            });
+        }
+    }
+
+    private void openMyLibrary(String navKey, Dialog dialogToClose) {
+        if (!api.isLoggedInHint()) {
+            Toast.makeText(this, "请先在下方登录账号以查看我的片单", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (dialogToClose != null) dialogToClose.dismiss();
+        currentNav = navKey;
+        currentStatusFilter = "全部";
+        buildNavRail();
+        loadCurrentNav();
+    }
+
     private void addFilterChip(String label, boolean selected, View.OnClickListener listener) {
+        addChipTo(filterBar, label, selected, listener);
+    }
+
+    private void addChipTo(LinearLayout container, String label, boolean selected, View.OnClickListener listener) {
         Button b = new Button(this);
         b.setText(label);
         b.setTextSize(12.5f);
@@ -953,7 +1018,7 @@ public class MainActivity extends Activity {
         lp.setMargins(0, 0, dp(8), 0);
         b.setLayoutParams(lp);
         b.setOnClickListener(listener);
-        filterBar.addView(b);
+        container.addView(b);
     }
 
     private List<String> readSearchHistory() {
@@ -990,12 +1055,25 @@ public class MainActivity extends Activity {
     }
 
     private void showSearchDialog() {
+        final Dialog searchDialog = new Dialog(this, android.R.style.Theme_Holo_Dialog_NoActionBar);
+        searchDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         View view = getLayoutInflater().inflate(R.layout.dialog_search, null);
+        searchDialog.setContentView(view);
+        Window win = searchDialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = win.getAttributes();
+            lp.width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.64f);
+            win.setAttributes(lp);
+        }
+
         final EditText etQuery = view.findViewById(R.id.etSearchQuery);
         final RadioGroup rg = view.findViewById(R.id.rgChannel);
         final View historySection = view.findViewById(R.id.searchHistorySection);
         final LinearLayout historyContainer = view.findViewById(R.id.searchHistoryContainer);
         final Button btnClear = view.findViewById(R.id.btnClearSearchHistory);
+        Button btnCancel = view.findViewById(R.id.btnCancelSearch);
+        Button btnConfirm = view.findViewById(R.id.btnConfirmSearch);
         etQuery.setText(lastSearchQuery);
         if ("movie".equals(lastSearchChannel)) rg.check(R.id.rbMovie);
         else if ("tv".equals(lastSearchChannel)) rg.check(R.id.rbTv);
@@ -1039,29 +1117,35 @@ public class MainActivity extends Activity {
             }
         }
 
-        new AlertDialog.Builder(this)
-                .setTitle("全网搜索")
-                .setView(view)
-                .setPositiveButton("搜索", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String q = etQuery.getText().toString().trim();
-                        if (q.isEmpty()) return;
-                        int checkedId = rg.getCheckedRadioButtonId();
-                        String mt = "anime";
-                        if (checkedId == R.id.rbMovie) mt = "movie";
-                        else if (checkedId == R.id.rbTv) mt = "tv";
-                        else if (checkedId == R.id.rbShort) mt = "short";
-                        currentNav = NAV_SEARCH;
-                        lastSearchQuery = q;
-                        lastSearchChannel = mt;
-                        buildNavRail();
-                        switchGridMode(false);
-                        executeSearch(q, mt);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        btnCancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                searchDialog.dismiss();
+            }
+        });
+        btnConfirm.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String q = etQuery.getText().toString().trim();
+                if (q.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "请输入搜索关键词", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                int checkedId = rg.getCheckedRadioButtonId();
+                String mt = "anime";
+                if (checkedId == R.id.rbMovie) mt = "movie";
+                else if (checkedId == R.id.rbTv) mt = "tv";
+                else if (checkedId == R.id.rbShort) mt = "short";
+                searchDialog.dismiss();
+                currentNav = NAV_SEARCH;
+                lastSearchQuery = q;
+                lastSearchChannel = mt;
+                buildNavRail();
+                switchGridMode(false);
+                executeSearch(q, mt);
+            }
+        });
+        searchDialog.show();
     }
 
     private void executeSearch(String query, String mediaType) {
@@ -1180,6 +1264,10 @@ public class MainActivity extends Activity {
         final SharedPreferences uiPrefs = getSharedPreferences(PREF_UI, MODE_PRIVATE);
 
         TextView tvBadge = view.findViewById(R.id.tvSettingsUserBadge);
+        Button btnMyAnime = view.findViewById(R.id.btnMyAnime);
+        Button btnMyMovie = view.findViewById(R.id.btnMyMovie);
+        Button btnMyTv = view.findViewById(R.id.btnMyTv);
+        Button btnMyShort = view.findViewById(R.id.btnMyShort);
         final EditText etUrl = view.findViewById(R.id.etServerUrl);
         final Button btnTestServer = view.findViewById(R.id.btnTestServer);
         final TextView tvHealthResult = view.findViewById(R.id.tvHealthResult);
@@ -1192,17 +1280,44 @@ public class MainActivity extends Activity {
         final Button btnOverscan = view.findViewById(R.id.btnSettingOverscan);
         final Button btnSkipIntro = view.findViewById(R.id.btnSettingSkipIntro);
         final Button btnSkipOutro = view.findViewById(R.id.btnSettingSkipOutro);
+        Button btnManageIptv = view.findViewById(R.id.btnSettingManageIptv);
         Button btnClearCache = view.findViewById(R.id.btnSettingClearCache);
         TextView tvVersion = view.findViewById(R.id.tvSettingsVersion);
         Button btnClose = view.findViewById(R.id.btnCloseSettings);
 
         boolean loggedIn = api.isLoggedInHint();
+        btnMyAnime.setSelected(NAV_MY_ANIME.equals(currentNav));
+        btnMyMovie.setSelected(NAV_MY_MOVIE.equals(currentNav));
+        btnMyTv.setSelected(NAV_MY_TV.equals(currentNav));
+        btnMyShort.setSelected(NAV_MY_SHORT.equals(currentNav));
+        View.OnClickListener myLibClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!api.isLoggedInHint()) {
+                    Toast.makeText(MainActivity.this, "请先在下方登录账号以查看我的片单", Toast.LENGTH_SHORT).show();
+                    if (etUser.getText().toString().trim().isEmpty()) etUser.requestFocus();
+                    else etPwd.requestFocus();
+                    return;
+                }
+                int id = v.getId();
+                String target = id == R.id.btnMyMovie ? NAV_MY_MOVIE
+                        : id == R.id.btnMyTv ? NAV_MY_TV
+                        : id == R.id.btnMyShort ? NAV_MY_SHORT
+                        : NAV_MY_ANIME;
+                openMyLibrary(target, dialog);
+            }
+        };
+        btnMyAnime.setOnClickListener(myLibClick);
+        btnMyMovie.setOnClickListener(myLibClick);
+        btnMyTv.setOnClickListener(myLibClick);
+        btnMyShort.setOnClickListener(myLibClick);
+
         tvBadge.setText(loggedIn ? "已登录：" + api.getSavedUsername() : "未登录（游客）");
         etUrl.setText(api.getBaseUrl());
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
         btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
         btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-        String verStr = "1.6.0";
+        String verStr = "1.7.0";
         try {
             verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
@@ -1252,7 +1367,7 @@ public class MainActivity extends Activity {
                 api.login(uUrl, uName, uPwd, new ApiClient.Callback<Models.UserInfo>() {
                     @Override
                     public void onSuccess(Models.UserInfo user) {
-                        Toast.makeText(MainActivity.this, "登录成功：" + user.username, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(MainActivity.this, "登录成功：" + user.username + "，可在「账号与设置」查看我的片单", Toast.LENGTH_SHORT).show();
                         updateUserLabel();
                         api.fetchIptvSources(new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
                             @Override
@@ -1265,7 +1380,6 @@ public class MainActivity extends Activity {
                             }
                         });
                         dialog.dismiss();
-                        currentNav = NAV_MY_ANIME;
                         buildNavRail();
                         loadCurrentNav();
                     }
@@ -1361,6 +1475,14 @@ public class MainActivity extends Activity {
                 }
                 vodPrefs.edit().putInt(KEY_SKIP_OUTRO_GLOBAL, next).apply();
                 btnSkipOutro.setText(next > 0 ? "全局跳片尾：" + next + "s" : "全局跳片尾：关");
+            }
+        });
+
+        btnManageIptv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+                showIptvSourceManagerDialog();
             }
         });
 

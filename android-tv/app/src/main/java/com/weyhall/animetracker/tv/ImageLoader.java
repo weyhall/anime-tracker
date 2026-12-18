@@ -17,7 +17,7 @@ import okhttp3.Response;
 public class ImageLoader {
     private final ApiClient apiClient;
     private final OkHttpClient client;
-    private final ExecutorService pool = Executors.newFixedThreadPool(4);
+    private final ExecutorService pool = Executors.newFixedThreadPool(6);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LruCache<String, Bitmap> memoryCache;
 
@@ -25,7 +25,7 @@ public class ImageLoader {
         this.apiClient = apiClient;
         this.client = apiClient.getApiHttpClient();
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
-        int cacheKb = Math.min(16 * 1024, Math.max(4 * 1024, maxKb / 8));
+        int cacheKb = Math.min(24 * 1024, Math.max(6 * 1024, maxKb / 6));
         this.memoryCache = new LruCache<String, Bitmap>(cacheKb) {
             @Override
             protected int sizeOf(String key, Bitmap value) {
@@ -56,34 +56,46 @@ public class ImageLoader {
             @Override
             public void run() {
                 Bitmap bmp = null;
-                Response res = null;
-                try {
-                    Request req = new Request.Builder().url(url).get().build();
-                    res = client.newCall(req).execute();
-                    if (res.isSuccessful() && res.body() != null) {
-                        byte[] bytes = res.body().bytes();
-                        BitmapFactory.Options opts = new BitmapFactory.Options();
-                        opts.inJustDecodeBounds = true;
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-                        int reqW = targetWidthPx > 0 ? targetWidthPx : 320;
-                        int sample = 1;
-                        while (opts.outWidth / sample > reqW * 2) {
-                            sample *= 2;
+                for (int attempt = 0; attempt < 2 && bmp == null; attempt++) {
+                    Response res = null;
+                    try {
+                        Request req = new Request.Builder()
+                                .url(url)
+                                .header("Accept", "image/jpeg, image/png, image/webp;q=0.8, */*;q=0.5")
+                                .get()
+                                .build();
+                        res = client.newCall(req).execute();
+                        if (res.isSuccessful() && res.body() != null) {
+                            byte[] bytes = res.body().bytes();
+                            if (bytes.length > 0) {
+                                BitmapFactory.Options opts = new BitmapFactory.Options();
+                                opts.inJustDecodeBounds = true;
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                                    int reqW = targetWidthPx > 0 ? targetWidthPx : 320;
+                                    int sample = 1;
+                                    while (opts.outWidth / sample > reqW * 2) {
+                                        sample *= 2;
+                                    }
+                                    BitmapFactory.Options decOpts = new BitmapFactory.Options();
+                                    decOpts.inSampleSize = sample;
+                                    decOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                                    bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decOpts);
+                                    if (bmp != null && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
+                                        memoryCache.put(url, bmp);
+                                    } else {
+                                        bmp = null;
+                                    }
+                                }
+                            }
                         }
-                        BitmapFactory.Options decOpts = new BitmapFactory.Options();
-                        decOpts.inSampleSize = sample;
-                        decOpts.inPreferredConfig = Bitmap.Config.RGB_565;
-                        bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decOpts);
-                        if (bmp != null) {
-                            memoryCache.put(url, bmp);
-                        }
-                    }
-                } catch (Exception ignored) {
-                } finally {
-                    if (res != null) {
-                        try {
-                            res.close();
-                        } catch (Exception ignored) {
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (res != null) {
+                            try {
+                                res.close();
+                            } catch (Exception ignored) {
+                            }
                         }
                     }
                 }
