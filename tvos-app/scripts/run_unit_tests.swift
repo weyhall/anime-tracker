@@ -1,19 +1,22 @@
 import Foundation
 
-var passed = 0
-var failed = 0
+@main
+struct TestRunner {
+    static func main() {
+        var passed = 0
+        var failed = 0
 
-func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
-    if condition() {
-        passed += 1
-        print("  ✓ \(message)")
-    } else {
-        failed += 1
-        fputs("  ✗ FAIL: \(message)\n", stderr)
-    }
-}
+        func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
+            if condition() {
+                passed += 1
+                print("  ✓ \(message)")
+            } else {
+                failed += 1
+                fputs("  ✗ FAIL: \(message)\n", stderr)
+            }
+        }
 
-print("Running YunzhongTV tvOS unit tests...")
+        print("Running YunzhongTV tvOS unit tests...")
 
 // 1. M3U parsing with multi-line grouping
 let m3u = """
@@ -97,7 +100,9 @@ let discItem = MediaItem.fromDiscoverDict([
 ], fallbackMediaType: "tv")
 expect(discItem.discoverKey == "tmdb:tv:12345" && discItem.score == 7.9 && discItem.cardBadgeText == "想看", "fromDiscoverDict handles mixed types")
 
-print("Summary: \(passed) passed, \(failed) failed")
-if failed > 0 {
-    exit(1)
+        print("Summary: \(passed) passed, \(failed) failed")
+        if failed > 0 {
+            exit(1)
+        }
+    }
 }
