@@ -1,0 +1,583 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+enum ApiError: LocalizedError {
+    case invalidURL
+    case http(Int, String)
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "无效的服务器地址"
+        case .http(let code, let msg): return msg.isEmpty ? "请求失败 (\(code))" : msg
+        case .message(let msg): return msg
+        }
+    }
+}
+
+enum StreamSearchEvent {
+    case start(totalSources: Int, cached: Bool)
+    case batch(results: [PlaySourceResult], completed: Int, total: Int)
+    case progress(completed: Int, total: Int)
+    case complete(total: Int)
+    case error(String)
+}
+
+final class ApiClient {
+    static let shared = ApiClient()
+    static let defaultBaseURL = "https://tv.1007.us.ci"
+
+    private let prefs = UserDefaults.standard
+    private let baseUrlKey = "tvos_api_base_url"
+    private let usernameKey = "tvos_api_username"
+    private let cookiesKey = "tvos_api_cookies_v1"
+    private let session: URLSession
+
+    private init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForResource = 60
+        cfg.httpCookieStorage = HTTPCookieStorage.shared
+        cfg.httpCookieAcceptPolicy = .always
+        cfg.httpShouldSetCookies = true
+        self.session = URLSession(configuration: cfg)
+        restoreCookies()
+    }
+
+    var baseUrl: String {
+        get {
+            var u = (prefs.string(forKey: baseUrlKey) ?? Self.defaultBaseURL).trimmingCharacters(in: .whitespacesAndNewlines)
+            if u.isEmpty { u = Self.defaultBaseURL }
+            while u.hasSuffix("/") { u.removeLast() }
+            return u
+        }
+        set {
+            var u = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            while u.hasSuffix("/") { u.removeLast() }
+            if !u.isEmpty {
+                prefs.set(u, forKey: baseUrlKey)
+            }
+        }
+    }
+
+    var savedUsername: String {
+        get { prefs.string(forKey: usernameKey) ?? "" }
+        set {
+            if newValue.isEmpty {
+                prefs.removeObject(forKey: usernameKey)
+            } else {
+                prefs.set(newValue, forKey: usernameKey)
+            }
+        }
+    }
+
+    var isLoggedInHint: Bool { !savedUsername.isEmpty }
+
+    func clearSession() {
+        savedUsername = ""
+        if let cookies = HTTPCookieStorage.shared.cookies {
+            for c in cookies { HTTPCookieStorage.shared.deleteCookie(c) }
+        }
+        prefs.removeObject(forKey: cookiesKey)
+    }
+
+    private func persistCookies() {
+        guard let cookies = HTTPCookieStorage.shared.cookies else { return }
+        let props = cookies.compactMap { $0.properties }
+        if let data = try? NSKeyedArchiver.archivedData(withRootObject: props, requiringSecureCoding: false) {
+            prefs.set(data, forKey: cookiesKey)
+        }
+    }
+
+    private func restoreCookies() {
+        guard let data = prefs.data(forKey: cookiesKey) else { return }
+        if let list = try? NSKeyedUnarchiver.unarchiveTopLevelObjectWithData(data) as? [[HTTPCookiePropertyKey: Any]] {
+            for props in list {
+                if let cookie = HTTPCookie(properties: props) {
+                    HTTPCookieStorage.shared.setCookie(cookie)
+                }
+            }
+        }
+    }
+
+    func resolveImageURL(_ raw: String) -> URL? {
+        var u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty else { return nil }
+        if u.hasPrefix("http://") { u = "https://" + u.dropFirst(7) }
+        let base = baseUrl
+        if u.hasPrefix("\(base)/api/img") { return URL(string: u) }
+        if u.hasPrefix("/") { return URL(string: base + u) }
+        let enc = urlEncode(u)
+        return URL(string: "\(base)/api/img?u=\(enc)")
+    }
+
+    private func urlEncode(_ value: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    private func executeJSON(method: String, path: String, body: [String: Any]? = nil, overrideBase: String? = nil) async throws -> [String: Any] {
+        var base = (overrideBase ?? baseUrl).trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let url = URL(string: base + path) else { throw ApiError.invalidURL }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("YunzhongTV-tvOS/1.0", forHTTPHeaderField: "User-Agent")
+        if let body = body {
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        }
+
+        let (data, response) = try await session.data(for: req)
+        persistCookies()
+
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+
+        if status == 401 && path != "/api/login" {
+            clearSession()
+        }
+        guard (200..<300).contains(status) else {
+            let errText = jsonString(obj, "error", fallback: "请求失败 (\(status))")
+            throw ApiError.http(status, errText)
+        }
+        return obj
+    }
+
+    // MARK: - Health & Account
+
+    func checkHealth(serverUrl: String) async throws -> String {
+        var base = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty { base = baseUrl }
+        while base.hasSuffix("/") { base.removeLast() }
+        let start = Date()
+        let json = try await executeJSON(method: "GET", path: "/api/health", overrideBase: base)
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        let storage = jsonString(json, "storage", fallback: "d1").uppercased()
+        let r2 = jsonBool(json, "posterR2Bound")
+        return "连接正常 · \(ms)ms · 存储 \(storage) · \(r2 ? "R2已挂载" : "R2未挂载")"
+    }
+
+    func login(serverUrl: String, username: String, password: String) async throws -> UserInfo {
+        let trimmedBase = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBase.isEmpty { self.baseUrl = trimmedBase }
+        let body: [String: Any] = [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password
+        ]
+        let res = try await executeJSON(method: "POST", path: "/api/login", body: body)
+        guard let user = UserInfo.fromDict(res["user"] as? [String: Any]) else {
+            throw ApiError.message("登录响应缺少用户信息")
+        }
+        savedUsername = user.username
+        persistCookies()
+        return user
+    }
+
+    func logout() async {
+        _ = try? await executeJSON(method: "POST", path: "/api/logout", body: [:])
+        clearSession()
+    }
+
+    func changePassword(currentPassword: String, newPassword: String) async throws {
+        let body: [String: Any] = [
+            "currentPassword": currentPassword,
+            "newPassword": newPassword
+        ]
+        _ = try await executeJSON(method: "POST", path: "/api/account/password", body: body)
+    }
+
+    // MARK: - Library / Discover / Calendar / Search
+
+    func fetchMyItems(mediaType: String) async throws -> [MediaItem] {
+        let res = try await executeJSON(method: "GET", path: "/api/anime")
+        guard let arr = res["items"] as? [[String: Any]] else { return [] }
+        return arr.map { MediaItem.fromSavedDict($0) }
+            .filter { mediaType.isEmpty || $0.mediaType == mediaType }
+    }
+
+    func collectItem(_ base: MediaItem, status: String) async throws -> MediaItem {
+        var body: [String: Any] = [
+            "mediaType": base.mediaType,
+            "title": base.title,
+            "originalTitle": base.originalTitle,
+            "status": status,
+            "watched": 0,
+            "total": base.total > 0 ? base.total : (base.mediaType == "movie" ? 1 : 12),
+            "cover": base.cover,
+            "airDate": base.airDate,
+            "studio": base.studio,
+            "directors": base.directors,
+            "actors": base.actors,
+            "summary": base.summary
+        ]
+        if base.bgmId > 0 { body["bgmId"] = base.bgmId }
+        if base.tmdbId > 0 {
+            body["tmdbId"] = base.tmdbId
+            body["tmdbType"] = base.tmdbType.isEmpty ? (base.mediaType == "movie" ? "movie" : "tv") : base.tmdbType
+        }
+        if let sc = base.score {
+            body[base.source == "tmdb" ? "tmdbScore" : "bgmScore"] = sc
+        }
+        let res = try await executeJSON(method: "POST", path: "/api/anime", body: body)
+        guard let itemDict = res["item"] as? [String: Any] else { throw ApiError.message("收藏返回数据异常") }
+        return MediaItem.fromSavedDict(itemDict)
+    }
+
+    func updateSavedItem(id: String, patch: [String: Any]) async throws -> MediaItem {
+        let res = try await executeJSON(method: "PATCH", path: "/api/anime/\(urlEncode(id))", body: patch)
+        guard let itemDict = res["item"] as? [String: Any] else { throw ApiError.message("更新返回数据异常") }
+        return MediaItem.fromSavedDict(itemDict)
+    }
+
+    func fetchDiscoverList(collection: String, start: Int, count: Int, refresh: Bool) async throws -> DiscoverPage {
+        let path = "/api/discover/list?collection=\(urlEncode(collection))&start=\(start)&count=\(count)\(refresh ? "&refresh=1" : "")"
+        let res = try await executeJSON(method: "GET", path: path)
+        let mt = jsonString(res, "mediaType", fallback: "anime")
+        let arr = res["items"] as? [[String: Any]] ?? []
+        let items = arr.map { MediaItem.fromDiscoverDict($0, fallbackMediaType: mt) }
+        return DiscoverPage(
+            items: items,
+            total: jsonInt(res, "total", fallback: items.count),
+            start: jsonInt(res, "start", fallback: start),
+            count: jsonInt(res, "count", fallback: count)
+        )
+    }
+
+    func fetchDiscoverDetail(kind: String, id: String) async throws -> MediaItem {
+        let path = "/api/discover/detail?kind=\(urlEncode(kind))&id=\(urlEncode(id))"
+        let res = try await executeJSON(method: "GET", path: path)
+        return MediaItem.fromDiscoverDict(res, fallbackMediaType: kind)
+    }
+
+    func fetchSeries(for item: MediaItem) async throws -> [SeriesRelation] {
+        let qs: String
+        if item.bgmId > 0 {
+            qs = "bgmId=\(item.bgmId)&title=\(urlEncode(item.title))"
+        } else if item.tmdbId > 0 {
+            let tt = !item.tmdbType.isEmpty ? item.tmdbType : (item.mediaType == "movie" ? "movie" : "tv")
+            qs = "tmdbId=\(item.tmdbId)&tmdbType=\(urlEncode(tt))&title=\(urlEncode(item.title))"
+        } else if (item.mediaType == "short" || item.source == "vod") && !item.title.isEmpty {
+            let dk = item.discoverKey
+            qs = "mediaType=short&title=\(urlEncode(item.title))" + (!dk.isEmpty ? "&sourceId=\(urlEncode(dk))" : "")
+        } else {
+            return []
+        }
+        let res = try await executeJSON(method: "GET", path: "/api/series?\(qs)")
+        let arr = res["relations"] as? [[String: Any]] ?? []
+        return arr.compactMap { SeriesRelation.fromDict($0) }
+    }
+
+    func fetchCalendar() async throws -> CalendarPayload {
+        let res = try await executeJSON(method: "GET", path: "/api/calendar")
+        var payload = CalendarPayload(todayWeekday: jsonInt(res, "todayWeekday", fallback: 1))
+        if let days = res["weekdays"] as? [[String: Any]] {
+            for (i, d) in days.enumerated() {
+                let itemsArr = d["items"] as? [[String: Any]] ?? []
+                payload.weekdays.append(
+                    CalendarDay(
+                        weekday: jsonInt(d, "weekday", fallback: i + 1),
+                        label: jsonString(d, "label"),
+                        items: itemsArr.map { MediaItem.fromDiscoverDict($0, fallbackMediaType: "anime") }
+                    )
+                )
+            }
+        }
+        if let tmdbArr = res["upcomingTmdb"] as? [[String: Any]] {
+            for t in tmdbArr {
+                var m = MediaItem()
+                m.isSaved = true
+                m.id = jsonString(t, "itemId")
+                m.myItemId = m.id
+                m.inMyList = true
+                m.source = "tmdb"
+                m.tmdbId = jsonInt64(t, "tmdbId")
+                m.tmdbType = "tv"
+                m.mediaType = jsonString(t, "mediaType", fallback: "anime")
+                m.title = jsonString(t, "title")
+                m.cover = jsonString(t, "cover")
+                m.watched = jsonInt(t, "watched")
+                m.total = jsonInt(t, "total")
+                m.airDate = jsonString(t, "nextAirDate")
+                let ns = jsonInt(t, "nextSeason", fallback: 1)
+                let ne = jsonInt(t, "nextEpisode", fallback: 1)
+                let epTag = String(format: "S%02dE%02d", ns, ne)
+                let epName = jsonString(t, "nextName")
+                m.scheduleText = "\(m.airDate) · \(epTag)\(epName.isEmpty ? "" : " \(epName)")"
+                m.myStatus = epTag
+                m.status = epTag
+                payload.upcomingTmdb.append(m)
+            }
+        }
+        return payload
+    }
+
+    func searchMedia(keyword: String, mediaType: String) async throws -> [MediaItem] {
+        let path = "/api/bgm/search?q=\(urlEncode(keyword))&mediaType=\(urlEncode(mediaType))"
+        let res = try await executeJSON(method: "GET", path: path)
+        let arr = res["results"] as? [[String: Any]] ?? []
+        return arr.map { MediaItem.fromDiscoverDict($0, fallbackMediaType: mediaType) }
+    }
+
+    // MARK: - SSE Stream Search & Progress
+
+    func streamPlaySources(kw: String, mediaType: String, refresh: Bool) -> AsyncStream<StreamSearchEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                var path = "/api/play/search-stream?kw=\(self.urlEncode(kw))"
+                if !mediaType.isEmpty { path += "&mediaType=\(self.urlEncode(mediaType))" }
+                if refresh { path += "&refresh=1" }
+                guard let url = URL(string: self.baseUrl + path) else {
+                    continuation.yield(.error("无效的搜源地址"))
+                    continuation.finish()
+                    return
+                }
+                var req = URLRequest(url: url)
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.setValue("YunzhongTV-tvOS/1.0", forHTTPHeaderField: "User-Agent")
+
+                var sentComplete = false
+                var lastTotal = 0
+                do {
+                    let (bytes, response) = try await self.session.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse else {
+                        continuation.yield(.error("搜源响应异常"))
+                        continuation.finish()
+                        return
+                    }
+                    if !(200..<300).contains(http.statusCode) {
+                        if http.statusCode == 401 { self.clearSession() }
+                        continuation.yield(.error("搜源失败 (\(http.statusCode))"))
+                        continuation.finish()
+                        return
+                    }
+                    let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                    if !ct.contains("text/event-stream") {
+                        var data = Data()
+                        for try await byte in bytes { data.append(byte) }
+                        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                        let arr = json["results"] as? [[String: Any]] ?? []
+                        let parsed = arr.map { PlaySourceResult.fromDict($0) }.filter { !$0.episodes.isEmpty }
+                        continuation.yield(.start(totalSources: 1, cached: false))
+                        if !parsed.isEmpty { continuation.yield(.batch(results: parsed, completed: 1, total: 1)) }
+                        continuation.yield(.complete(total: 1))
+                        continuation.finish()
+                        return
+                    }
+
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        guard line.hasPrefix("data:") else { continue }
+                        let raw = line.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !raw.isEmpty,
+                              let rawData = raw.data(using: .utf8),
+                              let msg = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else { continue }
+
+                        let type = jsonString(msg, "type")
+                        switch type {
+                        case "start":
+                            let total = jsonInt(msg, "totalSources")
+                            let cached = jsonBool(msg, "cached")
+                            lastTotal = total
+                            continuation.yield(.start(totalSources: total, cached: cached))
+                        case "batch", "bns":
+                            let completed = jsonInt(msg, "completedSources")
+                            let total = jsonInt(msg, "totalSources", fallback: lastTotal)
+                            let evLatency = jsonInt(msg, "latency")
+                            if total > 0 { lastTotal = total }
+                            let arr = msg["results"] as? [[String: Any]] ?? []
+                            let batch = arr.map { PlaySourceResult.fromDict($0, fallbackLatency: evLatency) }.filter { !$0.episodes.isEmpty }
+                            continuation.yield(.batch(results: batch, completed: completed, total: total))
+                        case "progress":
+                            let completed = jsonInt(msg, "completedSources")
+                            let total = jsonInt(msg, "totalSources", fallback: lastTotal)
+                            if total > 0 { lastTotal = total }
+                            continuation.yield(.progress(completed: completed, total: total))
+                        case "complete":
+                            sentComplete = true
+                            continuation.yield(.complete(total: jsonInt(msg, "totalSources", fallback: lastTotal)))
+                            continuation.finish()
+                            return
+                        case "error":
+                            sentComplete = true
+                            continuation.yield(.error(jsonString(msg, "message", fallback: "流式搜源失败")))
+                            continuation.finish()
+                            return
+                        default:
+                            break
+                        }
+                    }
+                    if !sentComplete && !Task.isCancelled {
+                        continuation.yield(.complete(total: lastTotal))
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.yield(.error(error.localizedDescription))
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func fetchPlayProgress(key: String) async -> PlayProgress? {
+        guard !key.isEmpty else { return nil }
+        guard let res = try? await executeJSON(method: "GET", path: "/api/play/progress"),
+              let map = res["items"] as? [String: Any],
+              let hit = map[key] as? [String: Any] else { return nil }
+        return PlayProgress.fromDict(hit)
+    }
+
+    func savePlayProgress(_ progress: PlayProgress) async {
+        guard !progress.key.isEmpty else { return }
+        let body: [String: Any] = [
+            "key": progress.key,
+            "title": progress.sourceTitle.isEmpty ? progress.key : progress.sourceTitle,
+            "source": progress.source,
+            "sourceTitle": progress.sourceTitle,
+            "epIndex": progress.epIndex,
+            "epLabel": progress.epLabel,
+            "position": progress.position,
+            "duration": progress.duration
+        ]
+        _ = try? await executeJSON(method: "PUT", path: "/api/play/progress", body: body)
+    }
+
+    // MARK: - IPTV Cloud Sync & Proxy
+
+    private func parseIptvPayload(_ res: [String: Any]) -> CloudIptvPayload {
+        let arr = res["sources"] as? [[String: Any]] ?? []
+        return CloudIptvPayload(
+            sources: arr.compactMap { IptvSource.fromDict($0) },
+            activeId: jsonString(res, "activeId")
+        )
+    }
+
+    func fetchIptvSources() async throws -> CloudIptvPayload {
+        let res = try await executeJSON(method: "GET", path: "/api/iptv/sources")
+        return parseIptvPayload(res)
+    }
+
+    func saveIptvSource(id: String?, name: String, url: String) async throws -> CloudIptvPayload {
+        var body: [String: Any] = ["name": name, "url": url]
+        if let id = id, !id.isEmpty { body["id"] = id }
+        let res = try await executeJSON(method: "POST", path: "/api/iptv/sources", body: body)
+        return parseIptvPayload(res)
+    }
+
+    func syncIptvSources(sources: [IptvSource], activeId: String, merge: Bool) async throws -> CloudIptvPayload {
+        let body: [String: Any] = [
+            "sources": sources.map { $0.toDict() },
+            "activeId": activeId,
+            "merge": merge
+        ]
+        let res = try await executeJSON(method: "PUT", path: "/api/iptv/sources", body: body)
+        return parseIptvPayload(res)
+    }
+
+    func deleteIptvSource(id: String) async throws -> CloudIptvPayload {
+        let res = try await executeJSON(method: "DELETE", path: "/api/iptv/sources/\(urlEncode(id))")
+        return parseIptvPayload(res)
+    }
+
+    func fetchIptvPlaylistText(url rawUrl: String) async throws -> String {
+        guard let target = URL(string: rawUrl) else { throw ApiError.invalidURL }
+        // Try direct fetch first
+        do {
+            var req = URLRequest(url: target)
+            req.timeoutInterval = 15
+            req.setValue("Mozilla/5.0 AppleTV YunzhongTV/1.0", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await session.data(for: req)
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let text = String(data: data, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+        } catch {
+            // Fall through to Worker proxy
+        }
+        // Fallback via Worker SSRF-safe proxy if logged in
+        if isLoggedInHint, let proxyUrl = URL(string: "\(baseUrl)/api/iptv/proxy?url=\(urlEncode(rawUrl))") {
+            var req = URLRequest(url: proxyUrl)
+            req.timeoutInterval = 18
+            let (data, response) = try await session.data(for: req)
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let text = String(data: data, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+        }
+        throw ApiError.message("无法下载或读取该直播源列表")
+    }
+}
+
+// MARK: - Image Loader & Remote Poster View
+
+final class ImageLoader {
+    static let shared = ImageLoader()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 260
+        cache.totalCostLimit = 64 * 1024 * 1024
+    }
+
+    func clearCache() {
+        cache.removeAllObjects()
+    }
+
+    func loadImage(rawUrl: String) async -> UIImage? {
+        guard let url = ApiClient.shared.resolveImageURL(rawUrl) else { return nil }
+        let key = url.absoluteString as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+
+        for _ in 0..<2 {
+            do {
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 15
+                req.setValue("image/jpeg, image/png, image/webp;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                   let img = UIImage(data: data) {
+                    let cost = Int(img.size.width * img.size.height * 4)
+                    cache.setObject(img, forKey: key, cost: cost)
+                    return img
+                }
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+}
+
+struct RemotePosterView: View {
+    let rawUrl: String
+    var cornerRadius: CGFloat = 14
+    @State private var image: UIImage? = nil
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(AppTheme.surface)
+
+            if let image = image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: "film")
+                    .font(.system(size: 36))
+                    .foregroundStyle(AppTheme.textMuted.opacity(0.45))
+            }
+        }
+        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: rawUrl) {
+            image = await ImageLoader.shared.loadImage(rawUrl: rawUrl)
+        }
+    }
+}

@@ -1,0 +1,103 @@
+import Foundation
+
+var passed = 0
+var failed = 0
+
+func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if condition() {
+        passed += 1
+        print("  ✓ \(message)")
+    } else {
+        failed += 1
+        fputs("  ✗ FAIL: \(message)\n", stderr)
+    }
+}
+
+print("Running YunzhongTV tvOS unit tests...")
+
+// 1. M3U parsing with multi-line grouping
+let m3u = """
+#EXTM3U
+#EXTINF:-1 tvg-logo="https://img.example.com/cctv1.png" group-title="央视",CCTV-1
+https://live.example.com/cctv1-line1.m3u8
+#EXTINF:-1 tvg-logo="https://img.example.com/cctv1.png" group-title="央视",CCTV-1
+https://live.example.com/cctv1-line2.m3u8
+#EXTINF:-1 group-title="卫视",湖南卫视
+http://live.example.com/hunan.m3u8
+"""
+let m3uChannels = IptvParser.parse(m3u)
+expect(m3uChannels.count == 2, "M3U groups duplicate channel into 2 unique channels")
+expect(m3uChannels[0].name == "CCTV-1" && m3uChannels[0].urls.count == 2, "CCTV-1 aggregates 2 backup URLs")
+expect(m3uChannels[0].logo == "https://img.example.com/cctv1.png", "M3U extracts tvg-logo")
+expect(m3uChannels[1].group == "卫视" && m3uChannels[1].name == "湖南卫视", "M3U extracts group-title and name")
+
+// 2. #genre# TXT parsing with '#' separated backup streams
+let txt = """
+央视频道,#genre#
+CCTV-5,http://live.example.com/cctv5-a.m3u8#http://live.example.com/cctv5-b.m3u8
+地方台,#genre#
+东方卫视,https://live.example.com/dragon.m3u8
+"""
+let txtChannels = IptvParser.parse(txt)
+expect(txtChannels.count == 2, "TXT parses 2 channels across 2 groups")
+expect(txtChannels[0].group == "央视频道" && txtChannels[0].urls.count == 2, "TXT splits '#' backup URLs")
+expect(txtChannels[1].group == "地方台" && txtChannels[1].name == "东方卫视", "TXT switches genre group cleanly")
+
+// 3. mergeLocalWithCloud deduplication (case-insensitive URL)
+let cloud = [IptvSource(id: "c1", name: "云端主源", url: "https://example.com/List.m3u", updatedAt: 100)]
+let local = [
+    IptvSource(id: "l1", name: "重复源", url: "https://EXAMPLE.com/list.m3u", updatedAt: 90),
+    IptvSource(id: "l2", name: "本地备用源", url: "https://example.com/backup.txt", updatedAt: 110)
+]
+let merged = IptvParser.mergeLocalWithCloud(cloud: cloud, local: local)
+expect(merged.count == 2, "mergeLocalWithCloud deduplicates case-insensitively")
+expect(merged[0].id == "c1" && merged[1].id == "l2", "mergeLocalWithCloud keeps cloud priority and appends unique local")
+
+// 4. resolveSelectedSourceIndex respects user lock across re-sort
+let srcA = PlaySourceResult(source: "hongniu", sourceName: "红牛资源", title: "凡人修仙传", latencyMs: 280, globalCdn: true, score: 90, episodes: [PlayEpisode(label: "第171集", url: "https://a.m3u8")])
+let srcB = PlaySourceResult(source: "modu", sourceName: "魔都动漫", title: "凡人修仙传", latencyMs: 220, globalCdn: true, score: 95, episodes: [PlayEpisode(label: "第0171集", url: "https://b.m3u8")])
+let reSorted = [srcA, srcB]
+let lockedIdx = PlaySourceResult.resolveSelectedSourceIndex(
+    sources: reSorted,
+    userLocked: true,
+    lockedKey: srcB.uniqueKey,
+    resumeSource: "hongniu",
+    currentIdx: 0
+)
+expect(lockedIdx == 1, "User-locked source overrides resumeSource after re-sort")
+
+// 5. findMatchingEpisodeIndex matches episode number across formats
+let matchedEp = PlaySourceResult.findMatchingEpisodeIndex(
+    eps: [PlayEpisode(label: "第0170集", url: "u1"), PlayEpisode(label: "第0171集", url: "u2")],
+    targetLabel: "第171集",
+    fallbackIdx: 0
+)
+expect(matchedEp == 1, "findMatchingEpisodeIndex matches 第171集 to 第0171集")
+
+// 6. MediaItem dictionary decoding
+let savedItem = MediaItem.fromSavedDict([
+    "id": "abc123",
+    "mediaType": "anime",
+    "title": "间谍过家家",
+    "status": "在追",
+    "watched": 5,
+    "total": 12,
+    "bgmScore": 8.2
+])
+expect(savedItem.isSaved && savedItem.progressKey == "abc123" && savedItem.score == 8.2, "fromSavedDict decodes correctly")
+
+let discItem = MediaItem.fromDiscoverDict([
+    "source": "tmdb",
+    "tmdbId": 12345,
+    "tmdbType": "tv",
+    "title": "测试剧集",
+    "score": "7.9",
+    "inMyList": true,
+    "myStatus": "想看"
+], fallbackMediaType: "tv")
+expect(discItem.discoverKey == "tmdb:tv:12345" && discItem.score == 7.9 && discItem.cardBadgeText == "想看", "fromDiscoverDict handles mixed types")
+
+print("Summary: \(passed) passed, \(failed) failed")
+if failed > 0 {
+    exit(1)
+}

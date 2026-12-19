@@ -1,0 +1,547 @@
+import Foundation
+
+// MARK: - Flexible JSON Helpers
+
+func jsonString(_ dict: [String: Any], _ key: String, fallback: String = "") -> String {
+    guard let raw = dict[key], !(raw is NSNull) else { return fallback }
+    if let s = raw as? String { return s }
+    if let n = raw as? NSNumber { return n.stringValue }
+    return fallback
+}
+
+func jsonInt(_ dict: [String: Any], _ key: String, fallback: Int = 0) -> Int {
+    guard let raw = dict[key], !(raw is NSNull) else { return fallback }
+    if let i = raw as? Int { return i }
+    if let n = raw as? NSNumber { return n.intValue }
+    if let s = raw as? String, let v = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) { return v }
+    return fallback
+}
+
+func jsonInt64(_ dict: [String: Any], _ key: String, fallback: Int64 = 0) -> Int64 {
+    guard let raw = dict[key], !(raw is NSNull) else { return fallback }
+    if let i = raw as? Int64 { return i }
+    if let i = raw as? Int { return Int64(i) }
+    if let n = raw as? NSNumber { return n.int64Value }
+    if let s = raw as? String, let v = Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) { return v }
+    return fallback
+}
+
+func jsonDouble(_ dict: [String: Any], _ key: String) -> Double? {
+    guard let raw = dict[key], !(raw is NSNull) else { return nil }
+    if let d = raw as? Double { return d }
+    if let n = raw as? NSNumber { return n.doubleValue }
+    if let s = raw as? String, let v = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) { return v }
+    return nil
+}
+
+func jsonBool(_ dict: [String: Any], _ key: String, fallback: Bool = false) -> Bool {
+    guard let raw = dict[key], !(raw is NSNull) else { return fallback }
+    if let b = raw as? Bool { return b }
+    if let n = raw as? NSNumber { return n.boolValue }
+    if let s = raw as? String {
+        let lower = s.lowercased()
+        if lower == "true" || lower == "1" { return true }
+        if lower == "false" || lower == "0" { return false }
+    }
+    return fallback
+}
+
+// MARK: - User
+
+struct UserInfo: Codable, Hashable {
+    var uid: String = ""
+    var username: String = ""
+    var role: String = ""
+
+    static func fromDict(_ o: [String: Any]?) -> UserInfo? {
+        guard let o = o else { return nil }
+        let u = UserInfo(
+            uid: jsonString(o, "uid"),
+            username: jsonString(o, "username"),
+            role: jsonString(o, "role")
+        )
+        return u.username.isEmpty ? nil : u
+    }
+}
+
+// MARK: - MediaItem
+
+struct MediaItem: Identifiable, Hashable {
+    var id: String = ""
+    var isSaved: Bool = false
+    var source: String = "bgm"
+    var sourceId: String = ""
+    var mediaType: String = "anime"
+    var title: String = ""
+    var originalTitle: String = ""
+    var cover: String = ""
+    var status: String = "想看"
+    var watched: Int = 0
+    var total: Int = 0
+    var rating: Double? = nil
+    var score: Double? = nil
+    var airDate: String = ""
+    var studio: String = ""
+    var directors: String = ""
+    var actors: String = ""
+    var summary: String = ""
+    var bgmId: Int64 = 0
+    var tmdbId: Int64 = 0
+    var tmdbType: String = ""
+    var subjectType: Int = 0
+    var volumes: Int = 0
+    var platform: String = ""
+    var author: String = ""
+    var scheduleText: String = ""
+    var inMyList: Bool = false
+    var myItemId: String = ""
+    var myStatus: String = ""
+    var myWatched: Int = 0
+    var myTotal: Int = 0
+
+    var discoverKey: String {
+        if !sourceId.isEmpty { return sourceId }
+        if tmdbId > 0 {
+            let k = (tmdbType == "movie" || mediaType == "movie") ? "movie" : "tv"
+            return "tmdb:\(k):\(tmdbId)"
+        }
+        if bgmId > 0 { return String(bgmId) }
+        return id
+    }
+
+    var progressKey: String {
+        if isSaved && !id.isEmpty { return id }
+        let dk = discoverKey
+        return !dk.isEmpty ? dk : title
+    }
+
+    var displayScore: Double? {
+        let val = rating ?? score
+        guard let v = val, v > 0 else { return nil }
+        return v
+    }
+
+    var cardBadgeText: String? {
+        if isSaved { return status }
+        if inMyList { return myStatus.isEmpty ? "在库" : myStatus }
+        return nil
+    }
+
+    var cardMetaText: String {
+        if isSaved {
+            let prog = total > 0 ? "\(watched)/\(total)" : "\(watched)集"
+            return mediaType == "movie" ? status : "\(status) · \(prog)"
+        }
+        if !scheduleText.isEmpty { return scheduleText }
+        if !airDate.isEmpty { return airDate }
+        switch mediaType {
+        case "movie": return "电影"
+        case "tv": return "剧集"
+        case "short": return "短剧"
+        default: return "番剧"
+        }
+    }
+
+    static func fromSavedDict(_ o: [String: Any]) -> MediaItem {
+        var m = MediaItem()
+        m.isSaved = true
+        m.id = jsonString(o, "id")
+        m.mediaType = jsonString(o, "mediaType", fallback: "anime")
+        m.title = jsonString(o, "title")
+        m.originalTitle = jsonString(o, "originalTitle")
+        m.cover = jsonString(o, "cover")
+        m.status = jsonString(o, "status", fallback: "想看")
+        m.watched = jsonInt(o, "watched")
+        m.total = jsonInt(o, "total")
+        m.rating = jsonDouble(o, "rating")
+        let bScore = jsonDouble(o, "bgmScore") ?? 0
+        let tScore = jsonDouble(o, "tmdbScore") ?? 0
+        let dScore = jsonDouble(o, "doubanScore") ?? 0
+        let best = max(bScore, max(tScore, dScore))
+        if best > 0 { m.score = best }
+        m.airDate = jsonString(o, "airDate")
+        m.studio = jsonString(o, "studio")
+        m.directors = jsonString(o, "directors")
+        m.actors = jsonString(o, "actors")
+        m.summary = jsonString(o, "summary")
+        m.bgmId = jsonInt64(o, "bgmId")
+        m.tmdbId = jsonInt64(o, "tmdbId")
+        m.tmdbType = jsonString(o, "tmdbType")
+        m.sourceId = jsonString(o, "sourceId")
+        m.source = m.mediaType == "short" ? "vod" : (m.tmdbId > 0 ? "tmdb" : "bgm")
+        return m
+    }
+
+    static func fromDiscoverDict(_ o: [String: Any], fallbackMediaType: String = "anime") -> MediaItem {
+        var m = MediaItem()
+        m.isSaved = false
+        m.source = jsonString(o, "source", fallback: "bgm")
+        m.sourceId = jsonString(o, "sourceId")
+        m.mediaType = jsonString(o, "mediaType", fallback: fallbackMediaType)
+        m.title = jsonString(o, "title")
+        m.originalTitle = jsonString(o, "originalTitle")
+        m.cover = jsonString(o, "cover")
+        m.bgmId = jsonInt64(o, "bgmId")
+        m.tmdbId = jsonInt64(o, "tmdbId")
+        m.tmdbType = jsonString(o, "tmdbType")
+        if m.sourceId.isEmpty && m.tmdbId > 0 {
+            let k = (m.tmdbType == "movie" || m.mediaType == "movie") ? "movie" : "tv"
+            m.sourceId = "tmdb:\(k):\(m.tmdbId)"
+        } else if m.sourceId.isEmpty && m.bgmId > 0 {
+            m.sourceId = String(m.bgmId)
+        }
+        m.id = !m.sourceId.isEmpty ? m.sourceId : "\(m.mediaType):\(m.title)"
+        m.score = jsonDouble(o, "score") ?? jsonDouble(o, "bgmScore") ?? jsonDouble(o, "tmdbScore")
+        m.airDate = jsonString(o, "airDate")
+        let epCount = jsonInt(o, "episodesCount", fallback: -1)
+        m.total = epCount >= 0 ? epCount : jsonInt(o, "eps")
+        m.studio = jsonString(o, "studio")
+        m.directors = jsonString(o, "directors")
+        m.actors = jsonString(o, "actors")
+        m.summary = jsonString(o, "summary")
+        m.subjectType = jsonInt(o, "subjectType")
+        m.volumes = jsonInt(o, "volumes")
+        m.platform = jsonString(o, "platform")
+        m.author = jsonString(o, "author")
+        m.scheduleText = jsonString(o, "scheduleText")
+        m.inMyList = jsonBool(o, "inMyList")
+        m.myItemId = jsonString(o, "myItemId")
+        m.myStatus = jsonString(o, "myStatus")
+        m.myWatched = jsonInt(o, "myWatched")
+        m.myTotal = jsonInt(o, "myTotal")
+        return m
+    }
+}
+
+// MARK: - Discover & Calendar
+
+struct DiscoverPage {
+    var items: [MediaItem] = []
+    var total: Int = 0
+    var start: Int = 0
+    var count: Int = 0
+}
+
+struct CalendarDay: Identifiable {
+    var id: Int { weekday }
+    var weekday: Int = 1
+    var label: String = ""
+    var items: [MediaItem] = []
+}
+
+struct CalendarPayload {
+    var todayWeekday: Int = 1
+    var weekdays: [CalendarDay] = []
+    var upcomingTmdb: [MediaItem] = []
+}
+
+// MARK: - Series Relation
+
+struct SeriesRelation: Identifiable, Hashable {
+    var id: String {
+        if !sourceId.isEmpty { return "\(source):\(sourceId)" }
+        if tmdbId > 0 { return "tmdb:\(tmdbType):\(tmdbId)" }
+        if bgmId > 0 { return "bgm:\(bgmId)" }
+        return "\(source):\(title):\(seasonNumber)"
+    }
+    var bgmId: Int64 = 0
+    var tmdbId: Int64 = 0
+    var tmdbType: String = ""
+    var source: String = "bgm"
+    var sourceId: String = ""
+    var sourceName: String = ""
+    var title: String = ""
+    var originalTitle: String = ""
+    var cover: String = ""
+    var subjectType: Int = 0
+    var relation: String = ""
+    var score: Double? = nil
+    var airDate: String = ""
+    var eps: Int = 0
+    var seasonNumber: Int = 0
+    var seasonLabel: String = ""
+    var isCurrent: Bool = false
+    var remarks: String = ""
+    var summary: String = ""
+    var studio: String = ""
+    var directors: String = ""
+    var actors: String = ""
+
+    static func fromDict(_ o: [String: Any]) -> SeriesRelation? {
+        if jsonBool(o, "isSeason") { return nil }
+        var sr = SeriesRelation()
+        sr.bgmId = jsonInt64(o, "id")
+        sr.tmdbId = jsonInt64(o, "tmdbId")
+        sr.tmdbType = jsonString(o, "tmdbType")
+        sr.source = jsonString(o, "source", fallback: "bgm")
+        sr.sourceId = jsonString(o, "sourceId")
+        sr.sourceName = jsonString(o, "sourceName")
+        sr.title = jsonString(o, "title")
+        sr.originalTitle = jsonString(o, "originalTitle")
+        sr.cover = jsonString(o, "cover")
+        sr.subjectType = jsonInt(o, "subjectType")
+        sr.relation = jsonString(o, "relation")
+        sr.score = jsonDouble(o, "score")
+        sr.airDate = jsonString(o, "airDate")
+        sr.eps = jsonInt(o, "eps")
+        sr.seasonNumber = jsonInt(o, "seasonNumber")
+        sr.seasonLabel = jsonString(o, "seasonLabel")
+        sr.isCurrent = jsonBool(o, "isCurrent")
+        sr.remarks = jsonString(o, "remarks")
+        sr.summary = jsonString(o, "summary")
+        sr.studio = jsonString(o, "studio")
+        sr.directors = jsonString(o, "directors")
+        sr.actors = jsonString(o, "actors")
+        return sr
+    }
+
+    func toMediaItem() -> MediaItem {
+        var m = MediaItem()
+        if source == "vod" {
+            m.source = "vod"
+            m.sourceId = sourceId
+            m.mediaType = "short"
+            m.summary = summary
+            m.studio = studio
+            m.directors = directors
+            m.actors = actors
+        } else if source == "tmdb" {
+            m.source = "tmdb"
+            m.tmdbId = tmdbId
+            m.tmdbType = tmdbType
+            m.mediaType = tmdbType == "movie" ? "movie" : "tv"
+            m.sourceId = "tmdb:\(tmdbType.isEmpty ? "tv" : tmdbType):\(tmdbId)"
+        } else {
+            m.source = "bgm"
+            m.bgmId = bgmId
+            m.sourceId = String(bgmId)
+            m.mediaType = subjectType == 6 ? "movie" : "anime"
+            m.subjectType = subjectType
+        }
+        m.id = m.sourceId
+        m.title = title
+        m.originalTitle = originalTitle
+        m.cover = cover
+        m.score = score
+        m.airDate = airDate
+        m.total = eps
+        return m
+    }
+}
+
+// MARK: - Playback Models
+
+struct PlayEpisode: Identifiable, Hashable {
+    var id: String { "\(label)|\(url)" }
+    var label: String = ""
+    var url: String = ""
+}
+
+struct PlaySourceResult: Identifiable, Hashable {
+    var id: String { uniqueKey }
+    var source: String = ""
+    var sourceName: String = ""
+    var title: String = ""
+    var remarks: String = ""
+    var typeName: String = ""
+    var latencyMs: Int = 0
+    var globalCdn: Bool = false
+    var score: Int = 0
+    var episodes: [PlayEpisode] = []
+
+    var uniqueKey: String {
+        "\(source)|\(title)"
+    }
+
+    var formattedLatency: String {
+        guard latencyMs > 0 else { return "" }
+        if latencyMs < 1000 { return "\(latencyMs)ms" }
+        return String(format: "%.1fs", Double(latencyMs) / 1000.0)
+    }
+
+    var displayName: String {
+        let base = !sourceName.isEmpty ? sourceName : source
+        return base.isEmpty ? "未知线路" : base
+    }
+
+    static func fromDict(_ o: [String: Any], fallbackLatency: Int = 0) -> PlaySourceResult {
+        var r = PlaySourceResult()
+        r.source = jsonString(o, "source")
+        r.sourceName = jsonString(o, "sourceName")
+        r.title = jsonString(o, "title")
+        r.remarks = jsonString(o, "remarks")
+        r.typeName = jsonString(o, "typeName")
+        let lat = jsonInt(o, "latency")
+        r.latencyMs = lat > 0 ? lat : fallbackLatency
+        r.globalCdn = jsonBool(o, "globalCdn")
+        r.score = jsonInt(o, "score")
+
+        var best: [PlayEpisode] = []
+        if let groups = o["groups"] as? [[Any]] {
+            for arr in groups {
+                guard !arr.isEmpty else { continue }
+                var parsed: [PlayEpisode] = []
+                var m3u8Count = 0
+                for (j, raw) in arr.enumerated() {
+                    guard let epObj = raw as? [String: Any] else { continue }
+                    let url = jsonString(epObj, "url")
+                    guard !url.isEmpty else { continue }
+                    let label = jsonString(epObj, "label", fallback: "第\(j + 1)集")
+                    if url.lowercased().contains(".m3u8") { m3u8Count += 1 }
+                    parsed.append(PlayEpisode(label: label, url: url))
+                }
+                if !parsed.isEmpty {
+                    if best.isEmpty || m3u8Count > 0 {
+                        best = parsed
+                        if m3u8Count > 0 { break }
+                    }
+                }
+            }
+        }
+        r.episodes = best
+        return r
+    }
+
+    static func compare(_ a: PlaySourceResult, _ b: PlaySourceResult) -> Bool {
+        let scoreDiff = b.score - a.score
+        if abs(scoreDiff) > 5 { return scoreDiff < 0 }
+        let cdnDiff = (b.globalCdn ? 1 : 0) - (a.globalCdn ? 1 : 0)
+        if cdnDiff != 0 { return cdnDiff < 0 }
+        if scoreDiff != 0 { return scoreDiff < 0 }
+        let epDiff = b.episodes.count - a.episodes.count
+        if epDiff != 0 { return epDiff < 0 }
+        let la = a.latencyMs > 0 ? a.latencyMs : 99999
+        let lb = b.latencyMs > 0 ? b.latencyMs : 99999
+        return la < lb
+    }
+
+    static func resolveSelectedSourceIndex(
+        sources: [PlaySourceResult],
+        userLocked: Bool,
+        lockedKey: String?,
+        resumeSource: String?,
+        currentIdx: Int
+    ) -> Int {
+        guard !sources.isEmpty else { return 0 }
+        let maxIdx = sources.count - 1
+        if userLocked {
+            if let key = lockedKey, !key.isEmpty {
+                if let idx = sources.firstIndex(where: { $0.uniqueKey == key }) {
+                    return idx
+                }
+            }
+            return max(0, min(currentIdx, maxIdx))
+        }
+        if let rs = resumeSource, !rs.isEmpty {
+            if let idx = sources.firstIndex(where: { $0.source == rs }) {
+                return idx
+            }
+        }
+        return max(0, min(currentIdx, maxIdx))
+    }
+
+    static func extractEpisodeNumber(_ label: String) -> Int {
+        let scalars = Array(label.unicodeScalars)
+        var i = 0
+        while i < scalars.count {
+            if scalars[i].value >= 48 && scalars[i].value <= 57 {
+                var end = i + 1
+                while end < scalars.count && scalars[end].value >= 48 && scalars[end].value <= 57 {
+                    end += 1
+                }
+                let digits = String(String.UnicodeScalarView(scalars[i..<end]))
+                if let val = Int(digits), val > 0 {
+                    return val
+                }
+                return -1
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    static func findMatchingEpisodeIndex(eps: [PlayEpisode], targetLabel: String, fallbackIdx: Int) -> Int {
+        guard !eps.isEmpty else { return 0 }
+        let maxIdx = eps.count - 1
+        let trimmed = targetLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            if let exact = eps.firstIndex(where: { $0.label.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed }) {
+                return exact
+            }
+            let targetNum = extractEpisodeNumber(trimmed)
+            if targetNum > 0 {
+                if let byNum = eps.firstIndex(where: { extractEpisodeNumber($0.label) == targetNum }) {
+                    return byNum
+                }
+            }
+        }
+        return max(0, min(fallbackIdx, maxIdx))
+    }
+}
+
+struct PlayProgress: Codable, Hashable {
+    var key: String = ""
+    var source: String = ""
+    var sourceTitle: String = ""
+    var epIndex: Int = 0
+    var epLabel: String = ""
+    var position: Double = 0
+    var duration: Double = 0
+
+    static func fromDict(_ o: [String: Any]?) -> PlayProgress? {
+        guard let o = o else { return nil }
+        return PlayProgress(
+            key: jsonString(o, "key"),
+            source: jsonString(o, "source"),
+            sourceTitle: jsonString(o, "sourceTitle"),
+            epIndex: jsonInt(o, "epIndex"),
+            epLabel: jsonString(o, "epLabel"),
+            position: jsonDouble(o, "position") ?? 0,
+            duration: jsonDouble(o, "duration") ?? 0
+        )
+    }
+}
+
+// MARK: - IPTV Models
+
+struct IptvSource: Identifiable, Codable, Hashable {
+    var id: String
+    var name: String
+    var url: String
+    var updatedAt: Int64 = 0
+
+    static func fromDict(_ o: [String: Any]?) -> IptvSource? {
+        guard let o = o else { return nil }
+        let url = jsonString(o, "url").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return nil }
+        let id = jsonString(o, "id").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = jsonString(o, "name").trimmingCharacters(in: .whitespacesAndNewlines)
+        return IptvSource(
+            id: id.isEmpty ? UUID().uuidString.prefix(8).lowercased() : id,
+            name: name.isEmpty ? "未命名直播源" : name,
+            url: url,
+            updatedAt: jsonInt64(o, "updatedAt")
+        )
+    }
+
+    func toDict() -> [String: Any] {
+        return ["id": id, "name": name, "url": url, "updatedAt": updatedAt]
+    }
+}
+
+struct IptvChannel: Identifiable, Hashable {
+    var id: String { favKey }
+    var name: String
+    var group: String
+    var logo: String
+    var urls: [String]
+
+    var favKey: String {
+        "\(group)|\(name)"
+    }
+}
+
+struct CloudIptvPayload {
+    var sources: [IptvSource] = []
+    var activeId: String = ""
+}

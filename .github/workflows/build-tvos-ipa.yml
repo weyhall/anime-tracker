@@ -1,0 +1,127 @@
+name: Build YunzhongTV tvOS 27 IPA
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tvos-app/**'
+      - '.github/workflows/build-tvos-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tvos-ipa:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27 & verify tvOS 27 SDK
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          CUR_VER=$(xcodebuild -version 2>/dev/null | awk '/Xcode/{print $2}' | head -n1 || true)
+          CUR_MAJOR=${CUR_VER%%.*}
+          if [ -z "$CUR_MAJOR" ] || [ "$CUR_MAJOR" -lt 27 ]; then
+            XCODE_27=$(ls -d /Applications/Xcode_27*.app /Applications/Xcode-27*.app 2>/dev/null | sort -V | tail -n1 || true)
+            if [ -z "$XCODE_27" ]; then
+              echo "::error::Xcode 27+ not found on runner"
+              exit 1
+            fi
+            sudo xcode-select -s "$XCODE_27/Contents/Developer"
+          fi
+          xcodebuild -version
+          SDK_VER=$(xcrun --sdk appletvos --show-sdk-version)
+          echo "tvOS SDK version: $SDK_VER"
+          SDK_MAJOR=${SDK_VER%%.*}
+          if [ -z "$SDK_MAJOR" ] || [ "$SDK_MAJOR" -lt 27 ]; then
+            echo "::error::Expected tvOS SDK >= 27, got $SDK_VER"
+            exit 1
+          fi
+
+      - name: Generate tvOS Brand Assets & Top Shelf images
+        run: |
+          swift tvos-app/scripts/generate_tvos_assets.swift
+          find tvos-app/YunzhongTV/Assets.xcassets -maxdepth 4 | sort
+
+      - name: Run pure-Swift unit tests
+        run: |
+          swiftc \
+            tvos-app/YunzhongTV/Models.swift \
+            tvos-app/YunzhongTV/IptvParser.swift \
+            tvos-app/scripts/run_unit_tests.swift \
+            -o /tmp/tvos_unit_tests
+          /tmp/tvos_unit_tests
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: tvos-app
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned arm64 tvOS 27 Release app
+        run: |
+          xcodebuild \
+            -project tvos-app/YunzhongTV.xcodeproj \
+            -scheme YunzhongTV \
+            -configuration Release \
+            -sdk appletvos \
+            -arch arm64 \
+            -derivedDataPath tvos-app/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Package & verify sideloadable tvOS IPA
+        run: |
+          TVOS_VERSION=$(grep -m1 'MARKETING_VERSION:' tvos-app/project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "TVOS_VERSION=$TVOS_VERSION" >> "$GITHUB_ENV"
+          APP_PATH="tvos-app/build/Build/Products/Release-appletvos/YunzhongTV.app"
+          test -d "$APP_PATH"
+          lipo -info "$APP_PATH/YunzhongTV"
+          vtool -show-build "$APP_PATH/YunzhongTV"
+          ls -lh "$APP_PATH"
+          rm -rf build_tvos_ipa dist
+          mkdir -p build_tvos_ipa/Payload dist
+          cp -R "$APP_PATH" build_tvos_ipa/Payload/
+          IPA_NAME="yunzhong-tv-v${TVOS_VERSION}-tvos27.ipa"
+          (cd build_tvos_ipa && zip -qry "../dist/${IPA_NAME}" Payload)
+          ls -lh "dist/${IPA_NAME}"
+          unzip -l "dist/${IPA_NAME}" | head -n 40
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload tvOS IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yunzhong-tv-v${{ env.TVOS_VERSION }}-tvos27
+          path: dist/${{ env.IPA_NAME }}
+          if-no-files-found: error
+
+      - name: Publish versioned tvOS IPA to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tvos-v${{ env.TVOS_VERSION }}
+          name: "云中TV tvOS 27 Apple TV 版 v${{ env.TVOS_VERSION }} (.ipa)"
+          body: |
+            云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
+
+            ### v1.0.0 核心特性
+            - **tvOS 27 原生 Liquid Glass 与侧边栏架构**：采用 `.tabViewStyle(.sidebarAdaptable)` 与 `.glassEffect` 曜石深色视觉，统一 8 项主入口（`热门番剧 / 热门电影 / 热门剧集 / 热门短剧 / 放送日历 / IPTV 直播 / 搜索影视 / 账号与设置`）
+            - **2:3 竖版海报与全链路影视功能**：完整覆盖发现分类浏览与自动分页、放送日历（支持「仅看我在追」与 TMDB 待播）、全网搜索与搜索历史、相关系列/分季跳转、收藏与状态/集数进度同步
+            - **SSE 实时流式搜源 + 原生 AVKit 播放**：实时并发搜源与延迟/CDN 徽章显示，保留用户手动锁定线路；播放时自动续播、自动跳过片头/片尾、自动连播下一集，并支持按集数编号精确跨源换线（如 `第171集` ↔ `第0171集`）
+            - **IPTV 直播与账号云同步**：对接 `/api/iptv/sources` 与 `/api/iptv/proxy`，网页端添加或编辑的 M3U / `#genre#` TXT 直播源登录同账号自动同步，支持分组、收藏、多线路自动回退切换
+            - **「账号与设置」控制中心**：顶部集成「我的片单」四宫格（追番/电影/剧集/短剧），内置服务器 `/api/health` 测速连通、登录并同步、电视端修改密码、全局跳片头/片尾、管理直播源与缓存清理
+            - **Apple TV 专属 Layered Icon & Top Shelf 横幅**：自动生成 `400×240` / `800×480` 分层视差图标及 `1920×720` / `2320×720` Top Shelf 封面图
+
+            ### 安装与侧载方式
+            - **Xcode / iOS App Signer / Sideloadly / 轻松签（Apple TV 侧载）**：使用个人 Apple ID 或开发者签名证书对 `yunzhong-tv-v${{ env.TVOS_VERSION }}-tvos27.ipa` 重签名后通过 Xcode Devices 或无线配对安装至 Apple TV（Bundle ID：`com.weyhall.yunzhongtv.tvos`）
+          files: dist/${{ env.IPA_NAME }}
+          fail_on_unmatched_files: true

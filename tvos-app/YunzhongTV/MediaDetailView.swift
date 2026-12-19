@@ -1,0 +1,487 @@
+import SwiftUI
+
+struct MediaDetailView: View {
+    let initialItem: MediaItem
+    @EnvironmentObject private var store: AppStore
+
+    @State private var item: MediaItem
+    @State private var seriesRelations: [SeriesRelation] = []
+    @State private var sources: [PlaySourceResult] = []
+    @State private var selectedSourceIdx: Int = 0
+    @State private var userLockedSource: Bool = false
+    @State private var lockedSourceKey: String? = nil
+    @State private var resumeProgress: PlayProgress? = nil
+    @State private var searchStatusText: String = "正在搜索播放线路..."
+    @State private var isSearchingSources: Bool = false
+    @State private var streamTask: Task<Void, Never>? = nil
+    @State private var activePlayerLaunch: VodLaunchPayload? = nil
+    @State private var statusMessage: String? = nil
+
+    private let episodeColumns = Array(repeating: GridItem(.flexible(), spacing: 18), count: 6)
+    private let collectStatuses = ["想看", "在追", "已看完", "搁置"]
+
+    init(initialItem: MediaItem) {
+        self.initialItem = initialItem
+        _item = State(initialValue: initialItem)
+    }
+
+    private var activeSource: PlaySourceResult? {
+        guard sources.indices.contains(selectedSourceIdx) else { return sources.first }
+        return sources[selectedSourceIdx]
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 32) {
+                heroSection
+
+                if let msg = statusMessage {
+                    Text(msg)
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 10)
+                        .tvGlassCapsule(selected: true)
+                }
+
+                if !seriesRelations.isEmpty {
+                    seriesSection
+                }
+
+                sourcesAndEpisodesSection
+            }
+            .padding(.horizontal, 52)
+            .padding(.vertical, 36)
+        }
+        .background(AppTheme.bgGradient.ignoresSafeArea())
+        .navigationDestination(for: MediaItem.self) { next in
+            MediaDetailView(initialItem: next)
+        }
+        .fullScreenCover(item: $activePlayerLaunch) { payload in
+            VodPlayerView(
+                mediaItem: item,
+                sources: sources,
+                initialSourceIndex: payload.sourceIndex,
+                initialEpisodeIndex: payload.episodeIndex,
+                initialPosition: payload.startPosition
+            ) { finalSourceIdx, finalEpIdx, finalPos, finalDur in
+                selectedSourceIdx = finalSourceIdx
+                if sources.indices.contains(finalSourceIdx) {
+                    userLockedSource = true
+                    lockedSourceKey = sources[finalSourceIdx].uniqueKey
+                    let sr = sources[finalSourceIdx]
+                    let epLabel = sr.episodes.indices.contains(finalEpIdx) ? sr.episodes[finalEpIdx].label : ""
+                    resumeProgress = PlayProgress(
+                        key: item.progressKey,
+                        source: sr.source,
+                        sourceTitle: sr.title,
+                        epIndex: finalEpIdx,
+                        epLabel: epLabel,
+                        position: finalPos,
+                        duration: finalDur
+                    )
+                }
+            }
+        }
+        .task {
+            await loadAll(refreshSources: false)
+        }
+        .onDisappear {
+            streamTask?.cancel()
+        }
+    }
+
+    // MARK: - Hero Section
+
+    private var heroSection: some View {
+        HStack(alignment: .top, spacing: 40) {
+            RemotePosterView(rawUrl: item.cover, cornerRadius: 20)
+                .frame(width: 280)
+                .shadow(color: .black.opacity(0.45), radius: 22, y: 12)
+
+            VStack(alignment: .leading, spacing: 16) {
+                Text(item.title.isEmpty ? "未命名作品" : item.title)
+                    .font(.system(size: 46, weight: .bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(2)
+
+                if !item.originalTitle.isEmpty && item.originalTitle != item.title {
+                    Text(item.originalTitle)
+                        .font(.system(size: 24))
+                        .foregroundStyle(AppTheme.textMuted)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 16) {
+                    if let sc = item.displayScore {
+                        Text(String(format: "★ %.1f", sc))
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(AppTheme.gold)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(AppTheme.surfaceSoft))
+                    }
+                    if !item.airDate.isEmpty {
+                        Text(item.airDate)
+                            .font(.system(size: 22))
+                            .foregroundStyle(AppTheme.textMuted)
+                    }
+                    if item.total > 0 {
+                        Text("共 \(item.total) 集")
+                            .font(.system(size: 22))
+                            .foregroundStyle(AppTheme.textMuted)
+                    }
+                    if item.isSaved {
+                        Text("已收藏 · \(item.status)")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                }
+
+                if !item.studio.isEmpty || !item.directors.isEmpty || !item.actors.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !item.studio.isEmpty {
+                            Text("制作：\(item.studio)")
+                                .font(.system(size: 21))
+                                .foregroundStyle(AppTheme.textMuted)
+                        }
+                        if !item.directors.isEmpty {
+                            Text("导演：\(item.directors)")
+                                .font(.system(size: 21))
+                                .foregroundStyle(AppTheme.textMuted)
+                        }
+                        if !item.actors.isEmpty {
+                            Text("主演：\(item.actors)")
+                                .font(.system(size: 21))
+                                .foregroundStyle(AppTheme.textMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Text(item.summary.isEmpty ? "暂无简介" : item.summary)
+                    .font(.system(size: 23))
+                    .foregroundStyle(AppTheme.textPrimary.opacity(0.86))
+                    .lineLimit(4)
+                    .lineSpacing(6)
+
+                HStack(spacing: 18) {
+                    Button {
+                        startPrimaryPlayback()
+                    } label: {
+                        Label(primaryPlayButtonTitle, systemImage: "play.fill")
+                    }
+                    .buttonStyle(GlassActionButtonStyle(prominent: true))
+                    .disabled(sources.isEmpty)
+
+                    Button {
+                        Task { await cycleCollectOrStatus() }
+                    } label: {
+                        Label(item.isSaved ? "状态：\(item.status)" : "加入片单", systemImage: item.isSaved ? "checkmark.circle.fill" : "plus.circle")
+                    }
+                    .buttonStyle(GlassActionButtonStyle())
+
+                    if item.isSaved && item.mediaType != "movie" {
+                        Button {
+                            Task { await incrementWatched() }
+                        } label: {
+                            Label("+1 集 (\(item.watched)/\(item.total))", systemImage: "plus")
+                        }
+                        .buttonStyle(GlassActionButtonStyle())
+                    }
+
+                    Button {
+                        startStreamSearch(refresh: true)
+                    } label: {
+                        Label("刷新线路", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(GlassActionButtonStyle())
+                }
+                .padding(.top, 8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(32)
+        .tvGlassSurface(cornerRadius: 28)
+    }
+
+    private var primaryPlayButtonTitle: String {
+        guard let sr = activeSource else {
+            return isSearchingSources ? "搜源中..." : "暂无播放源"
+        }
+        if let rp = resumeProgress, rp.source == sr.source || userLockedSource {
+            let epIdx = PlaySourceResult.findMatchingEpisodeIndex(
+                eps: sr.episodes,
+                targetLabel: rp.epLabel,
+                fallbackIdx: rp.epIndex
+            )
+            let label = sr.episodes.indices.contains(epIdx) ? sr.episodes[epIdx].label : "第\(epIdx + 1)集"
+            return "继续播放 · \(sr.displayName) · \(label)"
+        }
+        let firstEp = sr.episodes.first?.label ?? "第1集"
+        return "立即播放 · \(sr.displayName) · \(firstEp)"
+    }
+
+    // MARK: - Series Relations
+
+    private var seriesSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("相关系列 / 分季")
+                .font(.system(size: 30, weight: .bold))
+                .foregroundStyle(AppTheme.textPrimary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 24) {
+                    ForEach(seriesRelations) { rel in
+                        NavigationLink(value: rel.toMediaItem()) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                RemotePosterView(rawUrl: rel.cover, cornerRadius: 14)
+                                    .frame(width: 170)
+                                Text(rel.title)
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .lineLimit(1)
+                                    .frame(width: 170, alignment: .leading)
+                                Text(rel.isCurrent ? "当前作品" : (!rel.relation.isEmpty ? rel.relation : rel.seasonLabel))
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(rel.isCurrent ? AppTheme.accent : AppTheme.textMuted)
+                                    .lineLimit(1)
+                            }
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 18).fill(AppTheme.surface))
+                        }
+                        .buttonStyle(.card)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+        }
+    }
+
+    // MARK: - Sources & Episodes
+
+    private var sourcesAndEpisodesSection: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack {
+                Text("播放线路")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Text(searchStatusText)
+                    .font(.system(size: 21))
+                    .foregroundStyle(AppTheme.textMuted)
+                if isSearchingSources {
+                    ProgressView().tint(AppTheme.accent)
+                }
+            }
+
+            if !sources.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(Array(sources.enumerated()), id: \.element.id) { idx, sr in
+                            let lat = sr.formattedLatency
+                            let badge = [
+                                "\(sr.episodes.count)集",
+                                sr.globalCdn ? "CDN" : "",
+                                lat
+                            ].filter { !$0.isEmpty }.joined(separator: " · ")
+
+                            Button {
+                                selectedSourceIdx = idx
+                                userLockedSource = true
+                                lockedSourceKey = sr.uniqueKey
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(sr.displayName)
+                                        .font(.system(size: 22, weight: .semibold))
+                                    Text(badge)
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(idx == selectedSourceIdx ? Color.white.opacity(0.9) : AppTheme.textMuted)
+                                }
+                            }
+                            .buttonStyle(FilterPillButtonStyle(selected: idx == selectedSourceIdx))
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+
+                if let sr = activeSource {
+                    Text("选集（\(sr.displayName) · 共 \(sr.episodes.count) 集）")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .padding(.top, 6)
+
+                    LazyVGrid(columns: episodeColumns, spacing: 18) {
+                        ForEach(Array(sr.episodes.enumerated()), id: \.element.id) { epIdx, ep in
+                            let isResumeEp = resumeProgress.map {
+                                ($0.source == sr.source || userLockedSource) &&
+                                PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: $0.epLabel, fallbackIdx: $0.epIndex) == epIdx
+                            } ?? false
+
+                            Button {
+                                let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
+                                activePlayerLaunch = VodLaunchPayload(
+                                    sourceIndex: selectedSourceIdx,
+                                    episodeIndex: epIdx,
+                                    startPosition: startPos
+                                )
+                            } label: {
+                                Text(ep.label)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(FilterPillButtonStyle(selected: isResumeEp))
+                        }
+                    }
+                }
+            } else if !isSearchingSources {
+                emptyStateView(icon: "play.slash", message: "暂未搜到可用播放线路，可点击上方「刷新线路」重试", retry: nil)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func loadAll(refreshSources: Bool) async {
+        async let detailTask: MediaItem? = (!item.isSaved && !item.discoverKey.isEmpty)
+            ? (try? await ApiClient.shared.fetchDiscoverDetail(kind: item.mediaType, id: item.discoverKey))
+            : nil
+        async let seriesTask = (try? await ApiClient.shared.fetchSeries(for: item)) ?? []
+        async let progressTask = ApiClient.shared.fetchPlayProgress(key: item.progressKey)
+
+        if let detailed = await detailTask {
+            if item.summary.isEmpty { item.summary = detailed.summary }
+            if item.studio.isEmpty { item.studio = detailed.studio }
+            if item.directors.isEmpty { item.directors = detailed.directors }
+            if item.actors.isEmpty { item.actors = detailed.actors }
+            if item.cover.isEmpty { item.cover = detailed.cover }
+            if item.total == 0 { item.total = detailed.total }
+            if item.score == nil { item.score = detailed.score }
+        }
+        seriesRelations = await seriesTask
+        resumeProgress = await progressTask
+
+        startStreamSearch(refresh: refreshSources)
+    }
+
+    private func startStreamSearch(refresh: Bool) {
+        streamTask?.cancel()
+        sources = []
+        isSearchingSources = true
+        searchStatusText = "正在流式搜源..."
+
+        let kw = item.title
+        let mt = item.mediaType
+        streamTask = Task {
+            let stream = ApiClient.shared.streamPlaySources(kw: kw, mediaType: mt, refresh: refresh)
+            for await ev in stream {
+                if Task.isCancelled { break }
+                switch ev {
+                case .start(let total, let cached):
+                    searchStatusText = cached ? "已命中缓存线路" : "正在并发搜源 (0/\(total))..."
+                case .batch(let batch, let completed, let total):
+                    mergeSources(batch)
+                    searchStatusText = "已找到 \(sources.count) 路 (\(completed)/\(max(total, completed)))"
+                case .progress(let completed, let total):
+                    searchStatusText = "已找到 \(sources.count) 路 (\(completed)/\(max(total, completed)))"
+                case .complete:
+                    isSearchingSources = false
+                    searchStatusText = sources.isEmpty ? "未找到可用线路" : "共 \(sources.count) 路可用线路"
+                case .error(let msg):
+                    isSearchingSources = false
+                    searchStatusText = "搜源异常：\(msg)"
+                }
+            }
+            isSearchingSources = false
+        }
+    }
+
+    private func mergeSources(_ batch: [PlaySourceResult]) {
+        guard !batch.isEmpty else { return }
+        var map: [String: PlaySourceResult] = [:]
+        for sr in sources { map[sr.uniqueKey] = sr }
+        for sr in batch {
+            if let old = map[sr.uniqueKey] {
+                if sr.episodes.count >= old.episodes.count {
+                    map[sr.uniqueKey] = sr
+                }
+            } else {
+                map[sr.uniqueKey] = sr
+            }
+        }
+        let sorted = Array(map.values).sorted(by: PlaySourceResult.compare)
+        let nextIdx = PlaySourceResult.resolveSelectedSourceIndex(
+            sources: sorted,
+            userLocked: userLockedSource,
+            lockedKey: lockedSourceKey,
+            resumeSource: resumeProgress?.source,
+            currentIdx: selectedSourceIdx
+        )
+        sources = sorted
+        selectedSourceIdx = nextIdx
+    }
+
+    private func startPrimaryPlayback() {
+        guard let sr = activeSource, !sr.episodes.isEmpty else { return }
+        var epIdx = 0
+        var startPos: Double = 0
+        if let rp = resumeProgress {
+            epIdx = PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: rp.epLabel, fallbackIdx: rp.epIndex)
+            if rp.source == sr.source && rp.position > 5 {
+                startPos = rp.position
+            }
+        }
+        activePlayerLaunch = VodLaunchPayload(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
+    }
+
+    private func cycleCollectOrStatus() async {
+        guard store.isLoggedIn else {
+            showTransientStatus("请先到「账号与设置」登录账号")
+            return
+        }
+        do {
+            if !item.isSaved {
+                let saved = try await ApiClient.shared.collectItem(item, status: "在追")
+                item = saved
+                showTransientStatus("已加入我的片单（在追）")
+            } else {
+                let curIdx = collectStatuses.firstIndex(of: item.status) ?? 0
+                let nextStatus = collectStatuses[(curIdx + 1) % collectStatuses.count]
+                let updated = try await ApiClient.shared.updateSavedItem(id: item.id, patch: ["status": nextStatus])
+                item = updated
+                showTransientStatus("状态已更新为：\(nextStatus)")
+            }
+        } catch {
+            showTransientStatus("操作失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func incrementWatched() async {
+        guard item.isSaved else { return }
+        let nextWatched = item.total > 0 ? min(item.total, item.watched + 1) : (item.watched + 1)
+        var patch: [String: Any] = ["watched": nextWatched]
+        if item.total > 0 && nextWatched >= item.total {
+            patch["status"] = "已看完"
+        }
+        do {
+            item = try await ApiClient.shared.updateSavedItem(id: item.id, patch: patch)
+            showTransientStatus("进度已更新至 \(item.watched)/\(item.total)")
+        } catch {
+            showTransientStatus("更新失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func showTransientStatus(_ msg: String) {
+        statusMessage = msg
+        Task {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if statusMessage == msg { statusMessage = nil }
+        }
+    }
+}
+
+struct VodLaunchPayload: Identifiable {
+    let id = UUID()
+    let sourceIndex: Int
+    let episodeIndex: Int
+    let startPosition: Double
+}
