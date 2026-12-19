@@ -116,6 +116,8 @@ struct DiscoverView: View {
     @State private var isLoading: Bool = false
     @State private var hasMore: Bool = false
     @State private var errorMessage: String? = nil
+    @State private var loadTask: Task<Void, Never>? = nil
+    @State private var loadGeneration: Int = 0
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 30), count: 5)
     private let pageSize = 30
@@ -142,7 +144,7 @@ struct DiscoverView: View {
                     }
                     Spacer()
                     Button {
-                        Task { await loadInitial(refresh: true) }
+                        triggerInitialLoad(refresh: true)
                     } label: {
                         Label("刷新", systemImage: "arrow.clockwise")
                     }
@@ -155,7 +157,7 @@ struct DiscoverView: View {
                             Button(sub.label) {
                                 guard activeCollection != sub.key else { return }
                                 activeCollection = sub.key
-                                Task { await loadInitial(refresh: false) }
+                                triggerInitialLoad(refresh: false)
                             }
                             .buttonStyle(FilterPillButtonStyle(selected: activeCollection == sub.key))
                         }
@@ -165,13 +167,13 @@ struct DiscoverView: View {
 
                 if let err = errorMessage, items.isEmpty {
                     emptyStateView(icon: "wifi.exclamationmark", message: "加载失败：\(err)") {
-                        Task { await loadInitial(refresh: true) }
+                        triggerInitialLoad(refresh: true)
                     }
                 } else if isLoading && items.isEmpty {
                     loadingView("正在加载 \(activeLabel)...")
                 } else if items.isEmpty {
                     emptyStateView(icon: "tray", message: "暂无内容") {
-                        Task { await loadInitial(refresh: true) }
+                        triggerInitialLoad(refresh: true)
                     }
                 } else {
                     LazyVGrid(columns: columns, spacing: 34) {
@@ -182,7 +184,8 @@ struct DiscoverView: View {
                             .buttonStyle(.card)
                             .onAppear {
                                 if index >= items.count - 10 && hasMore && !isLoading {
-                                    Task { await loadMore(refresh: false) }
+                                    let gen = loadGeneration
+                                    Task { await loadMore(refresh: false, generation: gen) }
                                 }
                             }
                         }
@@ -192,7 +195,8 @@ struct DiscoverView: View {
                         HStack {
                             Spacer()
                             Button {
-                                Task { await loadMore(refresh: false) }
+                                let gen = loadGeneration
+                                Task { await loadMore(refresh: false, generation: gen) }
                             } label: {
                                 Text(isLoading ? "加载中..." : "加载更多")
                             }
@@ -214,26 +218,36 @@ struct DiscoverView: View {
         .task {
             if activeCollection.isEmpty {
                 activeCollection = channel.subCollections.first?.key ?? ""
-                await loadInitial(refresh: false)
+                triggerInitialLoad(refresh: false)
             }
         }
     }
 
-    private func loadInitial(refresh: Bool) async {
+    private func triggerInitialLoad(refresh: Bool) {
+        loadTask?.cancel()
+        loadGeneration += 1
+        let gen = loadGeneration
         items = []
         nextStart = 0
         totalCount = 0
         hasMore = true
+        isLoading = false
         errorMessage = nil
-        await loadMore(refresh: refresh, autoChain: true)
+        loadTask = Task {
+            await loadMore(refresh: refresh, autoChain: true, generation: gen)
+        }
     }
 
-    private func loadMore(refresh: Bool, autoChain: Bool = false) async {
-        guard !isLoading, hasMore else { return }
+    private func loadMore(refresh: Bool, autoChain: Bool = false, generation: Int) async {
+        guard generation == loadGeneration, !isLoading, hasMore else { return }
         isLoading = true
         let col = activeCollection
         let start = nextStart
-        defer { isLoading = false }
+        defer {
+            if generation == loadGeneration {
+                isLoading = false
+            }
+        }
 
         do {
             let page = try await ApiClient.shared.fetchDiscoverList(
@@ -242,7 +256,7 @@ struct DiscoverView: View {
                 count: pageSize,
                 refresh: refresh
             )
-            guard col == activeCollection else { return }
+            guard !Task.isCancelled, generation == loadGeneration, col == activeCollection else { return }
             var seen = Set(items.map { $0.discoverKey })
             for m in page.items {
                 let k = m.discoverKey
@@ -256,10 +270,13 @@ struct DiscoverView: View {
 
             if autoChain && hasMore && items.count < 60 {
                 isLoading = false
-                await loadMore(refresh: false, autoChain: false)
+                await loadMore(refresh: false, autoChain: false, generation: generation)
             }
         } catch {
-            if items.isEmpty { errorMessage = error.localizedDescription }
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            if generation == loadGeneration && items.isEmpty {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }
@@ -368,6 +385,7 @@ struct CalendarView: View {
                 selectedWeekday = p.todayWeekday
             }
         } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -383,6 +401,8 @@ struct SearchView: View {
     @State private var isLoading: Bool = false
     @State private var hasSearched: Bool = false
     @State private var errorMessage: String? = nil
+    @State private var searchTask: Task<Void, Never>? = nil
+    @State private var searchGeneration: Int = 0
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 30), count: 5)
     private let channels: [(key: String, label: String)] = [
@@ -403,12 +423,12 @@ struct SearchView: View {
                     TextField("输入番剧 / 电影 / 剧集 / 短剧名称", text: $query)
                         .submitLabel(.search)
                         .onSubmit {
-                            Task { await performSearch() }
+                            triggerSearch()
                         }
                         .frame(maxWidth: 780)
 
                     Button {
-                        Task { await performSearch() }
+                        triggerSearch()
                     } label: {
                         Label("搜索", systemImage: "magnifyingglass")
                     }
@@ -420,7 +440,7 @@ struct SearchView: View {
                         Button(ch.label) {
                             channel = ch.key
                             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                                Task { await performSearch() }
+                                triggerSearch()
                             }
                         }
                         .buttonStyle(FilterPillButtonStyle(selected: channel == ch.key))
@@ -444,7 +464,7 @@ struct SearchView: View {
                                 ForEach(store.searchHistory, id: \.self) { hist in
                                     Button(hist) {
                                         query = hist
-                                        Task { await performSearch() }
+                                        triggerSearch()
                                     }
                                     .buttonStyle(FilterPillButtonStyle(selected: false))
                                 }
@@ -480,19 +500,38 @@ struct SearchView: View {
         }
     }
 
-    private func performSearch() async {
+    private func triggerSearch() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        searchTask?.cancel()
+        searchGeneration += 1
+        let gen = searchGeneration
+        let targetChannel = channel
         store.recordSearchHistory(q)
         isLoading = true
         hasSearched = true
         errorMessage = nil
-        defer { isLoading = false }
+        searchTask = Task {
+            await performSearch(keyword: q, mediaType: targetChannel, generation: gen)
+        }
+    }
+
+    private func performSearch(keyword q: String, mediaType: String, generation: Int) async {
+        defer {
+            if generation == searchGeneration {
+                isLoading = false
+            }
+        }
         do {
-            results = try await ApiClient.shared.searchMedia(keyword: q, mediaType: channel)
+            let fetched = try await ApiClient.shared.searchMedia(keyword: q, mediaType: mediaType)
+            guard !Task.isCancelled, generation == searchGeneration else { return }
+            results = fetched
         } catch {
-            results = []
-            errorMessage = error.localizedDescription
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            if generation == searchGeneration {
+                results = []
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }
@@ -501,11 +540,18 @@ struct SearchView: View {
 
 struct MyLibraryView: View {
     @EnvironmentObject private var store: AppStore
-    @State var mediaType: String
+    let initialMediaType: String
+    @State private var mediaType: String
+    @State private var hasLoadedOnce: Bool = false
     @State private var allItems: [MediaItem] = []
     @State private var statusFilter: String = "全部"
     @State private var isLoading: Bool = false
     @State private var errorMessage: String? = nil
+
+    init(initialMediaType: String) {
+        self.initialMediaType = initialMediaType
+        _mediaType = State(initialValue: initialMediaType)
+    }
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 30), count: 5)
     private let categories: [(key: String, label: String)] = [
@@ -534,7 +580,7 @@ struct MyLibraryView: View {
                         .foregroundStyle(AppTheme.textPrimary)
                     Spacer()
                     Button {
-                        Task { await load() }
+                        Task { await load(showSpinner: allItems.isEmpty) }
                     } label: {
                         Label("刷新", systemImage: "arrow.clockwise")
                     }
@@ -548,7 +594,8 @@ struct MyLibraryView: View {
                             guard mediaType != cat.key else { return }
                             mediaType = cat.key
                             statusFilter = "全部"
-                            Task { await load() }
+                            allItems = []
+                            Task { await load(showSpinner: true) }
                         }
                         .buttonStyle(FilterPillButtonStyle(selected: mediaType == cat.key))
                     }
@@ -569,7 +616,7 @@ struct MyLibraryView: View {
                     loadingView("正在同步云端片单...")
                 } else if let err = errorMessage {
                     emptyStateView(icon: "exclamationmark.triangle", message: "加载失败：\(err)") {
-                        Task { await load() }
+                        Task { await load(showSpinner: true) }
                     }
                 } else if filteredItems.isEmpty {
                     emptyStateView(icon: "bookmark", message: "当前分类暂无作品，可在发现或搜索中添加", retry: nil)
@@ -588,21 +635,33 @@ struct MyLibraryView: View {
             .padding(.vertical, 36)
         }
         .background(AppTheme.bgGradient.ignoresSafeArea())
-        .navigationDestination(for: MediaItem.self) { item in
-            MediaDetailView(initialItem: item)
+        .task {
+            await load(showSpinner: !hasLoadedOnce)
+            hasLoadedOnce = true
         }
-        .task { await load() }
     }
 
-    private func load() async {
-        isLoading = true
+    private func load(showSpinner: Bool) async {
+        let requestedType = mediaType
+        let shouldShowSpinner = showSpinner || allItems.isEmpty
+        if shouldShowSpinner {
+            isLoading = true
+        }
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if shouldShowSpinner {
+                isLoading = false
+            }
+        }
         do {
-            allItems = try await ApiClient.shared.fetchMyItems(mediaType: mediaType)
+            let fetched = try await ApiClient.shared.fetchMyItems(mediaType: requestedType)
+            guard !Task.isCancelled, requestedType == mediaType else { return }
+            allItems = fetched
         } catch {
-            allItems = []
-            errorMessage = error.localizedDescription
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            if allItems.isEmpty {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

@@ -52,9 +52,7 @@ struct RootView: View {
                 }
             }
             Tab("账号与设置", systemImage: "person.crop.circle") {
-                NavigationStack {
-                    SettingsView()
-                }
+                SettingsView()
             }
         }
         .tabViewStyle(.sidebarAdaptable)

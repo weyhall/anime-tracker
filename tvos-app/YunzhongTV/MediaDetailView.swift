@@ -16,6 +16,9 @@ struct MediaDetailView: View {
     @State private var streamTask: Task<Void, Never>? = nil
     @State private var activePlayerLaunch: VodLaunchPayload? = nil
     @State private var statusMessage: String? = nil
+    @State private var hasLoadedInitial: Bool = false
+    @State private var selectedEpisodeChunk: Int = 0
+    @State private var reverseEpisodes: Bool = false
 
     private let episodeColumns = Array(repeating: GridItem(.flexible(), spacing: 18), count: 6)
     private let collectStatuses = ["想看", "在追", "已看完", "搁置"]
@@ -54,9 +57,6 @@ struct MediaDetailView: View {
             .padding(.vertical, 36)
         }
         .background(AppTheme.bgGradient.ignoresSafeArea())
-        .navigationDestination(for: MediaItem.self) { next in
-            MediaDetailView(initialItem: next)
-        }
         .fullScreenCover(item: $activePlayerLaunch) { payload in
             VodPlayerView(
                 mediaItem: item,
@@ -80,10 +80,13 @@ struct MediaDetailView: View {
                         position: finalPos,
                         duration: finalDur
                     )
+                    syncEpisodeChunkToResume()
                 }
             }
         }
         .task {
+            guard !hasLoadedInitial else { return }
+            hasLoadedInitial = true
             await loadAll(refreshSources: false)
         }
         .onDisappear {
@@ -233,24 +236,37 @@ struct MediaDetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 24) {
                     ForEach(seriesRelations) { rel in
-                        NavigationLink(value: rel.toMediaItem()) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                RemotePosterView(rawUrl: rel.cover, cornerRadius: 14)
-                                    .frame(width: 170)
-                                Text(rel.title)
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                    .lineLimit(1)
-                                    .frame(width: 170, alignment: .leading)
-                                Text(rel.isCurrent ? "当前作品" : (!rel.relation.isEmpty ? rel.relation : rel.seasonLabel))
-                                    .font(.system(size: 17))
-                                    .foregroundStyle(rel.isCurrent ? AppTheme.accent : AppTheme.textMuted)
-                                    .lineLimit(1)
-                            }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 18).fill(AppTheme.surface))
+                        let cardContent = VStack(alignment: .leading, spacing: 8) {
+                            RemotePosterView(rawUrl: rel.cover, cornerRadius: 14)
+                                .frame(width: 170)
+                            Text(rel.title)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+                                .frame(width: 170, alignment: .leading)
+                            Text(rel.isCurrent ? "当前作品" : (!rel.relation.isEmpty ? rel.relation : rel.seasonLabel))
+                                .font(.system(size: 17))
+                                .foregroundStyle(rel.isCurrent ? AppTheme.accent : AppTheme.textMuted)
+                                .lineLimit(1)
                         }
-                        .buttonStyle(.card)
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18)
+                                .fill(AppTheme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 18)
+                                        .stroke(rel.isCurrent ? AppTheme.accent.opacity(0.65) : .clear, lineWidth: 2)
+                                )
+                        )
+
+                        if rel.isCurrent {
+                            Button {} label: { cardContent }
+                                .buttonStyle(.card)
+                                .disabled(true)
+                        } else {
+                            NavigationLink(value: rel.toMediaItem()) { cardContent }
+                                .buttonStyle(.card)
+                        }
                     }
                 }
                 .padding(.vertical, 8)
@@ -289,6 +305,7 @@ struct MediaDetailView: View {
                                 selectedSourceIdx = idx
                                 userLockedSource = true
                                 lockedSourceKey = sr.uniqueKey
+                                syncEpisodeChunkToResume()
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(sr.displayName)
@@ -305,13 +322,43 @@ struct MediaDetailView: View {
                 }
 
                 if let sr = activeSource {
-                    Text("选集（\(sr.displayName) · 共 \(sr.episodes.count) 集）")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .padding(.top, 6)
+                    let chunks = sr.episodes.count > 48
+                        ? PlaySourceResult.buildEpisodeChunks(total: sr.episodes.count, chunkSize: 50)
+                        : []
+                    let safeChunkIdx = chunks.isEmpty ? 0 : max(0, min(selectedEpisodeChunk, chunks.count - 1))
+                    let rangeStart = chunks.isEmpty ? 0 : chunks[safeChunkIdx].startIndex
+                    let rangeEnd = chunks.isEmpty ? sr.episodes.count : chunks[safeChunkIdx].endIndex
+                    let basePairs = (rangeStart..<rangeEnd).map { idx in (idx, sr.episodes[idx]) }
+                    let visiblePairs = reverseEpisodes ? Array(basePairs.reversed()) : basePairs
+
+                    HStack {
+                        Text("选集（\(sr.displayName) · 共 \(sr.episodes.count) 集）")
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Spacer()
+                        Button(reverseEpisodes ? "倒序" : "正序") {
+                            reverseEpisodes.toggle()
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: reverseEpisodes))
+                    }
+                    .padding(.top, 6)
+
+                    if !chunks.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(chunks) { chunk in
+                                    Button(chunk.label) {
+                                        selectedEpisodeChunk = chunk.id
+                                    }
+                                    .buttonStyle(FilterPillButtonStyle(selected: chunk.id == safeChunkIdx))
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
 
                     LazyVGrid(columns: episodeColumns, spacing: 18) {
-                        ForEach(Array(sr.episodes.enumerated()), id: \.element.id) { epIdx, ep in
+                        ForEach(visiblePairs, id: \.0) { epIdx, ep in
                             let isResumeEp = resumeProgress.map {
                                 ($0.source == sr.source || userLockedSource) &&
                                 PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: $0.epLabel, fallbackIdx: $0.epIndex) == epIdx
@@ -342,6 +389,9 @@ struct MediaDetailView: View {
     // MARK: - Actions
 
     private func loadAll(refreshSources: Bool) async {
+        // Start SSE stream search immediately in parallel with metadata/progress requests.
+        startStreamSearch(refresh: refreshSources)
+
         async let detailTask: MediaItem? = (!item.isSaved && !item.discoverKey.isEmpty)
             ? (try? await ApiClient.shared.fetchDiscoverDetail(kind: item.mediaType, id: item.discoverKey))
             : nil
@@ -358,9 +408,36 @@ struct MediaDetailView: View {
             if item.score == nil { item.score = detailed.score }
         }
         seriesRelations = await seriesTask
-        resumeProgress = await progressTask
+        let loadedProgress = await progressTask
+        resumeProgress = loadedProgress
+        if !userLockedSource && !sources.isEmpty {
+            selectedSourceIdx = PlaySourceResult.resolveSelectedSourceIndex(
+                sources: sources,
+                userLocked: userLockedSource,
+                lockedKey: lockedSourceKey,
+                resumeSource: loadedProgress?.source,
+                currentIdx: selectedSourceIdx
+            )
+        }
+        syncEpisodeChunkToResume()
+    }
 
-        startStreamSearch(refresh: refreshSources)
+    private func syncEpisodeChunkToResume() {
+        guard let sr = activeSource, sr.episodes.count > 48 else {
+            selectedEpisodeChunk = 0
+            return
+        }
+        if let rp = resumeProgress, rp.source == sr.source || userLockedSource {
+            let epIdx = PlaySourceResult.findMatchingEpisodeIndex(
+                eps: sr.episodes,
+                targetLabel: rp.epLabel,
+                fallbackIdx: rp.epIndex
+            )
+            selectedEpisodeChunk = PlaySourceResult.chunkIndex(forEpisodeIndex: epIdx, total: sr.episodes.count, chunkSize: 50)
+        } else {
+            let chunkCount = max(1, (sr.episodes.count + 49) / 50)
+            selectedEpisodeChunk = max(0, min(selectedEpisodeChunk, chunkCount - 1))
+        }
     }
 
     private func startStreamSearch(refresh: Bool) {
@@ -418,6 +495,7 @@ struct MediaDetailView: View {
         )
         sources = sorted
         selectedSourceIdx = nextIdx
+        syncEpisodeChunkToResume()
     }
 
     private func startPrimaryPlayback() {

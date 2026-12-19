@@ -1,14 +1,38 @@
 import SwiftUI
 import AVKit
 import AVFoundation
+import UIKit
 
-struct NativeAVPlayerView: UIViewControllerRepresentable {
+struct NativeAVPlayerView<InfoContent: View>: UIViewControllerRepresentable {
     let player: AVPlayer
+    let updateSignature: String
+    let makeMenuItems: () -> [UIMenuElement]
+    let infoTabTitle: String
+    let infoContent: InfoContent
+
+    final class Coordinator {
+        var lastSignature: String = ""
+        var infoHostingController: UIHostingController<InfoContent>?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
         vc.player = player
         vc.showsPlaybackControls = true
+        vc.allowsPictureInPicturePlayback = false
+        vc.transportBarCustomMenuItems = makeMenuItems()
+
+        let hosting = UIHostingController(rootView: infoContent)
+        hosting.title = infoTabTitle
+        hosting.view.backgroundColor = .clear
+        hosting.preferredContentSize = CGSize(width: 1920, height: 150)
+        context.coordinator.infoHostingController = hosting
+        context.coordinator.lastSignature = updateSignature
+        vc.customInfoViewControllers = [hosting]
         return vc
     }
 
@@ -16,16 +40,56 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         if uiViewController.player !== player {
             uiViewController.player = player
         }
+        guard context.coordinator.lastSignature != updateSignature else { return }
+        context.coordinator.lastSignature = updateSignature
+        uiViewController.transportBarCustomMenuItems = makeMenuItems()
+        if let hosting = context.coordinator.infoHostingController {
+            hosting.rootView = infoContent
+            hosting.title = infoTabTitle
+        }
     }
 }
 
-private func makeStreamPlayerItem(urlString: String) -> AVPlayerItem? {
+private func configureTvAudioSession() {
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.playback, mode: .moviePlayback)
+    try? session.setActive(true)
+}
+
+private func makeMetadataItem(identifier: AVMetadataIdentifier, value: String) -> AVMetadataItem {
+    let item = AVMutableMetadataItem()
+    item.identifier = identifier
+    item.value = value as NSString
+    item.extendedLanguageTag = "und"
+    return (item.copy() as? AVMetadataItem) ?? item
+}
+
+private func makeStreamPlayerItem(
+    urlString: String,
+    title: String = "",
+    subtitle: String = "",
+    summary: String = ""
+) -> AVPlayerItem? {
     guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
     let headers: [String: String] = [
         "User-Agent": "Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) YunzhongTV-tvOS/1.0"
     ]
     let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-    return AVPlayerItem(asset: asset)
+    let item = AVPlayerItem(asset: asset)
+    var metadata: [AVMetadataItem] = []
+    if !title.isEmpty {
+        metadata.append(makeMetadataItem(identifier: .commonIdentifierTitle, value: title))
+    }
+    if !subtitle.isEmpty {
+        metadata.append(makeMetadataItem(identifier: .iTunesMetadataTrackSubTitle, value: subtitle))
+    }
+    if !summary.isEmpty {
+        metadata.append(makeMetadataItem(identifier: .commonIdentifierDescription, value: summary))
+    }
+    if !metadata.isEmpty {
+        item.externalMetadata = metadata
+    }
+    return item
 }
 
 // MARK: - VOD Player View
@@ -48,12 +112,15 @@ struct VodPlayerView: View {
     @State private var currentDur: Double = 0
     @State private var showSourcesSheet = false
     @State private var showEpisodesSheet = false
-    @State private var showToolbar = true
     @State private var statusBanner: String? = nil
     @State private var timeObserver: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
     @State private var lastSavedAt: Date = .distantPast
     @State private var outroTriggeredForEp = -1
+    @State private var didFinalize = false
+    @State private var itemStatusObs: NSKeyValueObservation? = nil
+    @State private var pendingSeekSec: Double = 0
+    @State private var failedSourceKeys: Set<String> = []
 
     init(
         mediaItem: MediaItem,
@@ -69,8 +136,10 @@ struct VodPlayerView: View {
         self.initialEpisodeIndex = initialEpisodeIndex
         self.initialPosition = initialPosition
         self.onFinish = onFinish
-        _sourceIdx = State(initialValue: max(0, min(initialSourceIndex, max(0, sources.count - 1))))
-        _epIdx = State(initialValue: max(0, initialEpisodeIndex))
+        let clampedSourceIdx = max(0, min(initialSourceIndex, max(0, sources.count - 1)))
+        let maxEpIdx = sources.indices.contains(clampedSourceIdx) ? max(0, sources[clampedSourceIdx].episodes.count - 1) : 0
+        _sourceIdx = State(initialValue: clampedSourceIdx)
+        _epIdx = State(initialValue: max(0, min(initialEpisodeIndex, maxEpIdx)))
     }
 
     private var activeSource: PlaySourceResult? {
@@ -83,93 +152,159 @@ struct VodPlayerView: View {
         return sr.episodes[epIdx]
     }
 
+    private var playerSignature: String {
+        "\(sourceIdx)|\(epIdx)|\(activeSource?.episodes.count ?? 0)"
+    }
+
+    private func buildVodMenuItems() -> [UIMenuElement] {
+        let hasPrev = epIdx > 0
+        let hasNext = (activeSource?.episodes.count ?? 0) > epIdx + 1
+
+        let prevAction = UIAction(
+            title: "上一集",
+            image: UIImage(systemName: "backward.end.fill"),
+            attributes: hasPrev ? [] : [.disabled]
+        ) { _ in
+            stepEpisode(-1)
+        }
+        let nextAction = UIAction(
+            title: "下一集",
+            image: UIImage(systemName: "forward.end.fill"),
+            attributes: hasNext ? [] : [.disabled]
+        ) { _ in
+            stepEpisode(1)
+        }
+        let episodesAction = UIAction(
+            title: "选集",
+            image: UIImage(systemName: "list.number")
+        ) { _ in
+            showEpisodesSheet = true
+        }
+        let sourcesAction = UIAction(
+            title: "切换线路",
+            image: UIImage(systemName: "arrow.triangle.2.circlepath")
+        ) { _ in
+            showSourcesSheet = true
+        }
+        let skipIntroAction = UIAction(
+            title: "+85s",
+            image: UIImage(systemName: "goforward.plus")
+        ) { _ in
+            seekBy(85)
+            showBanner("已快进 85 秒")
+        }
+        let closeAction = UIAction(
+            title: "退出播放",
+            image: UIImage(systemName: "xmark.circle"),
+            attributes: [.destructive]
+        ) { _ in
+            closePlayer()
+        }
+        return [prevAction, nextAction, episodesAction, sourcesAction, skipIntroAction, closeAction]
+    }
+
+    private var vodInfoBar: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(mediaItem.title)
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if let sr = activeSource, let ep = activeEpisode {
+                    Text("\(sr.displayName) · \(ep.label)")
+                        .font(.system(size: 19))
+                        .foregroundStyle(AppTheme.accent)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            Button("上一集") { stepEpisode(-1) }
+                .buttonStyle(FilterPillButtonStyle(selected: false))
+                .disabled(epIdx <= 0)
+
+            Button("下一集") { stepEpisode(1) }
+                .buttonStyle(FilterPillButtonStyle(selected: false))
+                .disabled((activeSource?.episodes.count ?? 0) <= epIdx + 1)
+
+            Button("选集") { showEpisodesSheet = true }
+                .buttonStyle(FilterPillButtonStyle(selected: false))
+
+            Button("切换线路") { showSourcesSheet = true }
+                .buttonStyle(FilterPillButtonStyle(selected: false))
+
+            Button("+85s") {
+                seekBy(85)
+                showBanner("已快进 85 秒")
+            }
+            .buttonStyle(FilterPillButtonStyle(selected: false))
+
+            Button("退出") { closePlayer() }
+                .buttonStyle(GlassActionButtonStyle(destructive: true))
+        }
+        .padding(.horizontal, 48)
+        .padding(.vertical, 20)
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
-            NativeAVPlayerView(player: player)
-                .ignoresSafeArea()
+            NativeAVPlayerView(
+                player: player,
+                updateSignature: playerSignature,
+                makeMenuItems: buildVodMenuItems,
+                infoTabTitle: "播放控制",
+                infoContent: vodInfoBar
+            )
+            .ignoresSafeArea()
 
-            if showToolbar {
-                VStack(spacing: 12) {
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(mediaItem.title)
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            if let sr = activeSource, let ep = activeEpisode {
-                                Text("\(sr.displayName) · \(ep.label)")
-                                    .font(.system(size: 19))
-                                    .foregroundStyle(AppTheme.accent)
-                                    .lineLimit(1)
-                            }
-                        }
-
-                        Spacer()
-
-                        Button("上一集") { stepEpisode(-1) }
-                            .buttonStyle(FilterPillButtonStyle(selected: false))
-                            .disabled(epIdx <= 0)
-
-                        Button("下一集") { stepEpisode(1) }
-                            .buttonStyle(FilterPillButtonStyle(selected: false))
-                            .disabled((activeSource?.episodes.count ?? 0) <= epIdx + 1)
-
-                        Button("选集") { showEpisodesSheet = true }
-                            .buttonStyle(FilterPillButtonStyle(selected: false))
-
-                        Button("切换线路") { showSourcesSheet = true }
-                            .buttonStyle(FilterPillButtonStyle(selected: false))
-
-                        Button("+85s") { seekBy(85) }
-                            .buttonStyle(FilterPillButtonStyle(selected: false))
-
-                        Button("退出") { closePlayer() }
-                            .buttonStyle(GlassActionButtonStyle(destructive: true))
-                    }
-                    .padding(.horizontal, 36)
-                    .padding(.vertical, 16)
-                    .tvGlassSurface(cornerRadius: 22)
-
-                    if let banner = statusBanner {
-                        Text(banner)
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color.black.opacity(0.75)))
-                    }
-                }
-                .padding(.horizontal, 48)
-                .padding(.top, 26)
+            if let banner = statusBanner {
+                Text(banner)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.black.opacity(0.75)))
+                    .padding(.top, 36)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: statusBanner)
         .onAppear {
+            didFinalize = false
             attachObservers()
             playCurrent(resumeSec: initialPosition)
         }
         .onDisappear {
             detachObservers()
-            player.pause()
+            finalizePlaybackIfNeeded()
         }
         .onExitCommand {
             closePlayer()
         }
         .sheet(isPresented: $showEpisodesSheet) {
             NavigationStack {
-                ScrollView {
-                    if let sr = activeSource {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 6), spacing: 16) {
-                            ForEach(Array(sr.episodes.enumerated()), id: \.element.id) { idx, ep in
-                                Button(ep.label) {
-                                    showEpisodesSheet = false
-                                    epIdx = idx
-                                    playCurrent(resumeSec: 0)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        if let sr = activeSource {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 6), spacing: 16) {
+                                ForEach(Array(sr.episodes.enumerated()), id: \.offset) { idx, ep in
+                                    Button(ep.label) {
+                                        showEpisodesSheet = false
+                                        epIdx = idx
+                                        playCurrent(resumeSec: 0)
+                                    }
+                                    .buttonStyle(FilterPillButtonStyle(selected: idx == epIdx))
+                                    .id(idx)
                                 }
-                                .buttonStyle(FilterPillButtonStyle(selected: idx == epIdx))
                             }
+                            .padding(44)
                         }
-                        .padding(44)
+                    }
+                    .onAppear {
+                        proxy.scrollTo(epIdx, anchor: .center)
                     }
                 }
                 .background(AppTheme.bgGradient.ignoresSafeArea())
@@ -178,27 +313,33 @@ struct VodPlayerView: View {
         }
         .sheet(isPresented: $showSourcesSheet) {
             NavigationStack {
-                ScrollView {
-                    VStack(spacing: 14) {
-                        ForEach(Array(sources.enumerated()), id: \.element.id) { idx, sr in
-                            Button {
-                                showSourcesSheet = false
-                                switchSource(to: idx)
-                            } label: {
-                                HStack {
-                                    Text(sr.displayName)
-                                        .font(.system(size: 24, weight: .semibold))
-                                    Spacer()
-                                    Text("\(sr.episodes.count) 集" + (sr.formattedLatency.isEmpty ? "" : " · \(sr.formattedLatency)"))
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(AppTheme.textMuted)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            ForEach(Array(sources.enumerated()), id: \.offset) { idx, sr in
+                                Button {
+                                    showSourcesSheet = false
+                                    switchSource(to: idx)
+                                } label: {
+                                    HStack {
+                                        Text(sr.displayName)
+                                            .font(.system(size: 24, weight: .semibold))
+                                        Spacer()
+                                        Text("\(sr.episodes.count) 集" + (sr.formattedLatency.isEmpty ? "" : " · \(sr.formattedLatency)"))
+                                            .font(.system(size: 20))
+                                            .foregroundStyle(AppTheme.textMuted)
+                                    }
+                                    .frame(maxWidth: .infinity)
                                 }
-                                .frame(maxWidth: .infinity)
+                                .buttonStyle(FilterPillButtonStyle(selected: idx == sourceIdx))
+                                .id(idx)
                             }
-                            .buttonStyle(FilterPillButtonStyle(selected: idx == sourceIdx))
                         }
+                        .padding(44)
                     }
-                    .padding(44)
+                    .onAppear {
+                        proxy.scrollTo(sourceIdx, anchor: .center)
+                    }
                 }
                 .background(AppTheme.bgGradient.ignoresSafeArea())
                 .navigationTitle("切换播放线路")
@@ -207,12 +348,22 @@ struct VodPlayerView: View {
     }
 
     private func playCurrent(resumeSec: Double) {
-        guard let ep = activeEpisode, let item = makeStreamPlayerItem(urlString: ep.url) else {
+        itemStatusObs?.invalidate()
+        itemStatusObs = nil
+        guard let sr = activeSource,
+              let ep = activeEpisode,
+              let item = makeStreamPlayerItem(
+                urlString: ep.url,
+                title: mediaItem.title,
+                subtitle: "\(sr.displayName) · \(ep.label)",
+                summary: mediaItem.summary
+              ) else {
             showBanner("播放地址无效")
             return
         }
+        configureTvAudioSession()
+        player.preventsDisplaySleepDuringVideoPlayback = true
         outroTriggeredForEp = -1
-        player.replaceCurrentItem(with: item)
 
         let targetStart: Double
         if resumeSec > 5 {
@@ -225,13 +376,36 @@ struct VodPlayerView: View {
             targetStart = 0
         }
 
-        if targetStart > 0 {
-            let cm = CMTime(seconds: targetStart, preferredTimescale: 600)
-            player.seek(to: cm)
-            currentPos = targetStart
-        } else {
-            currentPos = 0
+        pendingSeekSec = targetStart
+        currentPos = targetStart
+        let attemptedSourceKey = sr.uniqueKey
+
+        itemStatusObs = item.observe(\.status, options: [.new, .initial]) { observed, _ in
+            switch observed.status {
+            case .readyToPlay:
+                DispatchQueue.main.async {
+                    if pendingSeekSec > 0 {
+                        let cm = CMTime(seconds: pendingSeekSec, preferredTimescale: 600)
+                        pendingSeekSec = 0
+                        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                }
+            case .failed:
+                DispatchQueue.main.async {
+                    failedSourceKeys.insert(attemptedSourceKey)
+                    if let fallbackIdx = sources.firstIndex(where: { !failedSourceKeys.contains($0.uniqueKey) && !$0.episodes.isEmpty }) {
+                        showBanner("线路异常，自动切换至 \(sources[fallbackIdx].displayName)...")
+                        switchSource(to: fallbackIdx)
+                    } else {
+                        showBanner("当前线路加载失败，可在控制栏切换线路")
+                    }
+                }
+            default:
+                break
+            }
         }
+
+        player.replaceCurrentItem(with: item)
         player.play()
         syncProgress(force: true)
     }
@@ -251,7 +425,11 @@ struct VodPlayerView: View {
         sourceIdx = nextIdx
         let nextEps = sources[nextIdx].episodes
         epIdx = PlaySourceResult.findMatchingEpisodeIndex(eps: nextEps, targetLabel: curLabel, fallbackIdx: epIdx)
-        showBanner("已切换至 \(sources[nextIdx].displayName) · \(nextEps[epIdx].label)")
+        if nextEps.indices.contains(epIdx) {
+            showBanner("已切换至 \(sources[nextIdx].displayName) · \(nextEps[epIdx].label)")
+        } else {
+            showBanner("已切换至 \(sources[nextIdx].displayName)")
+        }
         playCurrent(resumeSec: max(0, curPos))
     }
 
@@ -288,7 +466,8 @@ struct VodPlayerView: View {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: nil,
             queue: .main
-        ) { _ in
+        ) { note in
+            guard let ended = note.object as? AVPlayerItem, ended === player.currentItem else { return }
             if let sr = activeSource, epIdx + 1 < sr.episodes.count {
                 epIdx += 1
                 playCurrent(resumeSec: 0)
@@ -297,6 +476,8 @@ struct VodPlayerView: View {
     }
 
     private func detachObservers() {
+        itemStatusObs?.invalidate()
+        itemStatusObs = nil
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
             timeObserver = nil
@@ -323,12 +504,18 @@ struct VodPlayerView: View {
         Task { await ApiClient.shared.savePlayProgress(p) }
     }
 
-    private func closePlayer() {
+    private func finalizePlaybackIfNeeded() {
+        guard !didFinalize else { return }
+        didFinalize = true
         let pos = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentPos
         currentPos = pos
         syncProgress(force: true)
         player.pause()
         onFinish(sourceIdx, epIdx, currentPos, currentDur)
+    }
+
+    private func closePlayer() {
+        finalizePlaybackIfNeeded()
         dismiss()
     }
 
@@ -368,72 +555,146 @@ struct IptvPlayerView: View {
         return channels[channelIdx]
     }
 
+    private var isActiveFavorite: Bool {
+        guard let ch = activeChannel else { return false }
+        return store.iptvFavorites.contains(ch.favKey)
+    }
+
+    private var iptvSignature: String {
+        "\(channelIdx)|\(lineIdx)|\(activeChannel?.urls.count ?? 0)|\(isActiveFavorite ? 1 : 0)"
+    }
+
+    private func buildIptvMenuItems() -> [UIMenuElement] {
+        var items: [UIMenuElement] = [
+            UIAction(
+                title: "上一台",
+                image: UIImage(systemName: "backward.end.fill")
+            ) { _ in
+                stepChannel(-1)
+            },
+            UIAction(
+                title: "下一台",
+                image: UIImage(systemName: "forward.end.fill")
+            ) { _ in
+                stepChannel(1)
+            }
+        ]
+        if (activeChannel?.urls.count ?? 0) > 1 {
+            items.append(
+                UIAction(
+                    title: "换线路",
+                    image: UIImage(systemName: "arrow.triangle.2.circlepath")
+                ) { _ in
+                    switchLine()
+                }
+            )
+        }
+        if let ch = activeChannel {
+            let fav = store.iptvFavorites.contains(ch.favKey)
+            items.append(
+                UIAction(
+                    title: fav ? "取消收藏" : "收藏频道",
+                    image: UIImage(systemName: fav ? "star.fill" : "star")
+                ) { _ in
+                    let added = store.toggleIptvFavorite(ch)
+                    showBanner(added ? "已收藏 \(ch.name)" : "已取消收藏 \(ch.name)")
+                }
+            )
+        }
+        items.append(
+            UIAction(
+                title: "频道列表",
+                image: UIImage(systemName: "list.bullet.rectangle")
+            ) { _ in
+                showChannelsSheet = true
+            }
+        )
+        items.append(
+            UIAction(
+                title: "退出播放",
+                image: UIImage(systemName: "xmark.circle"),
+                attributes: [.destructive]
+            ) { _ in
+                player.pause()
+                dismiss()
+            }
+        )
+        return items
+    }
+
+    private var iptvInfoBar: some View {
+        HStack(spacing: 16) {
+            if let ch = activeChannel {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(ch.name)
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))")
+                        .font(.system(size: 19))
+                        .foregroundStyle(AppTheme.accent)
+                }
+            }
+
+            Spacer()
+
+            Button("上一台") { stepChannel(-1) }
+                .buttonStyle(FilterPillButtonStyle(selected: false))
+            Button("下一台") { stepChannel(1) }
+                .buttonStyle(FilterPillButtonStyle(selected: false))
+
+            if (activeChannel?.urls.count ?? 0) > 1 {
+                Button("换线路") { switchLine() }
+                    .buttonStyle(FilterPillButtonStyle(selected: false))
+            }
+
+            if let ch = activeChannel {
+                let isFav = store.iptvFavorites.contains(ch.favKey)
+                Button(isFav ? "已收藏" : "收藏") {
+                    let added = store.toggleIptvFavorite(ch)
+                    showBanner(added ? "已收藏 \(ch.name)" : "已取消收藏 \(ch.name)")
+                }
+                .buttonStyle(FilterPillButtonStyle(selected: isFav))
+            }
+
+            Button("频道列表") { showChannelsSheet = true }
+                .buttonStyle(FilterPillButtonStyle(selected: false))
+
+            Button("退出") {
+                player.pause()
+                dismiss()
+            }
+            .buttonStyle(GlassActionButtonStyle(destructive: true))
+        }
+        .padding(.horizontal, 48)
+        .padding(.vertical, 20)
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
-            NativeAVPlayerView(player: player)
-                .ignoresSafeArea()
+            NativeAVPlayerView(
+                player: player,
+                updateSignature: iptvSignature,
+                makeMenuItems: buildIptvMenuItems,
+                infoTabTitle: "直播控制",
+                infoContent: iptvInfoBar
+            )
+            .ignoresSafeArea()
 
-            VStack(spacing: 12) {
-                HStack(spacing: 14) {
-                    if let ch = activeChannel {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ch.name)
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text("\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))")
-                                .font(.system(size: 19))
-                                .foregroundStyle(AppTheme.accent)
-                        }
-                    }
-
-                    Spacer()
-
-                    Button("上一台") { stepChannel(-1) }
-                        .buttonStyle(FilterPillButtonStyle(selected: false))
-                    Button("下一台") { stepChannel(1) }
-                        .buttonStyle(FilterPillButtonStyle(selected: false))
-
-                    if (activeChannel?.urls.count ?? 0) > 1 {
-                        Button("换线路") { switchLine() }
-                            .buttonStyle(FilterPillButtonStyle(selected: false))
-                    }
-
-                    if let ch = activeChannel {
-                        let isFav = store.iptvFavorites.contains(ch.favKey)
-                        Button(isFav ? "已收藏" : "收藏") {
-                            let added = store.toggleIptvFavorite(ch)
-                            showBanner(added ? "已收藏 \(ch.name)" : "已取消收藏 \(ch.name)")
-                        }
-                        .buttonStyle(FilterPillButtonStyle(selected: isFav))
-                    }
-
-                    Button("频道列表") { showChannelsSheet = true }
-                        .buttonStyle(FilterPillButtonStyle(selected: false))
-
-                    Button("退出") {
-                        player.pause()
-                        dismiss()
-                    }
-                    .buttonStyle(GlassActionButtonStyle(destructive: true))
-                }
-                .padding(.horizontal, 36)
-                .padding(.vertical, 16)
-                .tvGlassSurface(cornerRadius: 22)
-
-                if let banner = statusBanner {
-                    Text(banner)
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.black.opacity(0.75)))
-                }
+            if let banner = statusBanner {
+                Text(banner)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.black.opacity(0.75)))
+                    .padding(.top, 36)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
-            .padding(.horizontal, 48)
-            .padding(.top, 26)
         }
+        .animation(.easeInOut(duration: 0.2), value: statusBanner)
         .onAppear { playCurrentChannel() }
         .onDisappear {
             statusObs?.invalidate()
@@ -445,30 +706,36 @@ struct IptvPlayerView: View {
         }
         .sheet(isPresented: $showChannelsSheet) {
             NavigationStack {
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: 4), spacing: 18) {
-                        ForEach(Array(channels.enumerated()), id: \.element.id) { idx, ch in
-                            Button {
-                                showChannelsSheet = false
-                                channelIdx = idx
-                                lineIdx = 0
-                                playCurrentChannel()
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(ch.name)
-                                        .font(.system(size: 22, weight: .semibold))
-                                        .lineLimit(1)
-                                    Text(ch.group)
-                                        .font(.system(size: 18))
-                                        .foregroundStyle(AppTheme.textMuted)
-                                        .lineLimit(1)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: 4), spacing: 18) {
+                            ForEach(Array(channels.enumerated()), id: \.offset) { idx, ch in
+                                Button {
+                                    showChannelsSheet = false
+                                    channelIdx = idx
+                                    lineIdx = 0
+                                    playCurrentChannel()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(ch.name)
+                                            .font(.system(size: 22, weight: .semibold))
+                                            .lineLimit(1)
+                                        Text(ch.group)
+                                            .font(.system(size: 18))
+                                            .foregroundStyle(AppTheme.textMuted)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .buttonStyle(FilterPillButtonStyle(selected: idx == channelIdx))
+                                .id(idx)
                             }
-                            .buttonStyle(FilterPillButtonStyle(selected: idx == channelIdx))
                         }
+                        .padding(44)
                     }
-                    .padding(44)
+                    .onAppear {
+                        proxy.scrollTo(channelIdx, anchor: .center)
+                    }
                 }
                 .background(AppTheme.bgGradient.ignoresSafeArea())
                 .navigationTitle("切换直播频道")
@@ -479,10 +746,17 @@ struct IptvPlayerView: View {
     private func playCurrentChannel() {
         statusObs?.invalidate()
         guard let ch = activeChannel, ch.urls.indices.contains(lineIdx) else { return }
-        guard let item = makeStreamPlayerItem(urlString: ch.urls[lineIdx]) else {
+        guard let item = makeStreamPlayerItem(
+            urlString: ch.urls[lineIdx],
+            title: ch.name,
+            subtitle: "\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))"
+        ) else {
             showBanner("直播流地址无效")
             return
         }
+        configureTvAudioSession()
+        player.preventsDisplaySleepDuringVideoPlayback = true
+        item.preferredForwardBufferDuration = 3.0
         statusObs = item.observe(\.status, options: [.new]) { observed, _ in
             if observed.status == .failed {
                 DispatchQueue.main.async {

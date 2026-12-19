@@ -24,6 +24,20 @@ enum StreamSearchEvent {
     case error(String)
 }
 
+extension Notification.Name {
+    static let yunzhongAuthSessionExpired = Notification.Name("yunzhongAuthSessionExpired")
+}
+
+private struct PersistedCookie: Codable {
+    let name: String
+    let value: String
+    let domain: String
+    let path: String
+    let expiresTimestamp: TimeInterval?
+    let isSecure: Bool
+    let isHTTPOnly: Bool
+}
+
 final class ApiClient {
     static let shared = ApiClient()
     static let defaultBaseURL = "https://tv.1007.us.ci"
@@ -31,7 +45,8 @@ final class ApiClient {
     private let prefs = UserDefaults.standard
     private let baseUrlKey = "tvos_api_base_url"
     private let usernameKey = "tvos_api_username"
-    private let cookiesKey = "tvos_api_cookies_v1"
+    private let legacyCookiesKey = "tvos_api_cookies_v1"
+    private let cookiesKey = "tvos_api_cookies_v2"
     private let session: URLSession
 
     private init() {
@@ -74,29 +89,65 @@ final class ApiClient {
 
     var isLoggedInHint: Bool { !savedUsername.isEmpty }
 
-    func clearSession() {
+    func clearSession(notify: Bool = false) {
         savedUsername = ""
         if let cookies = HTTPCookieStorage.shared.cookies {
             for c in cookies { HTTPCookieStorage.shared.deleteCookie(c) }
         }
         prefs.removeObject(forKey: cookiesKey)
+        prefs.removeObject(forKey: legacyCookiesKey)
+        if notify {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .yunzhongAuthSessionExpired, object: nil)
+            }
+        }
     }
 
     private func persistCookies() {
         guard let cookies = HTTPCookieStorage.shared.cookies else { return }
-        let props = cookies.compactMap { $0.properties }
-        if let data = try? NSKeyedArchiver.archivedData(withRootObject: props, requiringSecureCoding: false) {
+        let items = cookies.map { c in
+            PersistedCookie(
+                name: c.name,
+                value: c.value,
+                domain: c.domain,
+                path: c.path,
+                expiresTimestamp: c.expiresDate?.timeIntervalSince1970,
+                isSecure: c.isSecure,
+                isHTTPOnly: c.isHTTPOnly
+            )
+        }
+        if let data = try? JSONEncoder().encode(items) {
             prefs.set(data, forKey: cookiesKey)
         }
     }
 
     private func restoreCookies() {
-        guard let data = prefs.data(forKey: cookiesKey) else { return }
-        if let list = try? NSKeyedUnarchiver.unarchiveTopLevelObjectWithData(data) as? [[HTTPCookiePropertyKey: Any]] {
-            for props in list {
-                if let cookie = HTTPCookie(properties: props) {
-                    HTTPCookieStorage.shared.setCookie(cookie)
-                }
+        guard let data = prefs.data(forKey: cookiesKey),
+              let items = try? JSONDecoder().decode([PersistedCookie].self, from: data) else {
+            return
+        }
+        let now = Date()
+        for item in items {
+            if let exp = item.expiresTimestamp, Date(timeIntervalSince1970: exp) <= now {
+                continue
+            }
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .name: item.name,
+                .value: item.value,
+                .domain: item.domain,
+                .path: item.path
+            ]
+            if let exp = item.expiresTimestamp {
+                props[.expires] = Date(timeIntervalSince1970: exp)
+            }
+            if item.isSecure {
+                props[.secure] = "TRUE"
+            }
+            if item.isHTTPOnly {
+                props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE"
+            }
+            if let cookie = HTTPCookie(properties: props) {
+                HTTPCookieStorage.shared.setCookie(cookie)
             }
         }
     }
@@ -139,7 +190,7 @@ final class ApiClient {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
 
         if status == 401 && path != "/api/login" {
-            clearSession()
+            clearSession(notify: true)
         }
         guard (200..<300).contains(status) else {
             let errText = jsonString(obj, "error", fallback: "请求失败 (\(status))")
@@ -350,7 +401,7 @@ final class ApiClient {
                         return
                     }
                     if !(200..<300).contains(http.statusCode) {
-                        if http.statusCode == 401 { self.clearSession() }
+                        if http.statusCode == 401 { self.clearSession(notify: true) }
                         continuation.yield(.error("搜源失败 (\(http.statusCode))"))
                         continuation.finish()
                         return
@@ -519,38 +570,79 @@ final class ApiClient {
 final class ImageLoader {
     static let shared = ImageLoader()
     private let cache = NSCache<NSString, UIImage>()
+    private let imageSession: URLSession
+    private let lock = NSLock()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
     private init() {
         cache.countLimit = 260
         cache.totalCostLimit = 64 * 1024 * 1024
+        let cfg = URLSessionConfiguration.default
+        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 150 * 1024 * 1024)
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        self.imageSession = URLSession(configuration: cfg)
     }
 
     func clearCache() {
         cache.removeAllObjects()
+        imageSession.configuration.urlCache?.removeAllCachedResponses()
+    }
+
+    func cachedImage(rawUrl: String) -> UIImage? {
+        guard let url = ApiClient.shared.resolveImageURL(rawUrl) else { return nil }
+        return cache.object(forKey: url.absoluteString as NSString)
     }
 
     func loadImage(rawUrl: String) async -> UIImage? {
         guard let url = ApiClient.shared.resolveImageURL(rawUrl) else { return nil }
-        let key = url.absoluteString as NSString
+        let keyStr = url.absoluteString
+        let key = keyStr as NSString
         if let hit = cache.object(forKey: key) { return hit }
 
-        for _ in 0..<2 {
-            do {
-                var req = URLRequest(url: url)
-                req.timeoutInterval = 15
-                req.setValue("image/jpeg, image/png, image/webp;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
-                let (data, response) = try await URLSession.shared.data(for: req)
-                if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                   let img = UIImage(data: data) {
-                    let cost = Int(img.size.width * img.size.height * 4)
-                    cache.setObject(img, forKey: key, cost: cost)
-                    return img
+        let task: Task<UIImage?, Never>
+        lock.lock()
+        if let existing = inFlight[keyStr] {
+            task = existing
+            lock.unlock()
+        } else {
+            let newTask = Task<UIImage?, Never> { [weak self] in
+                defer {
+                    self?.lock.lock()
+                    self?.inFlight.removeValue(forKey: keyStr)
+                    self?.lock.unlock()
                 }
-            } catch {
-                continue
+                guard let self = self else { return nil }
+                for _ in 0..<2 {
+                    if Task.isCancelled { return nil }
+                    do {
+                        var req = URLRequest(url: url)
+                        req.timeoutInterval = 15
+                        req.cachePolicy = .returnCacheDataElseLoad
+                        req.setValue("image/jpeg, image/png, image/webp;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
+                        let (data, response) = try await self.imageSession.data(for: req)
+                        if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                           let img = UIImage(data: data) {
+                            let decoded = await img.byPreparingForDisplay() ?? img
+                            let cost = Int(decoded.size.width * decoded.size.height * 4)
+                            self.cache.setObject(decoded, forKey: key, cost: cost)
+                            return decoded
+                        }
+                    } catch {
+                        if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                            return nil
+                        }
+                        continue
+                    }
+                }
+                return nil
             }
+            inFlight[keyStr] = newTask
+            task = newTask
+            lock.unlock()
         }
-        return nil
+        return await task.value
     }
 }
 
@@ -560,24 +652,34 @@ struct RemotePosterView: View {
     @State private var image: UIImage? = nil
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(AppTheme.surface)
+        let displayedImage = image ?? ImageLoader.shared.cachedImage(rawUrl: rawUrl)
 
-            if let image = image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                Image(systemName: "film")
-                    .font(.system(size: 36))
-                    .foregroundStyle(AppTheme.textMuted.opacity(0.45))
+        Color.clear
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .overlay {
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(AppTheme.surface)
+
+                    if let displayedImage = displayedImage {
+                        Image(uiImage: displayedImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else {
+                        Image(systemName: "film")
+                            .font(.system(size: 36))
+                            .foregroundStyle(AppTheme.textMuted.opacity(0.45))
+                    }
+                }
             }
-        }
-        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: rawUrl) {
-            image = await ImageLoader.shared.loadImage(rawUrl: rawUrl)
-        }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: rawUrl) {
+                if let cached = ImageLoader.shared.cachedImage(rawUrl: rawUrl) {
+                    image = cached
+                    return
+                }
+                image = await ImageLoader.shared.loadImage(rawUrl: rawUrl)
+            }
     }
 }

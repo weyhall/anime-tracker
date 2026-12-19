@@ -22,6 +22,7 @@ final class AppStore: ObservableObject {
     private let keyIptvFavs = "tvos_iptv_favs_v1"
     private let keySearchHistory = "tvos_search_history_v1"
     private var playlistCache: [String: [IptvChannel]] = [:]
+    private var authObserver: NSObjectProtocol? = nil
 
     init() {
         self.baseUrl = ApiClient.shared.baseUrl
@@ -35,6 +36,21 @@ final class AppStore: ObservableObject {
         if let data = prefs.data(forKey: keyIptvSources),
            let decoded = try? JSONDecoder().decode([IptvSource].self, from: data) {
             self.iptvSources = decoded
+        }
+        authObserver = NotificationCenter.default.addObserver(
+            forName: .yunzhongAuthSessionExpired,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAuthState()
+            }
+        }
+    }
+
+    deinit {
+        if let obs = authObserver {
+            NotificationCenter.default.removeObserver(obs)
         }
     }
 

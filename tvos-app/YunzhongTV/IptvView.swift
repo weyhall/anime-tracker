@@ -14,6 +14,7 @@ struct IptvView: View {
     @State private var errorMessage: String? = nil
     @State private var showManagerSheet = false
     @State private var launchPayload: IptvLaunchPayload? = nil
+    @State private var hasLoadedOnce: Bool = false
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 26), count: 4)
 
@@ -153,33 +154,50 @@ struct IptvView: View {
             IptvPlayerView(channels: payload.channels, initialIndex: payload.index)
         }
         .task {
-            await syncAndLoad(forceRefresh: false)
+            let showSpinner = !hasLoadedOnce || channels.isEmpty
+            hasLoadedOnce = true
+            await syncAndLoad(forceRefresh: false, showSpinner: showSpinner)
         }
     }
 
-    private func syncAndLoad(forceRefresh: Bool) async {
-        isLoading = true
+    private func syncAndLoad(forceRefresh: Bool, showSpinner: Bool = true) async {
+        if showSpinner || channels.isEmpty {
+            isLoading = true
+        }
         errorMessage = nil
         if store.isLoggedIn {
             await store.syncIptvFromCloud()
         }
-        await loadActivePlaylist(forceRefresh: forceRefresh)
-        isLoading = false
+        await loadActivePlaylist(forceRefresh: forceRefresh, showSpinner: showSpinner)
+        if showSpinner || channels.isEmpty {
+            isLoading = false
+        }
     }
 
-    private func loadActivePlaylist(forceRefresh: Bool) async {
+    private func loadActivePlaylist(forceRefresh: Bool, showSpinner: Bool = true) async {
         guard let active = store.activeIptvSource() else {
             channels = []
             return
         }
-        isLoading = true
+        let shouldShowSpinner = showSpinner || channels.isEmpty
+        if shouldShowSpinner {
+            isLoading = true
+        }
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if shouldShowSpinner {
+                isLoading = false
+            }
+        }
         do {
-            channels = try await store.loadPlaylist(for: active, forceRefresh: forceRefresh)
+            let fetched = try await store.loadPlaylist(for: active, forceRefresh: forceRefresh)
+            guard !Task.isCancelled else { return }
+            channels = fetched
         } catch {
-            channels = []
-            errorMessage = error.localizedDescription
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            if channels.isEmpty {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

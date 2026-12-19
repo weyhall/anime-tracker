@@ -100,6 +100,13 @@ let discItem = MediaItem.fromDiscoverDict([
 ], fallbackMediaType: "tv")
 expect(discItem.discoverKey == "tmdb:tv:12345" && discItem.score == 7.9 && discItem.cardBadgeText == "想看", "fromDiscoverDict handles mixed types")
 
+// 7. Episode chunking helpers
+let chunks = PlaySourceResult.buildEpisodeChunks(total: 125, chunkSize: 50)
+expect(chunks.count == 3, "buildEpisodeChunks splits 125 episodes into 3 chunks")
+expect(chunks[0].label == "1-50" && chunks[1].label == "51-100" && chunks[2].label == "101-125", "buildEpisodeChunks produces 1-based range labels")
+expect(PlaySourceResult.chunkIndex(forEpisodeIndex: 105, total: 125, chunkSize: 50) == 2, "chunkIndex locates episode 105 in chunk 2")
+expect(PlaySourceResult.buildEpisodeChunks(total: 0, chunkSize: 50).isEmpty, "buildEpisodeChunks returns empty for 0 episodes")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)

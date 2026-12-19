@@ -337,6 +337,13 @@ struct PlayEpisode: Identifiable, Hashable {
     var url: String = ""
 }
 
+struct EpisodeChunk: Identifiable, Hashable {
+    let id: Int
+    let startIndex: Int
+    let endIndex: Int
+    let label: String
+}
+
 struct PlaySourceResult: Identifiable, Hashable {
     var id: String { uniqueKey }
     var source: String = ""
@@ -476,6 +483,28 @@ struct PlaySourceResult: Identifiable, Hashable {
             }
         }
         return max(0, min(fallbackIdx, maxIdx))
+    }
+
+    static func buildEpisodeChunks(total: Int, chunkSize: Int = 50) -> [EpisodeChunk] {
+        guard total > 0 else { return [] }
+        let size = max(1, chunkSize)
+        var chunks: [EpisodeChunk] = []
+        var start = 0
+        var idx = 0
+        while start < total {
+            let end = min(total, start + size)
+            chunks.append(EpisodeChunk(id: idx, startIndex: start, endIndex: end, label: "\(start + 1)-\(end)"))
+            start = end
+            idx += 1
+        }
+        return chunks
+    }
+
+    static func chunkIndex(forEpisodeIndex epIdx: Int, total: Int, chunkSize: Int = 50) -> Int {
+        guard total > 0 else { return 0 }
+        let size = max(1, chunkSize)
+        let clamped = max(0, min(epIdx, total - 1))
+        return clamped / size
     }
 }
 

@@ -1,5 +1,9 @@
 import SwiftUI
 
+struct MyLibraryRoute: Hashable {
+    let initialMediaType: String
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
 
@@ -12,7 +16,7 @@ struct SettingsView: View {
     @State private var isWorking: Bool = false
     @State private var showChangePwdSheet = false
     @State private var showIptvSheet = false
-    @State private var selectedLibraryNav: String? = nil
+    @State private var navPath = NavigationPath()
 
     private let skipOptions = [0, 60, 85, 90, 120]
     private let myCategories: [(key: String, label: String, icon: String)] = [
@@ -27,7 +31,8 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
+        NavigationStack(path: $navPath) {
+            ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack {
                     Text("账号与设置")
@@ -64,7 +69,7 @@ struct SettingsView: View {
                                     statusBanner = "请先在下方登录账号以查看我的片单"
                                     return
                                 }
-                                selectedLibraryNav = cat.key
+                                navPath.append(MyLibraryRoute(initialMediaType: cat.key))
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: cat.icon)
@@ -172,10 +177,14 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 52)
             .padding(.vertical, 36)
-        }
-        .background(AppTheme.bgGradient.ignoresSafeArea())
-        .navigationDestination(item: $selectedLibraryNav) { cat in
-            MyLibraryView(mediaType: cat)
+            }
+            .background(AppTheme.bgGradient.ignoresSafeArea())
+            .navigationDestination(for: MyLibraryRoute.self) { route in
+                MyLibraryView(initialMediaType: route.initialMediaType)
+            }
+            .navigationDestination(for: MediaItem.self) { item in
+                MediaDetailView(initialItem: item)
+            }
         }
         .sheet(isPresented: $showChangePwdSheet) {
             ChangePasswordSheet { msg in

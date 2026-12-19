@@ -113,7 +113,14 @@ jobs:
           body: |
             云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
 
-            ### v1.0.0 核心特性
+            ### v1.1.0 核心升级与修复
+            - **修复「我的片单」跳转闪退与状态重置**：统一 `SettingsView` 为纯值路由 `NavigationStack(path:)`，移除重复嵌套的 `.navigationDestination`，并忽略导航取消错误，彻底解决进入详情页时闪现旧列表并重置为「全部 (0)」的问题
+            - **重构播放器控制为 tvOS 原生交互**：移除常驻不可操作的顶部叠层工具栏，接入 `AVPlayerViewController` 原生 `transportBarCustomMenuItems`、`customInfoViewControllers`（下拉 Info 面板控制栏）与 `externalMetadata` 元数据展示，并支持选集/线路/频道弹窗自动滚动定位到当前项
+            - **播放稳定性增强**：补充 `AVAudioSession` 影院模式配置与防息屏、点播 `.readyToPlay` 精准续播 Seek、播放失败自动切换备用线路、精准结束通知校验（防止旧 `AVPlayerItem` 误跳集）及 IPTV 3s 快速起播缓冲
+            - **图片管线与登录态升级**：`ImageLoader` 新增 150MB 磁盘 `URLCache`、并发请求去重与后台 `byPreparingForDisplay()` 异步解码，`RemotePosterView` 同步命中内存缓存并严格锁定 `2:3` 海报比例；Cookie 持久化升级为 `Codable` JSON 存储并在 401 时全局自动同步退出状态
+            - **详情页与长篇剧集体验优化**：详情页首屏并发发起 SSE 流式搜源（不再等待元数据完成），新增超过 48 集的 `50 集/组` 分段导航与正序/倒序切换，当前系列卡片不再重复入栈；修复发现/搜索/IPTV 快速切换时的并发竞态
+
+            ### 核心特性
             - **tvOS 27 原生 Liquid Glass 与侧边栏架构**：采用 `.tabViewStyle(.sidebarAdaptable)` 与 `.glassEffect` 曜石深色视觉，统一 8 项主入口（`热门番剧 / 热门电影 / 热门剧集 / 热门短剧 / 放送日历 / IPTV 直播 / 搜索影视 / 账号与设置`）
             - **2:3 竖版海报与全链路影视功能**：完整覆盖发现分类浏览与自动分页、放送日历（支持「仅看我在追」与 TMDB 待播）、全网搜索与搜索历史、相关系列/分季跳转、收藏与状态/集数进度同步
             - **SSE 实时流式搜源 + 原生 AVKit 播放**：实时并发搜源与延迟/CDN 徽章显示，保留用户手动锁定线路；播放时自动续播、自动跳过片头/片尾、自动连播下一集，并支持按集数编号精确跨源换线（如 `第171集` ↔ `第0171集`）
