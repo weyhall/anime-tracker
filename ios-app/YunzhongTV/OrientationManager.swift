@@ -11,8 +11,12 @@ enum OrientationManager {
             .first(where: { $0.activationState == .foregroundActive }) ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             return
         }
-        for vc in windowScene.windows.compactMap({ $0.rootViewController }) {
-            vc.setNeedsUpdateOfSupportedInterfaceOrientations()
+        for win in windowScene.windows {
+            var curVC = win.rootViewController
+            while let vc = curVC {
+                vc.setNeedsUpdateOfSupportedInterfaceOrientations()
+                curVC = vc.presentedViewController
+            }
         }
         let target = preferred ?? newMask
         windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
@@ -26,12 +30,28 @@ enum OrientationManager {
         }
     }
 
+    static func enterLandscape() {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            setOrientation([.landscapeLeft, .landscapeRight], preferred: .landscapeRight)
+        } else {
+            setOrientation(.all)
+        }
+    }
+
+    static func switchToPortrait() {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            setOrientation([.portrait, .landscapeLeft, .landscapeRight], preferred: .portrait)
+        } else {
+            setOrientation(.all)
+        }
+    }
+
     static func allowLandscape() {
         setOrientation([.landscapeLeft, .landscapeRight, .portrait])
     }
 
     static func forceLandscape() {
-        setOrientation([.landscapeLeft, .landscapeRight, .portrait], preferred: .landscapeRight)
+        enterLandscape()
     }
 }
 

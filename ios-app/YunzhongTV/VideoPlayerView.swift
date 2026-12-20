@@ -87,15 +87,149 @@ struct AirPlayButton: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
+// MARK: - On-Device M3U8 Resource Loader (Zero Worker Hop)
+
+final class LocalM3u8ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, ObservableObject {
+    let queue = DispatchQueue(label: "com.weyhall.yunzhong.m3u8loader")
+    private let session: URLSession
+    private let lock = NSLock()
+    private var inFlight: [ObjectIdentifier: URLSessionDataTask] = [:]
+
+    private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/3.0"
+
+    override init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 4.0
+        cfg.timeoutIntervalForResource = 8.0
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        self.session = URLSession(configuration: cfg)
+        super.init()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let tasks = Array(inFlight.values)
+        inFlight.removeAll()
+        lock.unlock()
+        for task in tasks { task.cancel() }
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        guard let reqUrl = loadingRequest.request.url,
+              reqUrl.absoluteString.lowercased().hasPrefix(LocalM3u8Cleaner.defaultPrefix),
+              let realUrl = LocalM3u8Cleaner.originalURL(for: reqUrl) else {
+            return false
+        }
+
+        var req = URLRequest(url: realUrl)
+        req.timeoutInterval = 4.0
+        req.cachePolicy = .returnCacheDataElseLoad
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*", forHTTPHeaderField: "Accept")
+
+        let key = ObjectIdentifier(loadingRequest)
+        let task = session.dataTask(with: req) { [weak self] data, response, error in
+            self?.lock.lock()
+            self?.inFlight.removeValue(forKey: key)
+            self?.lock.unlock()
+
+            if let error = error {
+                if (error as NSError).code != NSURLErrorCancelled {
+                    loadingRequest.finishLoading(with: error)
+                }
+                return
+            }
+
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let rawData = data else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 502
+                loadingRequest.finishLoading(with: NSError(domain: "LocalM3u8ResourceLoader", code: status, userInfo: [NSLocalizedDescriptionKey: "上游播放列表异常 (\(status))"]))
+                return
+            }
+
+            let baseUrl = http.url ?? realUrl
+            let outData: Data
+            if let text = String(data: rawData, encoding: .utf8),
+               text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+                let cleaned = LocalM3u8Cleaner.clean(rawText: text, baseUrl: baseUrl)
+                outData = cleaned.text.data(using: .utf8) ?? rawData
+            } else {
+                outData = rawData
+            }
+
+            if let contentInfo = loadingRequest.contentInformationRequest {
+                contentInfo.contentType = "com.apple.mpegurl"
+                contentInfo.isByteRangeAccessSupported = false
+                contentInfo.contentLength = Int64(outData.count)
+            }
+            if let resp = HTTPURLResponse(
+                url: reqUrl,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+                    "Content-Length": "\(outData.count)"
+                ]
+            ) {
+                loadingRequest.response = resp
+            }
+            if let dataReq = loadingRequest.dataRequest {
+                let start = max(0, Int(dataReq.requestedOffset))
+                if start < outData.count {
+                    let end = dataReq.requestsAllDataToEndOfResource
+                        ? outData.count
+                        : min(outData.count, start + max(0, dataReq.requestedLength))
+                    dataReq.respond(with: outData.subdata(in: start..<end))
+                }
+            }
+            loadingRequest.finishLoading()
+        }
+
+        lock.lock()
+        inFlight[key] = task
+        lock.unlock()
+        task.resume()
+        return true
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest
+    ) {
+        let key = ObjectIdentifier(loadingRequest)
+        lock.lock()
+        let task = inFlight.removeValue(forKey: key)
+        lock.unlock()
+        task?.cancel()
+    }
+}
+
 // MARK: - Helpers
 
-private func makeStreamItem(urlString: String) -> AVPlayerItem? {
-    guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+private func makeStreamItem(
+    urlString: String,
+    m3u8Loader: LocalM3u8ResourceLoader? = nil,
+    useLocalAdClean: Bool = false
+) -> AVPlayerItem? {
+    guard let rawUrl = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
     let headers = [
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/3.0"
     ]
-    let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-    return AVPlayerItem(asset: asset)
+    let asset: AVURLAsset
+    if useLocalAdClean, let loader = m3u8Loader, let customUrl = LocalM3u8Cleaner.customURL(for: rawUrl) {
+        asset = AVURLAsset(url: customUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+    } else {
+        asset = AVURLAsset(url: rawUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+    }
+    let item = AVPlayerItem(asset: asset)
+    item.preferredForwardBufferDuration = 2.0
+    item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+    return item
 }
 
 private func formatClock(_ seconds: Double) -> String {
@@ -182,6 +316,7 @@ struct VodPlayerView: View {
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PiPControllerHolder()
     @StateObject private var volumeController = SystemVolumeController()
+    @StateObject private var m3u8Loader = LocalM3u8ResourceLoader()
     @GestureState private var isHoldingFastForward: Bool = false
 
     @State private var sourceIdx: Int
@@ -198,9 +333,12 @@ struct VodPlayerView: View {
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
     @State private var resolutionText: String = ""
     @State private var isLocked: Bool = false
-    @State private var isLandscape: Bool = false
+    @State private var isLandscape: Bool = UIDevice.current.userInterfaceIdiom == .phone ? true : false
     @State private var showControls: Bool = true
     @State private var hideControlsTask: Task<Void, Never>? = nil
+    @State private var startupWatchdogTask: Task<Void, Never>? = nil
+    @State private var seekHudTask: Task<Void, Never>? = nil
+    @State private var lastSeekAt: Date = .distantPast
 
     @State private var showEpisodesSheet: Bool = false
     @State private var selectedSheetChunk: Int = 0
@@ -348,8 +486,8 @@ struct VodPlayerView: View {
                         isLandscape = nextSize.width > nextSize.height
                     }
 
-                // Buffering spinner
-                if isBuffering {
+                // Buffering spinner (hidden while unlocked controls overlay shows inline spinner on center play button)
+                if isBuffering && (!showControls || isLocked) {
                     ProgressView()
                         .scaleEffect(1.3)
                         .tint(AppTheme.accent)
@@ -433,7 +571,12 @@ struct VodPlayerView: View {
         .statusBarHidden(!showControls)
         .onAppear {
             didFinalize = false
-            OrientationManager.allowLandscape()
+            OrientationManager.enterLandscape()
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    if !didFinalize { OrientationManager.enterLandscape() }
+                }
+            }
             attachObservers()
             setupRemoteCommands()
             playCurrent(resumeSec: initialPosition)
@@ -442,6 +585,9 @@ struct VodPlayerView: View {
         .onDisappear {
             hideControlsTask?.cancel()
             bannerTask?.cancel()
+            startupWatchdogTask?.cancel()
+            seekHudTask?.cancel()
+            m3u8Loader.cancelAll()
             detachObservers()
             clearRemoteCommands()
             UIApplication.shared.isIdleTimerDisabled = false
@@ -540,6 +686,56 @@ struct VodPlayerView: View {
             .background(
                 LinearGradient(colors: [.black.opacity(0.78), .clear], startPoint: .top, endPoint: .bottom)
             )
+
+            Spacer()
+
+            // Center transport controls: -10s / Play-Pause / +10s
+            HStack(spacing: 42) {
+                Button {
+                    stepSeek(-10)
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.system(size: 23, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(Circle().fill(Color.black.opacity(0.46)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                }
+
+                Button {
+                    togglePlayPause()
+                    Haptics.light()
+                    scheduleAutoHide()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.54))
+                            .frame(width: 64, height: 64)
+                            .overlay(Circle().stroke(AppTheme.accent.opacity(0.72), lineWidth: 1.5))
+                        if isBuffering {
+                            ProgressView()
+                                .tint(AppTheme.accent)
+                                .scaleEffect(1.1)
+                        } else {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 26, weight: .bold))
+                                .foregroundStyle(.white)
+                                .offset(x: isPlaying ? 0 : 2)
+                        }
+                    }
+                }
+
+                Button {
+                    stepSeek(10)
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.system(size: 23, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(Circle().fill(Color.black.opacity(0.46)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                }
+            }
 
             Spacer()
 
@@ -656,11 +852,12 @@ struct VodPlayerView: View {
                     }
 
                     Button {
-                        isLandscape.toggle()
                         if isLandscape {
-                            OrientationManager.forceLandscape()
+                            isLandscape = false
+                            OrientationManager.switchToPortrait()
                         } else {
-                            OrientationManager.setOrientation([.portrait, .landscapeLeft, .landscapeRight], preferred: .portrait)
+                            isLandscape = true
+                            OrientationManager.enterLandscape()
                         }
                         scheduleAutoHide()
                     } label: {
@@ -975,6 +1172,9 @@ struct VodPlayerView: View {
     private func playCurrent(resumeSec: Double, forceRawUrl: Bool = false) {
         itemStatusObs?.invalidate()
         itemStatusObs = nil
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
+        m3u8Loader.cancelAll()
         isBuffering = true
         nextEpCountdown = nil
         resolutionText = ""
@@ -986,18 +1186,11 @@ struct VodPlayerView: View {
         }
 
         let isM3u8 = ep.url.lowercased().contains(".m3u8")
-        let shouldClean = !forceRawUrl && store.enableAdFilter && store.isLoggedIn && isM3u8
-        let targetUrlString: String
-        let wasCleaned: Bool
-        if shouldClean, let cleanedUrl = ApiClient.shared.cleanM3u8URL(for: ep.url) {
-            targetUrlString = cleanedUrl.absoluteString
-            wasCleaned = true
-        } else {
-            targetUrlString = ep.url
-            wasCleaned = false
-        }
+        let shouldClean = !forceRawUrl && store.enableAdFilter && isM3u8
+        let targetUrlString = ep.url
+        let wasCleaned = shouldClean
 
-        guard let item = makeStreamItem(urlString: targetUrlString) else {
+        guard let item = makeStreamItem(urlString: targetUrlString, m3u8Loader: m3u8Loader, useLocalAdClean: shouldClean) else {
             showBanner("播放地址无效")
             isBuffering = false
             return
@@ -1025,16 +1218,23 @@ struct VodPlayerView: View {
         pendingSeekSec = targetStart
         currentPos = targetStart
         let attemptedSourceKey = sr.uniqueKey
+        let attemptedEpLabel = ep.label
 
         itemStatusObs = item.observe(\.status, options: [.new, .initial]) { observed, _ in
             switch observed.status {
             case .readyToPlay:
                 DispatchQueue.main.async {
+                    startupWatchdogTask?.cancel()
+                    startupWatchdogTask = nil
                     isBuffering = false
                     if pendingSeekSec > 0 {
-                        let cm = CMTime(seconds: pendingSeekSec, preferredTimescale: 600)
+                        let actual = player.currentTime().seconds
+                        if !actual.isFinite || abs(actual - pendingSeekSec) > 4.0 {
+                            let cm = CMTime(seconds: pendingSeekSec, preferredTimescale: 600)
+                            let tol = CMTime(seconds: 1.5, preferredTimescale: 600)
+                            player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol)
+                        }
                         pendingSeekSec = 0
-                        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
                     if abs(playbackRate - 1.0) > 0.01 { player.rate = playbackRate }
                     let res = formatResolution(observed.presentationSize)
@@ -1043,6 +1243,8 @@ struct VodPlayerView: View {
                 }
             case .failed:
                 DispatchQueue.main.async {
+                    startupWatchdogTask?.cancel()
+                    startupWatchdogTask = nil
                     if wasCleaned {
                         playCurrent(resumeSec: currentPos, forceRawUrl: true)
                         return
@@ -1062,8 +1264,33 @@ struct VodPlayerView: View {
         }
 
         player.replaceCurrentItem(with: item)
-        player.play()
+        if targetStart > 0 {
+            let cm = CMTime(seconds: targetStart, preferredTimescale: 600)
+            let tol = CMTime(seconds: 1.5, preferredTimescale: 600)
+            let rateToPlay = playbackRate
+            player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { _ in
+                DispatchQueue.main.async {
+                    if isPlaying {
+                        player.playImmediately(atRate: rateToPlay)
+                    }
+                }
+            }
+        } else {
+            player.playImmediately(atRate: playbackRate)
+        }
         isPlaying = true
+
+        if wasCleaned {
+            startupWatchdogTask = Task {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { return }
+                if isBuffering && activeSource?.uniqueKey == attemptedSourceKey && activeEpisode?.label == attemptedEpLabel {
+                    showBanner("清洗超时，已回退直连播放...")
+                    playCurrent(resumeSec: currentPos, forceRawUrl: true)
+                }
+            }
+        }
+
         syncProgress(force: true)
         updateNowPlayingInfo()
         if !forceRawUrl { loadDanmakuForActiveEpisode() }
@@ -1090,11 +1317,39 @@ struct VodPlayerView: View {
         playCurrent(resumeSec: max(0, curPos))
     }
 
-    private func seekBy(_ seconds: Double) {
-        let cur = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentPos
-        let next = max(0, cur + seconds)
-        player.seek(to: CMTime(seconds: next, preferredTimescale: 600))
+    private func stepSeek(_ seconds: Double) {
+        let now = Date()
+        let base: Double
+        if now.timeIntervalSince(lastSeekAt) < 0.8 {
+            base = currentPos
+        } else {
+            let pSec = player.currentTime().seconds
+            base = pSec.isFinite ? pSec : currentPos
+        }
+        lastSeekAt = now
+        let maxTarget = currentDur > 0 ? max(0, currentDur - 0.5) : Double.greatestFiniteMagnitude
+        let next = min(maxTarget, max(0, base + seconds))
         currentPos = next
+        sliderPos = next
+        let tol = CMTime(seconds: 0.5, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: next, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
+        gestureHudIcon = seconds >= 0 ? "goforward.10" : "gobackward.10"
+        let absSec = Int(abs(seconds))
+        gestureHudText = "\(seconds >= 0 ? "快进" : "后退") \(absSec) 秒 · \(formatClock(next))"
+        Haptics.light()
+        seekHudTask?.cancel()
+        seekHudTask = Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if !Task.isCancelled && dragMode == .none {
+                gestureHudText = nil
+            }
+        }
+        updateNowPlayingInfo()
+        scheduleAutoHide()
+    }
+
+    private func seekBy(_ seconds: Double) {
+        stepSeek(seconds)
     }
 
     private func triggerAutoScrobbleIfNeeded(epNum: Int) {
@@ -1225,6 +1480,20 @@ struct VodPlayerView: View {
             stepEpisode(-1)
             return .success
         }
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.addTarget { event in
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
+            stepSeek(-abs(interval))
+            return .success
+        }
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipForwardCommand.addTarget { event in
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
+            stepSeek(abs(interval))
+            return .success
+        }
         center.changePlaybackPositionCommand.isEnabled = true
         center.changePlaybackPositionCommand.addTarget { event in
             if let posEvt = event as? MPChangePlaybackPositionCommandEvent {
@@ -1242,6 +1511,8 @@ struct VodPlayerView: View {
         center.pauseCommand.removeTarget(nil)
         center.nextTrackCommand.removeTarget(nil)
         center.previousTrackCommand.removeTarget(nil)
+        center.skipBackwardCommand.removeTarget(nil)
+        center.skipForwardCommand.removeTarget(nil)
         center.changePlaybackPositionCommand.removeTarget(nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
@@ -1348,12 +1619,10 @@ struct IptvPlayerView: View {
 
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PiPControllerHolder()
-    @StateObject private var volumeController = SystemVolumeController()
-    @GestureState private var isHoldingFastForward: Bool = false
     @State private var channelIdx: Int
     @State private var lineIdx: Int = 0
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
-    @State private var isLandscape: Bool = false
+    @State private var isLandscape: Bool = UIDevice.current.userInterfaceIdiom == .phone ? true : false
     @State private var isBuffering: Bool = true
     @State private var showControls: Bool = true
     @State private var hideControlsTask: Task<Void, Never>? = nil
@@ -1478,11 +1747,12 @@ struct IptvPlayerView: View {
                             Spacer()
                             Button("频道") { showChannelsSheet = true }.buttonStyle(MobilePillButtonStyle())
                             Button {
-                                isLandscape.toggle()
                                 if isLandscape {
-                                    OrientationManager.forceLandscape()
+                                    isLandscape = false
+                                    OrientationManager.switchToPortrait()
                                 } else {
-                                    OrientationManager.setOrientation([.portrait, .landscapeLeft, .landscapeRight], preferred: .portrait)
+                                    isLandscape = true
+                                    OrientationManager.enterLandscape()
                                 }
                                 scheduleAutoHide()
                             } label: {
@@ -1497,8 +1767,7 @@ struct IptvPlayerView: View {
                 }
             }
             .onAppear {
-                isLandscape = geo.size.width > geo.size.height
-                OrientationManager.allowLandscape()
+                OrientationManager.enterLandscape()
                 attachTimeControlObserver()
                 playCurrentChannel()
                 scheduleAutoHide()
@@ -1573,7 +1842,7 @@ struct IptvPlayerView: View {
         }
         setPlaybackAudioSession(active: true)
         UIApplication.shared.isIdleTimerDisabled = store.keepScreenAwake
-        item.preferredForwardBufferDuration = 3.0
+        item.preferredForwardBufferDuration = 1.5
         statusObs = item.observe(\.status, options: [.new]) { observed, _ in
             if observed.status == .readyToPlay {
                 DispatchQueue.main.async { isBuffering = false }
@@ -1591,7 +1860,7 @@ struct IptvPlayerView: View {
             }
         }
         player.replaceCurrentItem(with: item)
-        player.play()
+        player.playImmediately(atRate: 1.0)
     }
 
     private func attachTimeControlObserver() {

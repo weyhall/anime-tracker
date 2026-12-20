@@ -108,6 +108,14 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 17.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.0.2 极速起播、立即横屏与 ±10 秒快进/后退
+            - **点击播放立即进入横屏观看**：强化 `OrientationManager` 遍历完整 `presentedViewController` 链并强制锁定横屏方向（即使系统开启竖屏锁定也能秒切横屏）；点播与直播点击即触发横屏，退出自动恢复竖屏，旋转按钮可随时手动切回竖屏
+            - **大幅优化起播速度（告别长时间等待）**：
+              - 新增 **本地端侧 M3U8 去广告清洗器**（`LocalM3u8Cleaner` + `LocalM3u8ResourceLoader`），手机直连上游拉取播放列表并剔除插播广告切片，**完全省去绕行 Cloudflare Worker 的二次往返延迟**，并保留 5 秒超时自动回退直连机制
+              - 调优 `AVPlayerItem.preferredForwardBufferDuration`（点播 `2.0s` / 直播 `1.5s`），起播先 Seek 再调用 `playImmediately(atRate:)`，避免先缓冲片头再重新 Seek 导致双倍等待
+              - 点击播放立即取消详情页剩余搜源与测速探活任务，并将后台探活收敛为前 3 路，全部带宽让渡给视频首帧
+            - **新增中央 ±10 秒快进 / 后退按钮**：播放控制层居中新增 `后退 10 秒` / `播放·暂停（内嵌缓冲圈）` / `快进 10 秒` 三键，支持连点累加跳转（如连点 3 次快进 30 秒）、关键帧友好容差秒开与 HUD 提示；同步接入锁屏控制中心 `skipBackward` / `skipForward`（±10s）
+
             ### v3.0.1 修复与优化
             - **修复「继续观看」黑框无海报**：自动从片单/首页/电影/今日放送交叉补全缺失封面，支持本地持久化缓存 + 异步反查 Bangumi/TMDB 海报；同时服务端 `GET /api/play/progress` 自动回填旧记录海报、`PUT` 合并保留已有元数据不再被覆盖
             - **修复单击屏幕误触发 `2.0x` 快进**：重写长按快进手势为 `LongPressGesture(minimumDuration: 0.45, maximumDistance: 15)` 串联拖动跟踪，确保单击仅显隐控制栏、双击播放/暂停、真正长按 ≥0.45s 才触发 2.0x 快进且松手恢复

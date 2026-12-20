@@ -82,6 +82,38 @@ struct TestRunner {
         let enriched = bareProg.enriched(from: [libItem])
         expect(enriched.cover == "https://img.example.com/frxxz.jpg" && enriched.bgmId == 999, "PlayProgress.enriched backfills cover and bgmId")
 
+        // 9. LocalM3u8Cleaner round-trip, ad removal & master rewrite
+        let origUrl = URL(string: "https://cdn.main.example/vod/123/index.m3u8")!
+        let customUrl = LocalM3u8Cleaner.customURL(for: origUrl)
+        expect(customUrl?.absoluteString == "yzclean-https://cdn.main.example/vod/123/index.m3u8", "LocalM3u8Cleaner builds custom scheme URL")
+        expect(customUrl.flatMap { LocalM3u8Cleaner.originalURL(for: $0) } == origUrl, "LocalM3u8Cleaner restores original URL")
+
+        let mediaM3u8 = """
+        #EXTM3U
+        #EXT-X-TARGETDURATION:10
+        #EXTINF:10.0,
+        seg001.ts
+        #EXTINF:10.0,
+        seg002.ts
+        #EXT-X-DISCONTINUITY
+        #EXTINF:6.0,
+        https://ads.evil.example/preroll/ad001.ts
+        #EXT-X-DISCONTINUITY
+        #EXTINF:10.0,
+        seg003.ts
+        #EXT-X-ENDLIST
+        """
+        let cleanedMedia = LocalM3u8Cleaner.clean(rawText: mediaM3u8, baseUrl: origUrl)
+        expect(cleanedMedia.removedSegments == 1 && !cleanedMedia.text.contains("ads.evil.example") && cleanedMedia.text.contains("https://cdn.main.example/vod/123/seg001.ts"), "LocalM3u8Cleaner strips ad discontinuity and resolves relative URLs")
+
+        let masterM3u8 = """
+        #EXTM3U
+        #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
+        1080p/index.m3u8
+        """
+        let cleanedMaster = LocalM3u8Cleaner.clean(rawText: masterM3u8, baseUrl: origUrl)
+        expect(cleanedMaster.isMaster && cleanedMaster.text.contains("yzclean-https://cdn.main.example/vod/123/1080p/index.m3u8"), "LocalM3u8Cleaner rewrites master variant URLs")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

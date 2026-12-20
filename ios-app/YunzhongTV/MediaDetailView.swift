@@ -21,6 +21,7 @@ struct MediaDetailView: View {
     @State private var searchStatusText: String = "正在搜索线路..."
     @State private var isSearchingSources: Bool = false
     @State private var streamTask: Task<Void, Never>? = nil
+    @State private var probeTasks: [Task<Void, Never>] = []
     @State private var activePlayerLaunch: VodLaunchPayload? = nil
     @State private var statusMessage: String? = nil
     @State private var hasLoadedInitial: Bool = false
@@ -129,6 +130,8 @@ struct MediaDetailView: View {
         }
         .onDisappear {
             streamTask?.cancel()
+            probeTasks.forEach { $0.cancel() }
+            probeTasks.removeAll()
         }
         .alert("自定义搜源关键词", isPresented: $showManualKeywordAlert) {
             TextField("输入片名关键词（如：葬送的芙莉莲）", text: $manualKeywordInput)
@@ -431,6 +434,7 @@ struct MediaDetailView: View {
                                 let meta = episodeMetaMap[epNum]
                                 Button {
                                     let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
+                                    prepareForPlaybackLaunch()
                                     activePlayerLaunch = VodLaunchPayload(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
                                 } label: {
                                     HStack {
@@ -471,6 +475,7 @@ struct MediaDetailView: View {
                                 Button {
                                     Haptics.selection()
                                     let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
+                                    prepareForPlaybackLaunch()
                                     activePlayerLaunch = VodLaunchPayload(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
                                 } label: {
                                     HStack(spacing: 4) {
@@ -708,16 +713,25 @@ struct MediaDetailView: View {
     }
 
     private func probeTopSources() {
-        let candidates = Array(sources.prefix(6)).filter { !probedSourceKeys.contains($0.uniqueKey) && !$0.episodes.isEmpty }
+        let candidates = Array(sources.prefix(3)).filter { !probedSourceKeys.contains($0.uniqueKey) && !$0.episodes.isEmpty }
         for sr in candidates {
             probedSourceKeys.insert(sr.uniqueKey)
             guard let urlStr = sr.episodes.first?.url, !urlStr.isEmpty else { continue }
             let key = sr.uniqueKey
-            Task {
+            let task = Task {
                 let info = await ApiClient.shared.probeStreamQuality(urlString: urlStr)
+                guard !Task.isCancelled else { return }
                 sourceProbeMap[key] = info
             }
+            probeTasks.append(task)
         }
+    }
+
+    private func prepareForPlaybackLaunch() {
+        streamTask?.cancel()
+        probeTasks.forEach { $0.cancel() }
+        probeTasks.removeAll()
+        OrientationManager.enterLandscape()
     }
 
     private func startPrimaryPlayback() {
@@ -728,6 +742,7 @@ struct MediaDetailView: View {
             epIdx = PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: rp.epLabel, fallbackIdx: rp.epIndex)
             if rp.source == sr.source && rp.position > 5 { startPos = rp.position }
         }
+        prepareForPlaybackLaunch()
         activePlayerLaunch = VodLaunchPayload(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
     }
 
