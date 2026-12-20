@@ -174,8 +174,8 @@ struct IptvView: View {
                     Task { await loadActivePlaylist(forceRefresh: true, showSpinner: true) }
                 }
             }
-            .fullScreenCover(item: $launchPayload) { payload in
-                IptvPlayerView(channels: payload.channels, initialIndex: payload.index)
+            .orientationFullScreenCover(item: $launchPayload, initialLandscape: true) { payload, closeCover in
+                IptvPlayerView(channels: payload.channels, initialIndex: payload.index, onClose: closeCover)
             }
         }
         .task {

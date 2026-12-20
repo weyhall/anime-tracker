@@ -86,13 +86,14 @@ struct MediaDetailView: View {
                 .disabled(!store.isLoggedIn)
             }
         }
-        .fullScreenCover(item: $activePlayerLaunch) { payload in
+        .orientationFullScreenCover(item: $activePlayerLaunch, initialLandscape: true) { payload, closeCover in
             VodPlayerView(
                 mediaItem: item,
                 sources: sources,
                 initialSourceIndex: payload.sourceIndex,
                 initialEpisodeIndex: payload.episodeIndex,
-                initialPosition: payload.startPosition
+                initialPosition: payload.startPosition,
+                onClose: closeCover
             ) { finalSourceIdx, finalEpIdx, finalPos, finalDur in
                 selectedSourceIdx = finalSourceIdx
                 if sources.indices.contains(finalSourceIdx) {
@@ -731,7 +732,6 @@ struct MediaDetailView: View {
         streamTask?.cancel()
         probeTasks.forEach { $0.cancel() }
         probeTasks.removeAll()
-        OrientationManager.enterLandscape()
     }
 
     private func startPrimaryPlayback() {

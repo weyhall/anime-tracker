@@ -108,6 +108,11 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 17.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.0.3 修复点击播放自动横屏与横竖屏按钮
+            - **彻底重构横竖屏切换机制（UIKit 原生容器）**：放弃易被 SwiftUI `PresentationHostingController` 拦截的 `.fullScreenCover`，改为自定义 `OrientationHostingController` + `OrientationPresenterBridge` 全屏模态呈现播放器，直接重写 `supportedInterfaceOrientations`、`preferredInterfaceOrientationForPresentation`、`shouldAutorotate` 与 `prefersHomeIndicatorAutoHidden`
+            - **递归刷新全视图树方向**：`OrientationManager` 递归遍历 `UITabBarController` / `UINavigationController` / `children` / `presentedViewController` 调用 `setNeedsUpdateOfSupportedInterfaceOrientations()`，并补充 `requestGeometryUpdate` 失败自动重试与 `Info.plist` `UIRequiresFullScreen`
+            - **修复底部横/竖屏按钮失效**：改为直接根据 `geo.size.width > geo.size.height` 实时判断当前方向，`switchToPortrait()` 强制锁定 `.portrait`、`enterLandscape()` 强制锁定 `[.landscapeLeft, .landscapeRight]`，点击播放直接以横屏弹出，手动切换与退出恢复竖屏均稳定生效
+
             ### v3.0.2 极速起播、立即横屏与 ±10 秒快进/后退
             - **点击播放立即进入横屏观看**：强化 `OrientationManager` 遍历完整 `presentedViewController` 链并强制锁定横屏方向（即使系统开启竖屏锁定也能秒切横屏）；点播与直播点击即触发横屏，退出自动恢复竖屏，旋转按钮可随时手动切回竖屏
             - **大幅优化起播速度（告别长时间等待）**：

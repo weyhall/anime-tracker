@@ -308,6 +308,7 @@ struct VodPlayerView: View {
     let initialSourceIndex: Int
     let initialEpisodeIndex: Int
     let initialPosition: Double
+    var onClose: (() -> Void)? = nil
     let onFinish: (Int, Int, Double, Double) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -377,6 +378,7 @@ struct VodPlayerView: View {
         initialSourceIndex: Int,
         initialEpisodeIndex: Int,
         initialPosition: Double,
+        onClose: (() -> Void)? = nil,
         onFinish: @escaping (Int, Int, Double, Double) -> Void
     ) {
         self.mediaItem = mediaItem
@@ -384,6 +386,7 @@ struct VodPlayerView: View {
         self.initialSourceIndex = initialSourceIndex
         self.initialEpisodeIndex = initialEpisodeIndex
         self.initialPosition = initialPosition
+        self.onClose = onClose
         self.onFinish = onFinish
         let clampedSourceIdx = max(0, min(initialSourceIndex, max(0, sources.count - 1)))
         let maxEpIdx = sources.indices.contains(clampedSourceIdx) ? max(0, sources[clampedSourceIdx].episodes.count - 1) : 0
@@ -562,7 +565,7 @@ struct VodPlayerView: View {
                             Spacer()
                         }
                     } else {
-                        controlsOverlay
+                        controlsOverlay(isCurrentlyLandscape: geo.size.width > geo.size.height)
                             .transition(.opacity)
                     }
                 }
@@ -571,12 +574,6 @@ struct VodPlayerView: View {
         .statusBarHidden(!showControls)
         .onAppear {
             didFinalize = false
-            OrientationManager.enterLandscape()
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    if !didFinalize { OrientationManager.enterLandscape() }
-                }
-            }
             attachObservers()
             setupRemoteCommands()
             playCurrent(resumeSec: initialPosition)
@@ -593,7 +590,9 @@ struct VodPlayerView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             finalizePlaybackIfNeeded()
             setPlaybackAudioSession(active: false)
-            OrientationManager.lockPortraitIfPhone()
+            if onClose == nil {
+                OrientationManager.lockPortraitIfPhone()
+            }
         }
         .sheet(isPresented: $showEpisodesSheet) {
             episodesSheetView
@@ -608,7 +607,7 @@ struct VodPlayerView: View {
 
     // MARK: - Controls Overlay
 
-    private var controlsOverlay: some View {
+    private func controlsOverlay(isCurrentlyLandscape: Bool) -> some View {
         VStack(spacing: 0) {
             // Top bar
             HStack(spacing: 12) {
@@ -852,18 +851,20 @@ struct VodPlayerView: View {
                     }
 
                     Button {
-                        if isLandscape {
-                            isLandscape = false
+                        if isCurrentlyLandscape {
                             OrientationManager.switchToPortrait()
+                            showBanner("切换至竖屏")
                         } else {
-                            isLandscape = true
                             OrientationManager.enterLandscape()
+                            showBanner("切换至横屏")
                         }
+                        Haptics.selection()
                         scheduleAutoHide()
                     } label: {
-                        Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                        Image(systemName: isCurrentlyLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
                             .font(.system(size: 16))
                             .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
                     }
                 }
             }
@@ -1583,7 +1584,11 @@ struct VodPlayerView: View {
 
     private func closePlayer() {
         finalizePlaybackIfNeeded()
-        dismiss()
+        if let onClose = onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     private func scheduleAutoHide() {
@@ -1613,6 +1618,7 @@ struct VodPlayerView: View {
 struct IptvPlayerView: View {
     let channels: [IptvChannel]
     let initialIndex: Int
+    var onClose: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: AppStore
@@ -1631,9 +1637,10 @@ struct IptvPlayerView: View {
     @State private var statusObs: NSKeyValueObservation? = nil
     @State private var timeControlObs: NSKeyValueObservation? = nil
 
-    init(channels: [IptvChannel], initialIndex: Int) {
+    init(channels: [IptvChannel], initialIndex: Int, onClose: (() -> Void)? = nil) {
         self.channels = channels
         self.initialIndex = initialIndex
+        self.onClose = onClose
         _channelIdx = State(initialValue: max(0, min(initialIndex, max(0, channels.count - 1))))
     }
 
@@ -1686,7 +1693,11 @@ struct IptvPlayerView: View {
                             Button {
                                 hideControlsTask?.cancel()
                                 player.pause()
-                                dismiss()
+                                if let onClose = onClose {
+                                    onClose()
+                                } else {
+                                    dismiss()
+                                }
                             } label: {
                                 Image(systemName: "chevron.left")
                                     .font(.system(size: 18, weight: .bold))
@@ -1746,18 +1757,21 @@ struct IptvPlayerView: View {
                             }
                             Spacer()
                             Button("频道") { showChannelsSheet = true }.buttonStyle(MobilePillButtonStyle())
+                            let isCurrentlyLandscape = geo.size.width > geo.size.height
                             Button {
-                                if isLandscape {
-                                    isLandscape = false
+                                if isCurrentlyLandscape {
                                     OrientationManager.switchToPortrait()
+                                    showBanner("切换至竖屏")
                                 } else {
-                                    isLandscape = true
                                     OrientationManager.enterLandscape()
+                                    showBanner("切换至横屏")
                                 }
+                                Haptics.selection()
                                 scheduleAutoHide()
                             } label: {
-                                Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                                Image(systemName: isCurrentlyLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
                                     .foregroundStyle(.white)
+                                    .frame(width: 32, height: 32)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1767,7 +1781,6 @@ struct IptvPlayerView: View {
                 }
             }
             .onAppear {
-                OrientationManager.enterLandscape()
                 attachTimeControlObserver()
                 playCurrentChannel()
                 scheduleAutoHide()
@@ -1782,7 +1795,9 @@ struct IptvPlayerView: View {
             player.pause()
             UIApplication.shared.isIdleTimerDisabled = false
             setPlaybackAudioSession(active: false)
-            OrientationManager.lockPortraitIfPhone()
+            if onClose == nil {
+                OrientationManager.lockPortraitIfPhone()
+            }
         }
         .sheet(isPresented: $showChannelsSheet) {
             NavigationStack {
