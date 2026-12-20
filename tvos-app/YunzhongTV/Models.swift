@@ -295,6 +295,59 @@ struct SeriesRelation: Identifiable, Hashable {
         return sr
     }
 
+    func matches(_ item: MediaItem) -> Bool {
+        if !key.isEmpty && (item.id == key || item.progressKey == key || item.discoverKey == key) {
+            return true
+        }
+        if !sourceId.isEmpty && (item.sourceId == sourceId || item.discoverKey == sourceId) {
+            return true
+        }
+        if bgmId > 0 && item.bgmId == bgmId {
+            return true
+        }
+        if tmdbId > 0 && item.tmdbId == tmdbId {
+            return true
+        }
+        let itemNorm = PlaySearchKeywordHelper.normalizeTitleKey(item.title)
+        if !itemNorm.isEmpty {
+            let titleNorm = PlaySearchKeywordHelper.normalizeTitleKey(title)
+            if !titleNorm.isEmpty && titleNorm == itemNorm { return true }
+            let sourceNorm = PlaySearchKeywordHelper.normalizeTitleKey(sourceTitle)
+            if !sourceNorm.isEmpty && sourceNorm == itemNorm { return true }
+        }
+        return false
+    }
+
+    func enriched(from catalog: [MediaItem]) -> PlayProgress {
+        guard cover.isEmpty || bgmId == 0 || tmdbId == 0 || sourceId.isEmpty else { return self }
+        let matched = catalog.first(where: { matches($0) && !$0.cover.isEmpty }) ?? catalog.first(where: { matches($0) })
+        guard let item = matched else { return self }
+        var copy = self
+        if copy.cover.isEmpty && !item.cover.isEmpty { copy.cover = item.cover }
+        if copy.bgmId == 0 && item.bgmId > 0 { copy.bgmId = item.bgmId }
+        if copy.tmdbId == 0 && item.tmdbId > 0 {
+            copy.tmdbId = item.tmdbId
+            if copy.tmdbType.isEmpty { copy.tmdbType = item.tmdbType }
+        }
+        if copy.sourceId.isEmpty && !item.discoverKey.isEmpty { copy.sourceId = item.discoverKey }
+        if copy.total == 0 && item.total > 0 { copy.total = item.total }
+        return copy
+    }
+
+    func matchedMediaItem(from catalog: [MediaItem]) -> MediaItem {
+        if let saved = catalog.first(where: { $0.isSaved && matches($0) }) {
+            var copy = saved
+            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
+            return copy
+        }
+        if let found = catalog.first(where: { matches($0) }) {
+            var copy = found
+            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
+            return copy
+        }
+        return toMediaItem()
+    }
+
     func toMediaItem() -> MediaItem {
         var m = MediaItem()
         if source == "vod" {
@@ -344,6 +397,99 @@ struct EpisodeChunk: Identifiable, Hashable {
     let label: String
 }
 
+enum PlaySearchKeywordHelper {
+    static func normalizeTitleKey(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        let stripSet = CharacterSet.whitespacesAndNewlines.union(
+            CharacterSet(charactersIn: ":：·・,，.。!！?？'\"“”‘’《》()（）[]【】-—–_/\\|~～")
+        )
+        let scalars = lower.unicodeScalars.filter { !stripSet.contains($0) }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    private static func replacingRegex(_ text: String, pattern: String, with template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return text
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+    }
+
+    private static func collapseSpaces(_ text: String) -> String {
+        let parts = text.replacingOccurrences(of: "\u{3000}", with: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+        return parts.joined(separator: " ")
+    }
+
+    private static func trimEdgePunctuation(_ text: String) -> String {
+        let edgeSet = CharacterSet.whitespacesAndNewlines.union(
+            CharacterSet(charactersIn: "！!？?·・:：-—–_~～")
+        )
+        return text.trimmingCharacters(in: edgeSet)
+    }
+
+    static func primaryKeyword(title: String, mediaType: String = "anime") -> String {
+        var s = title.replacingOccurrences(of: "\u{3000}", with: " ")
+        s = replacingRegex(s, pattern: "[（(【\\[][^）)】\\]]*[）)】\\]]", with: " ")
+        if mediaType == "short" {
+            s = replacingRegex(s, pattern: "\\s*(?:AI漫剧|Ai漫剧|ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|完整版|未删减|合全集|全集|合集)\\s*$", with: "")
+        } else {
+            s = replacingRegex(s, pattern: "\\s*第\\s*[0-9一二三四五六七八九十百两]+\\s*(?:部分|季度|季|期|部|篇|弹|章)\\s*", with: " ")
+            s = replacingRegex(s, pattern: "\\s*(?:Part\\s*\\.?\\s*\\d+|Season\\s*\\d+|Cour\\s*\\d+|S\\d{1,2})\\s*", with: " ")
+            s = replacingRegex(s, pattern: "\\s*(?:剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD)\\s*", with: " ")
+        }
+        s = collapseSpaces(s)
+        s = trimEdgePunctuation(s)
+        if s.count > 55 {
+            s = String(s.prefix(55)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s.isEmpty ? trimEdgePunctuation(String(title.prefix(55))) : s
+    }
+
+    static func searchCandidates(title: String, originalTitle: String = "", mediaType: String = "anime") -> [String] {
+        var candidates: [String] = []
+        var seen = Set<String>()
+
+        func add(_ raw: String) {
+            let trimmed = collapseSpaces(raw)
+            let capped = trimmed.count > 55 ? String(trimmed.prefix(55)).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+            guard !capped.isEmpty else { return }
+            let key = capped.lowercased()
+            guard !seen.contains(key) else { return }
+            seen.insert(key)
+            candidates.append(capped)
+        }
+
+        let primary = primaryKeyword(title: title, mediaType: mediaType)
+        add(primary)
+
+        if primary.contains(" ") {
+            add(primary.replacingOccurrences(of: " ", with: ""))
+        }
+
+        let splitSource = title.replacingOccurrences(of: "\u{3000}", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        for sep in ["：", ":", "—", " - ", " "] {
+            if let range = splitSource.range(of: sep) {
+                let prefix = trimEdgePunctuation(replacingRegex(String(splitSource[..<range.lowerBound]), pattern: "[（(【\\[][^）)】\\]]*[）)】\\]]", with: ""))
+                if prefix.count >= 2 {
+                    add(prefix)
+                    break
+                }
+            }
+        }
+
+        add(trimEdgePunctuation(title))
+
+        let origTrimmed = originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !origTrimmed.isEmpty {
+            add(primaryKeyword(title: origTrimmed, mediaType: mediaType))
+        }
+
+        return Array(candidates.prefix(4))
+    }
+}
+
 struct PlaySourceResult: Identifiable, Hashable {
     var id: String { uniqueKey }
     var source: String = ""
@@ -384,24 +530,32 @@ struct PlaySourceResult: Identifiable, Hashable {
         r.score = jsonInt(o, "score")
 
         var best: [PlayEpisode] = []
+        var bestHasM3u8 = false
         if let groups = o["groups"] as? [[Any]] {
             for arr in groups {
                 guard !arr.isEmpty else { continue }
                 var parsed: [PlayEpisode] = []
-                var m3u8Count = 0
+                var hasM3u8 = false
                 for (j, raw) in arr.enumerated() {
                     guard let epObj = raw as? [String: Any] else { continue }
                     let url = jsonString(epObj, "url")
                     guard !url.isEmpty else { continue }
                     let label = jsonString(epObj, "label", fallback: "第\(j + 1)集")
-                    if url.lowercased().contains(".m3u8") { m3u8Count += 1 }
+                    if url.lowercased().contains(".m3u8") { hasM3u8 = true }
                     parsed.append(PlayEpisode(label: label, url: url))
                 }
-                if !parsed.isEmpty {
-                    if best.isEmpty || m3u8Count > 0 {
-                        best = parsed
-                        if m3u8Count > 0 { break }
-                    }
+                guard !parsed.isEmpty else { continue }
+                let isBetter: Bool
+                if best.isEmpty {
+                    isBetter = true
+                } else if hasM3u8 != bestHasM3u8 {
+                    isBetter = hasM3u8
+                } else {
+                    isBetter = parsed.count > best.count
+                }
+                if isBetter {
+                    best = parsed
+                    bestHasM3u8 = hasM3u8
                 }
             }
         }
@@ -563,6 +717,59 @@ struct PlayProgress: Codable, Hashable, Identifiable {
     var formattedPosition: String {
         let sec = max(0, Int(position))
         return String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    func matches(_ item: MediaItem) -> Bool {
+        if !key.isEmpty && (item.id == key || item.progressKey == key || item.discoverKey == key) {
+            return true
+        }
+        if !sourceId.isEmpty && (item.sourceId == sourceId || item.discoverKey == sourceId) {
+            return true
+        }
+        if bgmId > 0 && item.bgmId == bgmId {
+            return true
+        }
+        if tmdbId > 0 && item.tmdbId == tmdbId {
+            return true
+        }
+        let itemNorm = PlaySearchKeywordHelper.normalizeTitleKey(item.title)
+        if !itemNorm.isEmpty {
+            let titleNorm = PlaySearchKeywordHelper.normalizeTitleKey(title)
+            if !titleNorm.isEmpty && titleNorm == itemNorm { return true }
+            let sourceNorm = PlaySearchKeywordHelper.normalizeTitleKey(sourceTitle)
+            if !sourceNorm.isEmpty && sourceNorm == itemNorm { return true }
+        }
+        return false
+    }
+
+    func enriched(from catalog: [MediaItem]) -> PlayProgress {
+        guard cover.isEmpty || bgmId == 0 || tmdbId == 0 || sourceId.isEmpty else { return self }
+        let matched = catalog.first(where: { matches($0) && !$0.cover.isEmpty }) ?? catalog.first(where: { matches($0) })
+        guard let item = matched else { return self }
+        var copy = self
+        if copy.cover.isEmpty && !item.cover.isEmpty { copy.cover = item.cover }
+        if copy.bgmId == 0 && item.bgmId > 0 { copy.bgmId = item.bgmId }
+        if copy.tmdbId == 0 && item.tmdbId > 0 {
+            copy.tmdbId = item.tmdbId
+            if copy.tmdbType.isEmpty { copy.tmdbType = item.tmdbType }
+        }
+        if copy.sourceId.isEmpty && !item.discoverKey.isEmpty { copy.sourceId = item.discoverKey }
+        if copy.total == 0 && item.total > 0 { copy.total = item.total }
+        return copy
+    }
+
+    func matchedMediaItem(from catalog: [MediaItem]) -> MediaItem {
+        if let saved = catalog.first(where: { $0.isSaved && matches($0) }) {
+            var copy = saved
+            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
+            return copy
+        }
+        if let found = catalog.first(where: { matches($0) }) {
+            var copy = found
+            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
+            return copy
+        }
+        return toMediaItem()
     }
 
     func toMediaItem() -> MediaItem {
@@ -740,6 +947,59 @@ struct TvPushPayload: Identifiable, Hashable {
     let cover: String
     let iptvUrl: String
     let iptvName: String
+
+    func matches(_ item: MediaItem) -> Bool {
+        if !key.isEmpty && (item.id == key || item.progressKey == key || item.discoverKey == key) {
+            return true
+        }
+        if !sourceId.isEmpty && (item.sourceId == sourceId || item.discoverKey == sourceId) {
+            return true
+        }
+        if bgmId > 0 && item.bgmId == bgmId {
+            return true
+        }
+        if tmdbId > 0 && item.tmdbId == tmdbId {
+            return true
+        }
+        let itemNorm = PlaySearchKeywordHelper.normalizeTitleKey(item.title)
+        if !itemNorm.isEmpty {
+            let titleNorm = PlaySearchKeywordHelper.normalizeTitleKey(title)
+            if !titleNorm.isEmpty && titleNorm == itemNorm { return true }
+            let sourceNorm = PlaySearchKeywordHelper.normalizeTitleKey(sourceTitle)
+            if !sourceNorm.isEmpty && sourceNorm == itemNorm { return true }
+        }
+        return false
+    }
+
+    func enriched(from catalog: [MediaItem]) -> PlayProgress {
+        guard cover.isEmpty || bgmId == 0 || tmdbId == 0 || sourceId.isEmpty else { return self }
+        let matched = catalog.first(where: { matches($0) && !$0.cover.isEmpty }) ?? catalog.first(where: { matches($0) })
+        guard let item = matched else { return self }
+        var copy = self
+        if copy.cover.isEmpty && !item.cover.isEmpty { copy.cover = item.cover }
+        if copy.bgmId == 0 && item.bgmId > 0 { copy.bgmId = item.bgmId }
+        if copy.tmdbId == 0 && item.tmdbId > 0 {
+            copy.tmdbId = item.tmdbId
+            if copy.tmdbType.isEmpty { copy.tmdbType = item.tmdbType }
+        }
+        if copy.sourceId.isEmpty && !item.discoverKey.isEmpty { copy.sourceId = item.discoverKey }
+        if copy.total == 0 && item.total > 0 { copy.total = item.total }
+        return copy
+    }
+
+    func matchedMediaItem(from catalog: [MediaItem]) -> MediaItem {
+        if let saved = catalog.first(where: { $0.isSaved && matches($0) }) {
+            var copy = saved
+            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
+            return copy
+        }
+        if let found = catalog.first(where: { matches($0) }) {
+            var copy = found
+            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
+            return copy
+        }
+        return toMediaItem()
+    }
 
     func toMediaItem() -> MediaItem {
         var m = MediaItem()

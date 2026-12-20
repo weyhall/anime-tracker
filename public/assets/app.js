@@ -3202,10 +3202,20 @@
       const duration = typeof opts.duration === "number"
         ? opts.duration
         : video && Number.isFinite(video.duration) ? video.duration : 0;
+      const matchedItem =
+        Array.isArray(allItems)
+          ? allItems.find((it) => it && (it.id === playSession.key || (playSession.bgmId && Number(it.bgmId) === Number(playSession.bgmId))))
+          : null;
       const payload = {
         key: playSession.key,
         title: playSession.title,
         mediaType: playSession.mediaType || "anime",
+        cover: playSession.cover || matchedItem?.cover || "",
+        bgmId: Number(playSession.bgmId || matchedItem?.bgmId) || null,
+        tmdbId: Number(playSession.tmdbId || matchedItem?.tmdbId) || null,
+        tmdbType: playSession.tmdbType || matchedItem?.tmdbType || "",
+        sourceId: matchedItem?.sourceId || "",
+        total: Number(matchedItem?.total) || 0,
         source: cur.source,
         sourceName: cur.sourceName,
         sourceTitle: cur.title,

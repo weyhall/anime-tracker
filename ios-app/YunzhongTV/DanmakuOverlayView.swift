@@ -6,13 +6,14 @@ struct DanmakuOverlayView: View {
     let comments: [DanmakuComment]
     let enabled: Bool
     let opacity: Double
+    var isPlaying: Bool = true
 
     private let scrollDuration: Double = 7.2
     private let fixedDuration: Double = 3.8
 
     var body: some View {
         if enabled && !comments.isEmpty {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { _ in
                 Canvas { context, size in
                     let curTime = player.currentTime().seconds
                     guard curTime.isFinite, curTime >= 0 else { return }

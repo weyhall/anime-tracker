@@ -119,16 +119,6 @@ private func formatResolution(_ size: CGSize) -> String {
     return ""
 }
 
-private func setSystemVolume(_ delta: Float) {
-    let volumeView = MPVolumeView(frame: .zero)
-    if let slider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
-            let next = max(0, min(1, slider.value + delta))
-            slider.value = next
-        }
-    }
-}
-
 private func currentBrightness() -> CGFloat {
     if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
         return scene.screen.brightness
@@ -140,6 +130,39 @@ private func setBrightness(_ val: CGFloat) {
     let clamped = max(0.05, min(1.0, val))
     if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
         scene.screen.brightness = clamped
+    }
+}
+
+final class SystemVolumeController: ObservableObject {
+    weak var slider: UISlider?
+
+    func setVolume(_ value: Float) {
+        let clamped = max(0.0, min(1.0, value))
+        DispatchQueue.main.async { [weak self] in
+            self?.slider?.setValue(clamped, animated: false)
+            self?.slider?.sendActions(for: .valueChanged)
+        }
+    }
+}
+
+struct HiddenSystemVolumeView: UIViewRepresentable {
+    let controller: SystemVolumeController
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        view.clipsToBounds = true
+        view.showsRouteButton = false
+        if let slider = view.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            controller.slider = slider
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        if controller.slider == nil,
+           let slider = uiView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            controller.slider = slider
+        }
     }
 }
 
@@ -158,6 +181,8 @@ struct VodPlayerView: View {
 
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PiPControllerHolder()
+    @StateObject private var volumeController = SystemVolumeController()
+    @GestureState private var isHoldingFastForward: Bool = false
 
     @State private var sourceIdx: Int
     @State private var epIdx: Int
@@ -178,9 +203,12 @@ struct VodPlayerView: View {
     @State private var hideControlsTask: Task<Void, Never>? = nil
 
     @State private var showEpisodesSheet: Bool = false
+    @State private var selectedSheetChunk: Int = 0
+    @State private var reverseSheetEpisodes: Bool = false
     @State private var showSourcesSheet: Bool = false
     @State private var showSkipSheet: Bool = false
     @State private var statusBanner: String? = nil
+    @State private var bannerTask: Task<Void, Never>? = nil
     @State private var gestureHudText: String? = nil
     @State private var gestureHudIcon: String = ""
     @State private var nextEpCountdown: Int? = nil
@@ -188,6 +216,7 @@ struct VodPlayerView: View {
     @State private var danmakuComments: [DanmakuComment] = []
     @State private var timeObserver: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
+    @State private var interruptionObserver: NSObjectProtocol? = nil
     @State private var itemStatusObs: NSKeyValueObservation? = nil
     @State private var pendingSeekSec: Double = 0
     @State private var failedSourceKeys: Set<String> = []
@@ -247,6 +276,11 @@ struct VodPlayerView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
+                HiddenSystemVolumeView(controller: volumeController)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+
                 PlayerLayerView(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
                     .ignoresSafeArea()
 
@@ -254,11 +288,24 @@ struct VodPlayerView: View {
                     player: player,
                     comments: danmakuComments,
                     enabled: store.danmakuEnabled,
-                    opacity: store.danmakuOpacity
+                    opacity: store.danmakuOpacity,
+                    isPlaying: isPlaying
                 )
                 .ignoresSafeArea()
 
-                // Gesture capture layer
+                // Gesture capture layer:
+                // - Single tap: toggle controls
+                // - Double tap: toggle play/pause
+                // - True long-press (>= 0.45s without moving): temporary 2.0x fast-forward until release
+                // - Horizontal drag: seek; Vertical drag (left): brightness; Vertical drag (right): volume
+                let longPressHold = LongPressGesture(minimumDuration: 0.45, maximumDistance: 15)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .updating($isHoldingFastForward) { value, state, _ in
+                        if case .second(true, _) = value {
+                            state = true
+                        }
+                    }
+
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
@@ -272,10 +319,22 @@ struct VodPlayerView: View {
                         }
                         if showControls { scheduleAutoHide() }
                     }
-                    .onLongPressGesture(minimumDuration: 0.45, pressing: { pressing in
-                        guard !isLocked else { return }
-                        if pressing {
-                            if isPlaying && !isTempFastForward {
+                    .simultaneousGesture(longPressHold)
+                    .gesture(
+                        DragGesture(minimumDistance: 16)
+                            .onChanged { value in
+                                guard !isLocked && !isTempFastForward else { return }
+                                handleDragChanged(value: value, size: geo.size)
+                            }
+                            .onEnded { value in
+                                guard !isLocked else { return }
+                                handleDragEnded(value: value, size: geo.size)
+                            }
+                    )
+                    .onChange(of: isHoldingFastForward) { _, holding in
+                        if holding {
+                            guard !isLocked && isPlaying && dragMode == .none else { return }
+                            if !isTempFastForward {
                                 isTempFastForward = true
                                 player.rate = 2.0
                                 Haptics.light()
@@ -284,18 +343,10 @@ struct VodPlayerView: View {
                             isTempFastForward = false
                             if isPlaying { player.rate = playbackRate }
                         }
-                    }, perform: {})
-                    .gesture(
-                        DragGesture(minimumDistance: 16)
-                            .onChanged { value in
-                                guard !isLocked else { return }
-                                handleDragChanged(value: value, size: geo.size)
-                            }
-                            .onEnded { value in
-                                guard !isLocked else { return }
-                                handleDragEnded(value: value, size: geo.size)
-                            }
-                    )
+                    }
+                    .onChange(of: geo.size) { _, nextSize in
+                        isLandscape = nextSize.width > nextSize.height
+                    }
 
                 // Buffering spinner
                 if isBuffering {
@@ -390,6 +441,7 @@ struct VodPlayerView: View {
         }
         .onDisappear {
             hideControlsTask?.cancel()
+            bannerTask?.cancel()
             detachObservers()
             clearRemoteCommands()
             UIApplication.shared.isIdleTimerDisabled = false
@@ -510,7 +562,9 @@ struct VodPlayerView: View {
                         ),
                         in: 0...max(1, currentDur)
                     ) { editing in
-                        if !editing {
+                        if editing {
+                            hideControlsTask?.cancel()
+                        } else {
                             isDraggingSlider = false
                             let cm = CMTime(seconds: sliderPos, preferredTimescale: 600)
                             player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -630,37 +684,82 @@ struct VodPlayerView: View {
     private var episodesSheetView: some View {
         NavigationStack {
             let watchedSet = store.watchedEpisodes(for: mediaItem.progressKey)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if let sr = activeSource {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                            ForEach(Array(sr.episodes.enumerated()), id: \.offset) { idx, ep in
-                                let num = PlaySourceResult.extractEpisodeNumber(ep.label)
-                                let epNum = num > 0 ? num : (idx + 1)
-                                let isWatched = watchedSet.contains(epNum)
-                                Button {
-                                    showEpisodesSheet = false
-                                    epIdx = idx
-                                    playCurrent(resumeSec: 0)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(ep.label).lineLimit(1)
-                                        if isWatched {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(idx == epIdx ? .white : AppTheme.accent)
+            VStack(spacing: 0) {
+                if let sr = activeSource {
+                    let chunks = sr.episodes.count > 48
+                        ? PlaySourceResult.buildEpisodeChunks(total: sr.episodes.count, chunkSize: 50)
+                        : []
+                    let safeChunkIdx = chunks.isEmpty ? 0 : max(0, min(selectedSheetChunk, chunks.count - 1))
+                    let start = chunks.isEmpty ? 0 : chunks[safeChunkIdx].startIndex
+                    let end = chunks.isEmpty ? sr.episodes.count : chunks[safeChunkIdx].endIndex
+                    let basePairs = (start..<end).map { ($0, sr.episodes[$0]) }
+                    let visiblePairs = reverseSheetEpisodes ? Array(basePairs.reversed()) : basePairs
+
+                    if !chunks.isEmpty || sr.episodes.count > 1 {
+                        HStack(spacing: 10) {
+                            if !chunks.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(chunks) { chunk in
+                                            Button(chunk.label) {
+                                                selectedSheetChunk = chunk.id
+                                                Haptics.selection()
+                                            }
+                                            .buttonStyle(MobilePillButtonStyle(selected: chunk.id == safeChunkIdx))
                                         }
                                     }
-                                    .frame(maxWidth: .infinity)
                                 }
-                                .buttonStyle(MobilePillButtonStyle(selected: idx == epIdx))
-                                .id(idx)
+                            } else {
+                                Spacer()
+                            }
+                            Button(reverseSheetEpisodes ? "倒序" : "正序") {
+                                reverseSheetEpisodes.toggle()
+                                Haptics.selection()
+                            }
+                            .buttonStyle(MobilePillButtonStyle(selected: reverseSheetEpisodes))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                                ForEach(visiblePairs, id: \.0) { idx, ep in
+                                    let num = PlaySourceResult.extractEpisodeNumber(ep.label)
+                                    let epNum = num > 0 ? num : (idx + 1)
+                                    let isWatched = watchedSet.contains(epNum)
+                                    Button {
+                                        showEpisodesSheet = false
+                                        epIdx = idx
+                                        playCurrent(resumeSec: 0)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(ep.label).lineLimit(1)
+                                            if isWatched {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(idx == epIdx ? .white : AppTheme.accent)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(MobilePillButtonStyle(selected: idx == epIdx))
+                                    .id(idx)
+                                }
+                            }
+                            .padding(16)
+                        }
+                        .onAppear {
+                            selectedSheetChunk = sr.episodes.count > 48
+                                ? PlaySourceResult.chunkIndex(forEpisodeIndex: epIdx, total: sr.episodes.count, chunkSize: 50)
+                                : 0
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                proxy.scrollTo(epIdx, anchor: .center)
                             }
                         }
-                        .padding(16)
                     }
                 }
-                .onAppear { proxy.scrollTo(epIdx, anchor: .center) }
             }
             .background(AppTheme.bgGradient.ignoresSafeArea())
             .navigationTitle("选集（\(activeSource?.displayName ?? "")）")
@@ -794,7 +893,7 @@ struct VodPlayerView: View {
         case .volume:
             let delta = Float(-value.translation.height / max(1, size.height * 0.65))
             let next = max(0, min(1, dragStartVolume + delta))
-            setSystemVolume(next - AVAudioSession.sharedInstance().outputVolume)
+            volumeController.setVolume(next)
             gestureHudIcon = "speaker.wave.2.fill"
             gestureHudText = "音量 \(Int(next * 100))%"
         case .none:
@@ -1016,6 +1115,9 @@ struct VodPlayerView: View {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
             if time.seconds.isFinite && !isDraggingSlider { currentPos = time.seconds }
             isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            if player.timeControlStatus == .paused && player.rate == 0 && isPlaying && !isBuffering {
+                isPlaying = false
+            }
             if let curItem = player.currentItem {
                 if resolutionText.isEmpty {
                     let res = formatResolution(curItem.presentationSize)
@@ -1068,6 +1170,20 @@ struct VodPlayerView: View {
                 isPlaying = false
             }
         }
+
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { note in
+            guard let info = note.userInfo,
+                  let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+            if type == .began {
+                isPlaying = false
+                if isTempFastForward { isTempFastForward = false }
+            }
+        }
     }
 
     private func detachObservers() {
@@ -1080,6 +1196,10 @@ struct VodPlayerView: View {
         if let obs = endObserver {
             NotificationCenter.default.removeObserver(obs)
             endObserver = nil
+        }
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            interruptionObserver = nil
         }
     }
 
@@ -1169,7 +1289,14 @@ struct VodPlayerView: View {
             skipIntro: skipCfg.skipIntro,
             skipOutro: skipCfg.skipOutro
         )
-        Task { await ApiClient.shared.savePlayProgress(p) }
+        Task {
+            await ApiClient.shared.savePlayProgress(p)
+            if force {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .yunzhongPlaybackProgressUpdated, object: nil)
+                }
+            }
+        }
     }
 
     private func finalizePlaybackIfNeeded() {
@@ -1178,6 +1305,7 @@ struct VodPlayerView: View {
         let pos = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentPos
         currentPos = pos
         syncProgress(force: true)
+        NotificationCenter.default.post(name: .yunzhongPlaybackProgressUpdated, object: nil)
         player.pause()
         onFinish(sourceIdx, epIdx, currentPos, currentDur)
     }
@@ -1200,10 +1328,11 @@ struct VodPlayerView: View {
     }
 
     private func showBanner(_ text: String) {
+        bannerTask?.cancel()
         statusBanner = text
-        Task {
+        bannerTask = Task {
             try? await Task.sleep(nanoseconds: 2_600_000_000)
-            if statusBanner == text { statusBanner = nil }
+            if !Task.isCancelled && statusBanner == text { statusBanner = nil }
         }
     }
 }
@@ -1219,14 +1348,19 @@ struct IptvPlayerView: View {
 
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PiPControllerHolder()
+    @StateObject private var volumeController = SystemVolumeController()
+    @GestureState private var isHoldingFastForward: Bool = false
     @State private var channelIdx: Int
     @State private var lineIdx: Int = 0
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
     @State private var isLandscape: Bool = false
+    @State private var isBuffering: Bool = true
     @State private var showControls: Bool = true
+    @State private var hideControlsTask: Task<Void, Never>? = nil
     @State private var showChannelsSheet: Bool = false
     @State private var statusBanner: String? = nil
     @State private var statusObs: NSKeyValueObservation? = nil
+    @State private var timeControlObs: NSKeyValueObservation? = nil
 
     init(channels: [IptvChannel], initialIndex: Int) {
         self.channels = channels
@@ -1240,120 +1374,142 @@ struct IptvPlayerView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            PlayerLayerView(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
-                .ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                PlayerLayerView(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
+                    .ignoresSafeArea()
 
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                        if showControls { scheduleAutoHide() }
+                    }
+                    .onChange(of: geo.size) { _, nextSize in
+                        isLandscape = nextSize.width > nextSize.height
+                    }
+
+                if isBuffering {
+                    ProgressView()
+                        .scaleEffect(1.3)
+                        .tint(AppTheme.accent)
+                        .allowsHitTesting(false)
                 }
 
-            if let banner = statusBanner {
-                VStack {
-                    Text(banner)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.black.opacity(0.78)))
-                        .padding(.top, 56)
-                    Spacer()
+                if let banner = statusBanner {
+                    VStack {
+                        Text(banner)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.black.opacity(0.78)))
+                            .padding(.top, 56)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
-            }
 
-            if showControls {
-                VStack {
-                    HStack(spacing: 12) {
-                        Button {
-                            player.pause()
-                            dismiss()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(Color.white.opacity(0.14)))
-                        }
-
-                        if let ch = activeChannel {
-                            let epg = store.currentAndNextProgram(for: ch.name)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(ch.name)
-                                    .font(.system(size: 16, weight: .bold))
+                if showControls {
+                    VStack {
+                        HStack(spacing: 12) {
+                            Button {
+                                hideControlsTask?.cancel()
+                                player.pause()
+                                dismiss()
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 18, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                if let cur = epg.current {
-                                    Text("正在播：\(cur.title)" + (epg.next.map { " · 稍后：\($0.title)" } ?? ""))
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(AppTheme.accent)
+                                    .frame(width: 36, height: 36)
+                                    .background(Circle().fill(Color.white.opacity(0.14)))
+                            }
+
+                            if let ch = activeChannel {
+                                let epg = store.currentAndNextProgram(for: ch.name)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(ch.name)
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundStyle(.white)
                                         .lineLimit(1)
-                                } else {
-                                    Text("\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.78))
+                                    if let cur = epg.current {
+                                        Text("正在播：\(cur.title)" + (epg.next.map { " · 稍后：\($0.title)" } ?? ""))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(AppTheme.accent)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text("\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.white.opacity(0.78))
+                                    }
                                 }
                             }
+
+                            Spacer()
+                            if pipHolder.isSupported {
+                                Button { pipHolder.toggle() } label: {
+                                    Image(systemName: "pip.enter").foregroundStyle(.white).frame(width: 34, height: 34)
+                                }
+                            }
+                            AirPlayButton().frame(width: 34, height: 34)
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
 
                         Spacer()
-                        if pipHolder.isSupported {
-                            Button { pipHolder.toggle() } label: {
-                                Image(systemName: "pip.enter").foregroundStyle(.white).frame(width: 34, height: 34)
-                            }
-                        }
-                        AirPlayButton().frame(width: 34, height: 34)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
 
-                    Spacer()
-
-                    HStack(spacing: 14) {
-                        Button("上一台") { stepChannel(-1) }.buttonStyle(MobilePillButtonStyle())
-                        Button("下一台") { stepChannel(1) }.buttonStyle(MobilePillButtonStyle())
-                        if (activeChannel?.urls.count ?? 0) > 1 {
-                            Button("换线路") { switchLine() }.buttonStyle(MobilePillButtonStyle())
-                        }
-                        if let ch = activeChannel {
-                            let isFav = store.iptvFavorites.contains(ch.favKey)
-                            Button(isFav ? "已收藏" : "收藏") {
-                                let added = store.toggleIptvFavorite(ch)
-                                showBanner(added ? "已收藏 \(ch.name)" : "已取消收藏 \(ch.name)")
+                        HStack(spacing: 14) {
+                            Button("上一台") { stepChannel(-1); scheduleAutoHide() }.buttonStyle(MobilePillButtonStyle())
+                            Button("下一台") { stepChannel(1); scheduleAutoHide() }.buttonStyle(MobilePillButtonStyle())
+                            if (activeChannel?.urls.count ?? 0) > 1 {
+                                Button("换线路") { switchLine(); scheduleAutoHide() }.buttonStyle(MobilePillButtonStyle())
                             }
-                            .buttonStyle(MobilePillButtonStyle(selected: isFav))
-                        }
-                        Spacer()
-                        Button("频道") { showChannelsSheet = true }.buttonStyle(MobilePillButtonStyle())
-                        Button {
-                            isLandscape.toggle()
-                            if isLandscape {
-                                OrientationManager.forceLandscape()
-                            } else {
-                                OrientationManager.setOrientation([.portrait, .landscapeLeft, .landscapeRight], preferred: .portrait)
+                            if let ch = activeChannel {
+                                let isFav = store.iptvFavorites.contains(ch.favKey)
+                                Button(isFav ? "已收藏" : "收藏") {
+                                    let added = store.toggleIptvFavorite(ch)
+                                    showBanner(added ? "已收藏 \(ch.name)" : "已取消收藏 \(ch.name)")
+                                    scheduleAutoHide()
+                                }
+                                .buttonStyle(MobilePillButtonStyle(selected: isFav))
                             }
-                        } label: {
-                            Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                                .foregroundStyle(.white)
+                            Spacer()
+                            Button("频道") { showChannelsSheet = true }.buttonStyle(MobilePillButtonStyle())
+                            Button {
+                                isLandscape.toggle()
+                                if isLandscape {
+                                    OrientationManager.forceLandscape()
+                                } else {
+                                    OrientationManager.setOrientation([.portrait, .landscapeLeft, .landscapeRight], preferred: .portrait)
+                                }
+                                scheduleAutoHide()
+                            } label: {
+                                Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                                    .foregroundStyle(.white)
+                            }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 16)
+                        .background(LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 16)
-                    .background(LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
                 }
+            }
+            .onAppear {
+                isLandscape = geo.size.width > geo.size.height
+                OrientationManager.allowLandscape()
+                attachTimeControlObserver()
+                playCurrentChannel()
+                scheduleAutoHide()
             }
         }
         .statusBarHidden(!showControls)
-        .onAppear {
-            OrientationManager.allowLandscape()
-            playCurrentChannel()
-        }
         .onDisappear {
+            hideControlsTask?.cancel()
             statusObs?.invalidate()
+            timeControlObs?.invalidate()
+            timeControlObs = nil
             player.pause()
             UIApplication.shared.isIdleTimerDisabled = false
             setPlaybackAudioSession(active: false)
@@ -1404,9 +1560,14 @@ struct IptvPlayerView: View {
 
     private func playCurrentChannel() {
         statusObs?.invalidate()
-        guard let ch = activeChannel, ch.urls.indices.contains(lineIdx) else { return }
+        isBuffering = true
+        guard let ch = activeChannel, ch.urls.indices.contains(lineIdx) else {
+            isBuffering = false
+            return
+        }
         store.recordRecentIptvChannel(ch)
         guard let item = makeStreamItem(urlString: ch.urls[lineIdx]) else {
+            isBuffering = false
             showBanner("直播流地址无效")
             return
         }
@@ -1414,13 +1575,16 @@ struct IptvPlayerView: View {
         UIApplication.shared.isIdleTimerDisabled = store.keepScreenAwake
         item.preferredForwardBufferDuration = 3.0
         statusObs = item.observe(\.status, options: [.new]) { observed, _ in
-            if observed.status == .failed {
+            if observed.status == .readyToPlay {
+                DispatchQueue.main.async { isBuffering = false }
+            } else if observed.status == .failed {
                 DispatchQueue.main.async {
                     if let cur = activeChannel, lineIdx + 1 < cur.urls.count {
                         lineIdx += 1
                         showBanner("线路异常，自动切至线路 \(lineIdx + 1)")
                         playCurrentChannel()
                     } else {
+                        isBuffering = false
                         showBanner("直播信号加载失败")
                     }
                 }
@@ -1428,6 +1592,27 @@ struct IptvPlayerView: View {
         }
         player.replaceCurrentItem(with: item)
         player.play()
+    }
+
+    private func attachTimeControlObserver() {
+        timeControlObs?.invalidate()
+        timeControlObs = player.observe(\.timeControlStatus, options: [.new]) { p, _ in
+            DispatchQueue.main.async {
+                isBuffering = p.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            }
+        }
+    }
+
+    private func scheduleAutoHide() {
+        hideControlsTask?.cancel()
+        hideControlsTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    showControls = false
+                }
+            }
+        }
     }
 
     private func stepChannel(_ delta: Int) {

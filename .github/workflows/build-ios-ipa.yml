@@ -108,6 +108,12 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 17.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.0.1 修复与优化
+            - **修复「继续观看」黑框无海报**：自动从片单/首页/电影/今日放送交叉补全缺失封面，支持本地持久化缓存 + 异步反查 Bangumi/TMDB 海报；同时服务端 `GET /api/play/progress` 自动回填旧记录海报、`PUT` 合并保留已有元数据不再被覆盖
+            - **修复单击屏幕误触发 `2.0x` 快进**：重写长按快进手势为 `LongPressGesture(minimumDuration: 0.45, maximumDistance: 15)` 串联拖动跟踪，确保单击仅显隐控制栏、双击播放/暂停、真正长按 ≥0.45s 才触发 2.0x 快进且松手恢复
+            - **修复部分番剧/影视显示「无资源 / 暂无播放源」**：新增 `PlaySearchKeywordHelper` 多级智能洗词（去标点/季数/副标题/空格）与 `/api/play/search` JSON 回退重试；修复 `PlaySourceResult.fromDict` 误选 1 集预告组而非完整正片组的问题；详情页新增「换词重试」按钮与自定义关键词弹窗
+            - **播放器与体验全面优化**：挂载真实隐藏 `MPVolumeView` 修复右滑调节音量失效、选集弹窗升级为 `50 集/组` 分段 + 正倒序并自动滚动定位、弹幕层暂停时自动休眠省电、修复外部中断播放状态同步、IPTV 播放器补齐缓冲转圈与 5 秒自动隐藏控制栏、设置页支持直接保存节点地址、详情页自动同步云端已收藏状态、优化底部滚动留白避免悬浮 TabBar 遮挡
+
             ### v3.0.0 全新原生重构（告别 WKWebView 壳）
             - **100% 原生 SwiftUI 5-Tab 架构**：`首页 / 发现 / 片单 / 直播 / 我的`，iOS 26 自动启用 Liquid Glass，iOS 17–18 优雅降级为 `.ultraThinMaterial`；默认 `.ambient` 音频会话，打开 App **不再打断背景音乐**
             - **原生手势播放器（`AVPlayerLayer` + `PiP` + `AirPlay`）**：

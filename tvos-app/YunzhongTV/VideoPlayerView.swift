@@ -765,7 +765,14 @@ struct VodPlayerView: View {
             skipIntro: skipCfg.skipIntro,
             skipOutro: skipCfg.skipOutro
         )
-        Task { await ApiClient.shared.savePlayProgress(p) }
+        Task {
+            await ApiClient.shared.savePlayProgress(p)
+            if force {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .yunzhongPlaybackProgressUpdated, object: nil)
+                }
+            }
+        }
     }
 
     private func finalizePlaybackIfNeeded() {
@@ -774,6 +781,7 @@ struct VodPlayerView: View {
         let pos = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentPos
         currentPos = pos
         syncProgress(force: true)
+        NotificationCenter.default.post(name: .yunzhongPlaybackProgressUpdated, object: nil)
         player.pause()
         onFinish(sourceIdx, epIdx, currentPos, currentDur)
     }

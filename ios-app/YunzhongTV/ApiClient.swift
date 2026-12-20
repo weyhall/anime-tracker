@@ -4,6 +4,7 @@ import UIKit
 
 extension Notification.Name {
     static let yunzhongAuthSessionExpired = Notification.Name("yunzhongAuthSessionExpired")
+    static let yunzhongPlaybackProgressUpdated = Notification.Name("yunzhongPlaybackProgressUpdated")
 }
 
 private struct PersistedCookie: Codable {
@@ -46,7 +47,12 @@ final class ApiClient {
     private let baseUrlKey = "server_url"
     private let usernameKey = "ios_api_username"
     private let cookiesKey = "ios_api_cookies_v2"
+    private let progressCoverCacheKey = "yunzhong_progress_cover_cache_v1"
     private let session: URLSession
+    private let cacheLock = NSLock()
+    private var myItemsCache: [MediaItem]? = nil
+    private var myItemsCachedAt: Date = .distantPast
+    private var progressCoverCache: [String: String] = [:]
 
     private init() {
         let cfg = URLSessionConfiguration.default
@@ -56,7 +62,52 @@ final class ApiClient {
         cfg.httpCookieAcceptPolicy = .always
         cfg.httpShouldSetCookies = true
         self.session = URLSession(configuration: cfg)
+        if let saved = prefs.dictionary(forKey: progressCoverCacheKey) as? [String: String] {
+            self.progressCoverCache = saved
+        }
         restoreCookies()
+    }
+
+    func invalidateLibraryCache() {
+        cacheLock.lock()
+        myItemsCache = nil
+        myItemsCachedAt = .distantPast
+        cacheLock.unlock()
+    }
+
+    private func coverCacheKeys(for prog: PlayProgress) -> [String] {
+        var keys: [String] = []
+        if !prog.key.isEmpty { keys.append("k:\(prog.key)") }
+        let norm = PlaySearchKeywordHelper.normalizeTitleKey(prog.title.isEmpty ? prog.sourceTitle : prog.title)
+        if !norm.isEmpty { keys.append("t:\(norm)") }
+        return keys
+    }
+
+    func cachedProgressCover(for prog: PlayProgress) -> String {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        for k in coverCacheKeys(for: prog) {
+            if let hit = progressCoverCache[k], !hit.isEmpty { return hit }
+        }
+        return ""
+    }
+
+    func storeProgressCover(_ cover: String, for prog: PlayProgress) {
+        let trimmed = cover.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        cacheLock.lock()
+        for k in coverCacheKeys(for: prog) {
+            progressCoverCache[k] = trimmed
+        }
+        if progressCoverCache.count > 400 {
+            let keepKeys = Array(progressCoverCache.keys.prefix(300))
+            var next: [String: String] = [:]
+            for k in keepKeys { next[k] = progressCoverCache[k] }
+            progressCoverCache = next
+        }
+        let snapshot = progressCoverCache
+        cacheLock.unlock()
+        prefs.set(snapshot, forKey: progressCoverCacheKey)
     }
 
     var baseUrl: String {
@@ -96,6 +147,7 @@ final class ApiClient {
 
     func clearSession(notify: Bool = false) {
         savedUsername = ""
+        invalidateLibraryCache()
         if let cookies = HTTPCookieStorage.shared.cookies {
             for c in cookies { HTTPCookieStorage.shared.deleteCookie(c) }
         }
@@ -125,6 +177,7 @@ final class ApiClient {
 
     func importAccountSession(baseUrl newBase: String, username: String, cookiesData: Data) {
         if !newBase.isEmpty { self.baseUrl = newBase }
+        invalidateLibraryCache()
         if let cookies = HTTPCookieStorage.shared.cookies {
             for c in cookies { HTTPCookieStorage.shared.deleteCookie(c) }
         }
@@ -293,8 +346,66 @@ final class ApiClient {
     func fetchMyItems(mediaType: String) async throws -> [MediaItem] {
         let res = try await executeJSON(method: "GET", path: "/api/anime")
         guard let arr = res["items"] as? [[String: Any]] else { return [] }
-        return arr.map { MediaItem.fromSavedDict($0) }
-            .filter { mediaType.isEmpty || $0.mediaType == mediaType }
+        let all = arr.map { MediaItem.fromSavedDict($0) }
+        cacheLock.lock()
+        myItemsCache = all
+        myItemsCachedAt = Date()
+        cacheLock.unlock()
+        return all.filter { mediaType.isEmpty || $0.mediaType == mediaType }
+    }
+
+    func fetchMyItemsCached(forceRefresh: Bool = false) async -> [MediaItem] {
+        guard isLoggedInHint else { return [] }
+        if !forceRefresh {
+            cacheLock.lock()
+            let hit = myItemsCache
+            let age = Date().timeIntervalSince(myItemsCachedAt)
+            cacheLock.unlock()
+            if let hit = hit, age < 60 {
+                return hit
+            }
+        }
+        return (try? await fetchMyItems(mediaType: "")) ?? []
+    }
+
+    func resolveProgressCover(for prog: PlayProgress) async -> (cover: String, bgmId: Int64, tmdbId: Int64, sourceId: String)? {
+        let cached = cachedProgressCover(for: prog)
+        if !cached.isEmpty {
+            return (cached, prog.bgmId, prog.tmdbId, prog.sourceId)
+        }
+        let detailKey: String = {
+            if !prog.sourceId.isEmpty { return prog.sourceId }
+            if prog.tmdbId > 0 {
+                let k = (prog.tmdbType == "movie" || prog.mediaType == "movie") ? "movie" : "tv"
+                return "tmdb:\(k):\(prog.tmdbId)"
+            }
+            if prog.bgmId > 0 { return String(prog.bgmId) }
+            return ""
+        }()
+        if !detailKey.isEmpty,
+           let detail = try? await fetchDiscoverDetail(kind: prog.mediaType.isEmpty ? "anime" : prog.mediaType, id: detailKey),
+           !detail.cover.isEmpty {
+            storeProgressCover(detail.cover, for: prog)
+            return (detail.cover, detail.bgmId > 0 ? detail.bgmId : prog.bgmId, detail.tmdbId > 0 ? detail.tmdbId : prog.tmdbId, detail.discoverKey.isEmpty ? prog.sourceId : detail.discoverKey)
+        }
+        let rawTitle = prog.title.isEmpty ? prog.sourceTitle : prog.title
+        let primaryKw = PlaySearchKeywordHelper.primaryKeyword(title: rawTitle, mediaType: prog.mediaType)
+        guard !primaryKw.isEmpty else { return nil }
+        var searchTypes = [prog.mediaType.isEmpty ? "anime" : prog.mediaType]
+        if searchTypes[0] != "anime" { searchTypes.append("anime") }
+        else { searchTypes.append("tv") }
+        let targetNorm = PlaySearchKeywordHelper.normalizeTitleKey(rawTitle)
+        for mt in searchTypes {
+            guard let results = try? await searchMedia(keyword: primaryKw, mediaType: mt), !results.isEmpty else { continue }
+            let picked = results.first(where: { !$0.cover.isEmpty && PlaySearchKeywordHelper.normalizeTitleKey($0.title) == targetNorm })
+                ?? results.first(where: { !$0.cover.isEmpty && PlaySearchKeywordHelper.normalizeTitleKey($0.title).contains(PlaySearchKeywordHelper.normalizeTitleKey(primaryKw)) })
+                ?? results.first(where: { !$0.cover.isEmpty })
+            if let hit = picked {
+                storeProgressCover(hit.cover, for: prog)
+                return (hit.cover, hit.bgmId > 0 ? hit.bgmId : prog.bgmId, hit.tmdbId > 0 ? hit.tmdbId : prog.tmdbId, hit.discoverKey.isEmpty ? prog.sourceId : hit.discoverKey)
+            }
+        }
+        return nil
     }
 
     func collectItem(_ base: MediaItem, status: String) async throws -> MediaItem {
@@ -322,17 +433,20 @@ final class ApiClient {
         }
         let res = try await executeJSON(method: "POST", path: "/api/anime", body: body)
         guard let itemDict = res["item"] as? [String: Any] else { throw ApiError.message("收藏返回数据异常") }
+        invalidateLibraryCache()
         return MediaItem.fromSavedDict(itemDict)
     }
 
     func updateSavedItem(id: String, patch: [String: Any]) async throws -> MediaItem {
         let res = try await executeJSON(method: "PATCH", path: "/api/anime/\(urlEncode(id))", body: patch)
         guard let itemDict = res["item"] as? [String: Any] else { throw ApiError.message("更新返回数据异常") }
+        invalidateLibraryCache()
         return MediaItem.fromSavedDict(itemDict)
     }
 
     func deleteSavedItem(id: String) async throws {
         _ = try await executeJSON(method: "DELETE", path: "/api/anime/\(urlEncode(id))")
+        invalidateLibraryCache()
     }
 
     func fetchDiscoverList(collection: String, start: Int, count: Int, refresh: Bool) async throws -> DiscoverPage {
@@ -444,6 +558,8 @@ final class ApiClient {
                     return
                 }
                 var req = URLRequest(url: url)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                req.timeoutInterval = 35
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 req.setValue("YunzhongTV-iOS/3.0", forHTTPHeaderField: "User-Agent")
 
@@ -530,6 +646,15 @@ final class ApiClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    func searchPlaySourcesFallback(kw: String, mediaType: String, refresh: Bool) async -> [PlaySourceResult] {
+        var path = "/api/play/search?kw=\(urlEncode(kw))"
+        if !mediaType.isEmpty { path += "&mediaType=\(urlEncode(mediaType))" }
+        if refresh { path += "&refresh=1" }
+        guard let res = try? await executeJSON(method: "GET", path: path),
+              let arr = res["results"] as? [[String: Any]] else { return [] }
+        return arr.map { PlaySourceResult.fromDict($0) }.filter { !$0.episodes.isEmpty }
     }
 
     func fetchAllPlayProgress() async -> [PlayProgress] {

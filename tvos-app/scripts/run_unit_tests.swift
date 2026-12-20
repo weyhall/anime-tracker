@@ -122,6 +122,26 @@ expect(EpgHelper.normalizeChannelKey("CCTV-1 HD") == "cctv1" && EpgHelper.normal
 let pp = PlayProgress(key: "k1", title: "测试番剧", mediaType: "anime", position: 600, duration: 1200)
 expect(abs(pp.progressRatio - 0.5) < 0.001 && pp.toMediaItem().title == "测试番剧", "PlayProgress computes ratio and maps to MediaItem")
 
+// 9. Search keyword normalization, best m3u8 group selection & progress enrichment
+expect(PlaySearchKeywordHelper.searchCandidates(title: "超辉夜姬！").contains("超辉夜姬"), "Keyword helper strips trailing exclamation mark")
+expect(PlaySearchKeywordHelper.searchCandidates(title: "葬送的芙莉莲 第二季").contains("葬送的芙莉莲"), "Keyword helper strips season suffix")
+expect(PlaySearchKeywordHelper.searchCandidates(title: "名侦探柯南：百万美元的五棱星").contains("名侦探柯南"), "Keyword helper extracts main prefix before colon")
+let srDict: [String: Any] = [
+    "source": "demo",
+    "sourceName": "测试源",
+    "title": "测试作品",
+    "groups": [
+        [["label": "预告", "url": "https://cdn.example.com/pv.m3u8"]],
+        (1...12).map { ["label": "第\($0)集", "url": "https://cdn.example.com/\($0).m3u8"] }
+    ]
+]
+let parsedSr = PlaySourceResult.fromDict(srDict)
+expect(parsedSr.episodes.count == 12, "PlaySourceResult.fromDict picks 12-ep m3u8 group over 1-ep trailer")
+let libItem = MediaItem(id: "item-1", isSaved: true, mediaType: "anime", title: "凡人修仙传", cover: "https://img.example.com/frxxz.jpg", bgmId: 999)
+let bareProg = PlayProgress(key: "legacy-key", title: "凡人修仙传！", mediaType: "anime", cover: "", position: 120, duration: 1200)
+let enriched = bareProg.enriched(from: [libItem])
+expect(enriched.cover == "https://img.example.com/frxxz.jpg" && enriched.bgmId == 999, "PlayProgress.enriched backfills cover and bgmId")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)

@@ -129,10 +129,23 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
-                    Button("测试节点连通性") {
-                        Task { await testHealth() }
+                    HStack(spacing: 12) {
+                        Button("测试节点连通性") {
+                            Task { await testHealth() }
+                        }
+                        .disabled(isWorking)
+                        Spacer()
+                        Button("保存节点地址") {
+                            let trimmed = serverInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return }
+                            ApiClient.shared.baseUrl = trimmed
+                            store.refreshAuthState()
+                            serverInput = store.baseUrl
+                            Haptics.success()
+                            statusBanner = "已保存服务器节点：\(store.baseUrl)"
+                        }
+                        .foregroundStyle(AppTheme.accent)
                     }
-                    .disabled(isWorking)
 
                     if let res = healthResult {
                         Text(res)
@@ -227,6 +240,12 @@ struct SettingsView: View {
         do {
             healthResult = try await ApiClient.shared.checkHealth(serverUrl: serverInput)
             healthIsError = false
+            let trimmed = serverInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                ApiClient.shared.baseUrl = trimmed
+                store.refreshAuthState()
+                serverInput = store.baseUrl
+            }
             Haptics.success()
         } catch {
             healthResult = "连接失败：\(error.localizedDescription)"

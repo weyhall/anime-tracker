@@ -139,6 +139,57 @@ export function normalizeTitleForMatch(raw) {
     .trim();
 }
 
+function isOrderedSubsequence(shorter, longer) {
+  let i = 0;
+  for (let j = 0; j < longer.length && i < shorter.length; j++) {
+    if (shorter[i] === longer[j]) i++;
+  }
+  return i === shorter.length;
+}
+
+export function buildPlaySearchKeywords(rawKw) {
+  const out = [];
+  const seen = new Set();
+  const add = (val) => {
+    const s = String(val || "").replace(/\s+/g, " ").trim();
+    if (!s) return;
+    const key = s.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(s);
+  };
+
+  const base = String(rawKw || "")
+    .replace(/\u3000/g, " ")
+    .replace(/[！!？?~～]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  add(base);
+
+  const cleaned = String(rawKw || "")
+    .replace(/\u3000/g, " ")
+    .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, " ")
+    .replace(/\s*第\s*[0-9一二三四五六七八九十百两]+\s*(?:部分|季度|季|期|部|篇|弹|章)\s*/g, " ")
+    .replace(/\s*(?:Part\s*\.?\s*\d+|Season\s*\d+|Cour\s*\d+)\s*/gi, " ")
+    .replace(/\s*(?:剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD|AI漫剧|漫剧|短剧|完整版|未删减|全集|合集)\s*/gi, " ")
+    .replace(/^[！!？?:：·\-—–_]+|[！!？?:：·\-—–_]+$/g, "")
+    .replace(/\s+/g, "")
+    .trim();
+  add(cleaned);
+
+  const prefixSource = String(rawKw || "").replace(/\u3000/g, " ").trim();
+  const prefixMatch = prefixSource.split(/[:：—]|(?:\s+-\s+)|\s+/)[0] || "";
+  const prefix = prefixMatch
+    .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, "")
+    .replace(/[！!？?:：·\-—–_~～]+$/g, "")
+    .trim();
+  if (prefix.length >= 2) {
+    add(prefix);
+  }
+
+  return out.slice(0, 3);
+}
+
 export function scoreTitleMatch(target, candidate) {
   const tInfo = extractVodSeriesInfo(target);
   const cInfo = extractVodSeriesInfo(candidate);
@@ -153,6 +204,14 @@ export function scoreTitleMatch(target, candidate) {
     score = 70 + Math.round((shorter / longer) * 25);
   } else if (b.includes(a)) {
     score = 55 + Math.round((a.length / b.length) * 20);
+  } else if (a.includes(b) && b.length >= 2) {
+    score = 52 + Math.round((b.length / a.length) * 20);
+  } else if (a.length >= 3 && b.length >= 3) {
+    const shorter = a.length <= b.length ? a : b;
+    const longer = a.length <= b.length ? b : a;
+    if (shorter.length / longer.length >= 0.55 && isOrderedSubsequence(shorter, longer)) {
+      score = 45 + Math.round((shorter.length / longer.length) * 20);
+    }
   }
   if (score > 0) {
     const tSeason = tInfo.seasonNumber || 0;
@@ -187,7 +246,10 @@ export function parsePlayEpisodes(vodPlayUrl) {
         url = trimmed.slice(sepIdx + 1).trim();
       }
       if (!/^https?:\/\//i.test(url)) continue;
-      if (!/\.(m3u8|mp4|flv|ts)(\?|$)/i.test(url)) continue;
+      const isDirectVideo =
+        /\.(m3u8|mp4|m4v|mov|flv|ts)(\?|#|$)/i.test(url) ||
+        (/\/m3u8(\/|\?|$)/i.test(url) && !/\.(html?|php|aspx?)(\?|#|$)/i.test(url));
+      if (!isDirectVideo) continue;
       episodes.push({ label: label || "第" + (episodes.length + 1) + "集", url });
     }
     if (episodes.length > 0) groups.push(episodes);
@@ -320,17 +382,31 @@ export async function searchPlaySources(env, keyword, refresh = false, ctx = nul
   }
 
   const active = sources.filter((s) => s.enabled && s.searchable !== false).slice(0, 30);
-  const settled = await Promise.all(
-    active.map((s) =>
-      searchOnePlaySource(s, kw).catch(() => [])
-    )
-  );
-  const results = [];
-  const errors = [];
-  settled.forEach((list, idx) => {
-    if (list.length === 0) errors.push(active[idx].name);
-    else results.push(...list);
-  });
+  const candidates = buildPlaySearchKeywords(kw);
+  const searchTerms = candidates.length > 0 ? candidates : [kw];
+  let results = [];
+  let errors = [];
+  for (let i = 0; i < searchTerms.length; i++) {
+    const term = searchTerms[i];
+    if (i > 0 && results.length > 0) break;
+    const settled = await Promise.all(
+      active.map((s) =>
+        searchOnePlaySource(s, term).catch(() => [])
+      )
+    );
+    const termResults = [];
+    const termErrors = [];
+    settled.forEach((list, idx) => {
+      if (list.length === 0) termErrors.push(active[idx].name);
+      else termResults.push(...list);
+    });
+    if (termResults.length > 0) {
+      results = termResults;
+      errors = termErrors;
+      break;
+    }
+    if (i === 0) errors = termErrors;
+  }
   // 跨源优先高匹配度；分差 <= 5 时优先海内外双通源，再按总集数降序、延迟升序
   results.sort(comparePlayResults);
   const payload = {
@@ -503,6 +579,33 @@ export function createPlaySearchStream({
         }
 
         const workPromise = Promise.all(tasks).then(async () => {
+          if (allVodResults.length === 0) {
+            const fallbackTerms = buildPlaySearchKeywords(keyword).filter(
+              (t) => t.toLowerCase() !== keyword.toLowerCase()
+            );
+            for (const fbTerm of fallbackTerms) {
+              if (closed || allVodResults.length > 0) break;
+              await Promise.all(
+                active.map(async (source) => {
+                  const t0 = Date.now();
+                  const list = await searchOnePlaySource(source, fbTerm).catch(() => []);
+                  const latency = Math.max(1, Date.now() - t0);
+                  if (list.length > 0) {
+                    allVodResults.push(...list);
+                    send({
+                      type: "batch",
+                      source: source.key,
+                      sourceName: source.name,
+                      latency,
+                      results: list,
+                      completedSources,
+                      totalSources,
+                    });
+                  }
+                })
+              );
+            }
+          }
           allVodResults.sort(comparePlayResults);
           if (env?.ANIME_KV && allVodResults.length > 0) {
             const payload = {

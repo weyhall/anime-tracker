@@ -31,6 +31,8 @@ struct MediaDetailView: View {
     @State private var episodeMetaMap: [Int: EpisodeMeta] = [:]
     @State private var sourceProbeMap: [String: StreamProbeInfo] = [:]
     @State private var probedSourceKeys: Set<String> = []
+    @State private var showManualKeywordAlert: Bool = false
+    @State private var manualKeywordInput: String = ""
 
     private let episodeColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
     private let collectStatuses = ["想看", "在追", "已看完", "搁置"]
@@ -67,7 +69,8 @@ struct MediaDetailView: View {
                 sourcesAndEpisodesSection
                     .padding(.horizontal, 16)
             }
-            .padding(.vertical, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 24)
         }
         .background(AppTheme.bgGradient.ignoresSafeArea())
         .navigationTitle(item.title)
@@ -126,6 +129,16 @@ struct MediaDetailView: View {
         }
         .onDisappear {
             streamTask?.cancel()
+        }
+        .alert("自定义搜源关键词", isPresented: $showManualKeywordAlert) {
+            TextField("输入片名关键词（如：葬送的芙莉莲）", text: $manualKeywordInput)
+            Button("搜索") {
+                let kw = manualKeywordInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !kw.isEmpty { startStreamSearch(refresh: true, customKeyword: kw) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当自动搜源未命中时，可去掉副标题、季数或换用简称重试。")
         }
     }
 
@@ -306,12 +319,25 @@ struct MediaDetailView: View {
                     .foregroundStyle(AppTheme.textMuted)
                 if isSearchingSources { ProgressView().scaleEffect(0.8).tint(AppTheme.accent) }
                 Spacer()
-                Button {
-                    startStreamSearch(refresh: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
+                if store.isLoggedIn {
+                    Button {
+                        manualKeywordInput = PlaySearchKeywordHelper.primaryKeyword(title: item.title, mediaType: item.mediaType)
+                        showManualKeywordAlert = true
+                    } label: {
+                        Text("换词")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(AppTheme.surfaceSoft))
+                    }
+                    Button {
+                        startStreamSearch(refresh: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
                 }
             }
 
@@ -463,8 +489,15 @@ struct MediaDetailView: View {
                     }
                 }
             } else if !isSearchingSources {
-                mobileEmptyView(icon: "play.slash", message: "暂未搜到可用播放线路") {
-                    startStreamSearch(refresh: true)
+                VStack(spacing: 12) {
+                    mobileEmptyView(icon: "play.slash", message: "暂未搜到可用播放线路") {
+                        startStreamSearch(refresh: true)
+                    }
+                    Button("换关键词重试") {
+                        manualKeywordInput = PlaySearchKeywordHelper.primaryKeyword(title: item.title, mediaType: item.mediaType)
+                        showManualKeywordAlert = true
+                    }
+                    .buttonStyle(MobilePillButtonStyle())
                 }
             }
         }
@@ -478,8 +511,47 @@ struct MediaDetailView: View {
         async let detailTask: MediaItem? = (!item.isSaved && !item.discoverKey.isEmpty)
             ? (try? await ApiClient.shared.fetchDiscoverDetail(kind: item.mediaType, id: item.discoverKey))
             : nil
+        async let libraryTask: [MediaItem] = (!item.isSaved && store.isLoggedIn)
+            ? await ApiClient.shared.fetchMyItemsCached()
+            : []
         async let seriesTask = (try? await ApiClient.shared.fetchSeries(for: item)) ?? []
         async let progressTask = ApiClient.shared.fetchPlayProgress(key: item.progressKey)
+
+        if !item.isSaved && store.isLoggedIn {
+            let myItems = await libraryTask
+            let itemNorm = PlaySearchKeywordHelper.normalizeTitleKey(item.title)
+            let matchedSaved = myItems.first { saved in
+                if !item.myItemId.isEmpty && saved.id == item.myItemId { return true }
+                if !item.id.isEmpty && saved.id == item.id { return true }
+                if item.bgmId > 0 && saved.bgmId == item.bgmId { return true }
+                if item.tmdbId > 0 && saved.tmdbId == item.tmdbId { return true }
+                return !itemNorm.isEmpty && saved.mediaType == item.mediaType && PlaySearchKeywordHelper.normalizeTitleKey(saved.title) == itemNorm
+            }
+            if let saved = matchedSaved {
+                let prevCover = item.cover
+                let prevSummary = item.summary
+                let prevStudio = item.studio
+                let prevDirectors = item.directors
+                let prevActors = item.actors
+                let prevScore = item.score
+                item.id = saved.id
+                item.isSaved = true
+                item.status = saved.status
+                item.watched = saved.watched
+                if saved.total > 0 { item.total = saved.total }
+                if item.cover.isEmpty { item.cover = saved.cover.isEmpty ? prevCover : saved.cover }
+                if item.summary.isEmpty { item.summary = saved.summary.isEmpty ? prevSummary : saved.summary }
+                if item.studio.isEmpty { item.studio = saved.studio.isEmpty ? prevStudio : saved.studio }
+                if item.directors.isEmpty { item.directors = saved.directors.isEmpty ? prevDirectors : saved.directors }
+                if item.actors.isEmpty { item.actors = saved.actors.isEmpty ? prevActors : saved.actors }
+                if item.score == nil { item.score = saved.score ?? prevScore }
+                if item.bgmId == 0 && saved.bgmId > 0 { item.bgmId = saved.bgmId }
+                if item.tmdbId == 0 && saved.tmdbId > 0 {
+                    item.tmdbId = saved.tmdbId
+                    if item.tmdbType.isEmpty { item.tmdbType = saved.tmdbType }
+                }
+            }
+        }
 
         if let detailed = await detailTask {
             if item.summary.isEmpty { item.summary = detailed.summary }
@@ -490,6 +562,23 @@ struct MediaDetailView: View {
             if item.total == 0 { item.total = detailed.total }
             if item.score == nil { item.score = detailed.score }
             if item.bgmId == 0 && detailed.bgmId > 0 { item.bgmId = detailed.bgmId }
+        }
+        if item.cover.isEmpty {
+            let probeProg = PlayProgress(
+                key: item.progressKey,
+                title: item.title,
+                mediaType: item.mediaType,
+                sourceId: item.sourceId,
+                bgmId: item.bgmId,
+                tmdbId: item.tmdbId,
+                tmdbType: item.tmdbType
+            )
+            if let resolved = await ApiClient.shared.resolveProgressCover(for: probeProg) {
+                if item.cover.isEmpty && !resolved.cover.isEmpty { item.cover = resolved.cover }
+                if item.bgmId == 0 && resolved.bgmId > 0 { item.bgmId = resolved.bgmId }
+                if item.tmdbId == 0 && resolved.tmdbId > 0 { item.tmdbId = resolved.tmdbId }
+                if item.sourceId.isEmpty && !resolved.sourceId.isEmpty { item.sourceId = resolved.sourceId }
+            }
         }
         if item.bgmId > 0 {
             let bgmId = item.bgmId
@@ -527,36 +616,70 @@ struct MediaDetailView: View {
         }
     }
 
-    private func startStreamSearch(refresh: Bool) {
+    private func startStreamSearch(refresh: Bool, customKeyword: String? = nil) {
         guard store.isLoggedIn else { return }
         streamTask?.cancel()
         sources = []
         isSearchingSources = true
         searchStatusText = "流式搜源中..."
 
-        let kw = item.title
+        let trimmedCustom = (customKeyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates: [String] = !trimmedCustom.isEmpty
+            ? [trimmedCustom]
+            : PlaySearchKeywordHelper.searchCandidates(title: item.title, originalTitle: item.originalTitle, mediaType: item.mediaType)
         let mt = item.mediaType
+
         streamTask = Task {
-            for await ev in ApiClient.shared.streamPlaySources(kw: kw, mediaType: mt, refresh: refresh) {
-                if Task.isCancelled { break }
-                switch ev {
-                case .start(let total, let cached):
-                    searchStatusText = cached ? "已命中缓存" : "搜源中 (0/\(total))"
-                case .batch(let batch, let completed, let total):
-                    mergeSources(batch)
-                    searchStatusText = "\(sources.count) 路 (\(completed)/\(max(total, completed)))"
-                case .progress(let completed, let total):
-                    searchStatusText = "\(sources.count) 路 (\(completed)/\(max(total, completed)))"
-                case .complete:
-                    isSearchingSources = false
-                    searchStatusText = sources.isEmpty ? "未找到可用线路" : "共 \(sources.count) 路"
+            defer { isSearchingSources = false }
+            var authFailed = false
+
+            for (idx, cand) in candidates.enumerated() {
+                if Task.isCancelled { return }
+                searchStatusText = idx == 0 ? "流式搜源中..." : "换词重试「\(cand)」..."
+                var lastErr: String? = nil
+
+                for await ev in ApiClient.shared.streamPlaySources(kw: cand, mediaType: mt, refresh: refresh) {
+                    if Task.isCancelled { return }
+                    switch ev {
+                    case .start(let total, let cached):
+                        searchStatusText = cached ? "已命中缓存" : (idx == 0 ? "搜源中 (0/\(total))" : "「\(cand)」搜源中 (0/\(total))")
+                    case .batch(let batch, let completed, let total):
+                        mergeSources(batch)
+                        searchStatusText = "\(sources.count) 路 (\(completed)/\(max(total, completed)))"
+                    case .progress(let completed, let total):
+                        searchStatusText = "\(sources.count) 路 (\(completed)/\(max(total, completed)))"
+                    case .complete:
+                        break
+                    case .error(let msg):
+                        lastErr = msg
+                        if msg.contains("登录") || msg.contains("401") { authFailed = true }
+                    }
+                }
+
+                if Task.isCancelled { return }
+                if authFailed {
+                    searchStatusText = lastErr ?? "请先登录账号后再搜索播放源"
+                    return
+                }
+
+                if sources.isEmpty {
+                    let fallback = await ApiClient.shared.searchPlaySourcesFallback(kw: cand, mediaType: mt, refresh: refresh)
+                    if Task.isCancelled { return }
+                    if !fallback.isEmpty {
+                        mergeSources(fallback)
+                    }
+                }
+
+                if !sources.isEmpty {
+                    searchStatusText = "共 \(sources.count) 路"
                     probeTopSources()
-                case .error(let msg):
-                    isSearchingSources = false
-                    searchStatusText = msg
+                    return
                 }
             }
-            isSearchingSources = false
+
+            if !Task.isCancelled {
+                searchStatusText = "未找到可用线路（可点右侧手动换词）"
+            }
         }
     }
 

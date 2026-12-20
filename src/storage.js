@@ -1029,18 +1029,56 @@ export async function writePlayProgress(env, user, map) {
 }
 
 export async function upsertPlayProgressRecord(env, user, rec) {
+  const mergeWithExisting = (existing) => {
+    const prev = existing && typeof existing === "object" ? existing : {};
+    const prevWatched = Array.isArray(prev.watchedEps) ? prev.watchedEps : [];
+    const nextWatched = Array.isArray(rec.watchedEps) ? rec.watchedEps : [];
+    const mergedWatched = Array.from(
+      new Set(
+        [...prevWatched, ...nextWatched]
+          .map((v) => Math.round(Number(v)))
+          .filter((v) => Number.isFinite(v) && v > 0 && v <= 9999)
+      )
+    )
+      .sort((a, b) => a - b)
+      .slice(0, 200);
+    return {
+      ...prev,
+      ...rec,
+      cover: rec.cover || prev.cover || "",
+      sourceId: rec.sourceId || prev.sourceId || "",
+      bgmId: rec.bgmId || prev.bgmId || null,
+      tmdbId: rec.tmdbId || prev.tmdbId || null,
+      tmdbType: rec.tmdbType || prev.tmdbType || "",
+      total: rec.total > 0 ? rec.total : (Number(prev.total) || 0),
+      watchedEps: mergedWatched,
+      skipIntro: rec.skipIntro !== undefined && rec.skipIntro > 0 ? rec.skipIntro : (Number(prev.skipIntro) || 0),
+      skipOutro: rec.skipOutro !== undefined && rec.skipOutro > 0 ? rec.skipOutro : (Number(prev.skipOutro) || 0),
+      updatedAt: rec.updatedAt || new Date().toISOString(),
+    };
+  };
+
   if (env && env.DB) {
+    let existing = null;
+    try {
+      const row = await env.DB.prepare("SELECT record FROM play_progress WHERE uid = ? AND key = ?")
+        .bind(user.uid, rec.key)
+        .first();
+      if (row && row.record) existing = JSON.parse(row.record);
+    } catch {}
+    const merged = mergeWithExisting(existing);
     await env.DB.batch([
       env.DB.prepare("INSERT OR REPLACE INTO play_progress (uid, key, record, updated_at) VALUES (?, ?, ?, ?)")
-        .bind(user.uid, rec.key, JSON.stringify(rec), rec.updatedAt || new Date().toISOString()),
+        .bind(user.uid, merged.key, JSON.stringify(merged), merged.updatedAt),
       env.DB.prepare(
         "DELETE FROM play_progress WHERE uid = ? AND key NOT IN (SELECT key FROM play_progress WHERE uid = ? ORDER BY updated_at DESC LIMIT ?)"
       ).bind(user.uid, user.uid, MAX_PLAY_PROGRESS),
     ]);
-    return;
+    return merged;
   }
   const map = await readPlayProgress(env, user);
-  map[rec.key] = rec;
+  const merged = mergeWithExisting(map[rec.key]);
+  map[merged.key] = merged;
   const keys = Object.keys(map);
   if (keys.length > MAX_PLAY_PROGRESS) {
     keys
@@ -1049,6 +1087,7 @@ export async function upsertPlayProgressRecord(env, user, rec) {
       .forEach((k) => delete map[k]);
   }
   await writePlayProgress(env, user, map);
+  return merged;
 }
 
 /* ---------------- User Integrations & Tokens ---------------- */

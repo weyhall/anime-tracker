@@ -153,7 +153,8 @@ struct DiscoverHubView: View {
                         }
                     }
                 }
-                .padding(.vertical, 10)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
             }
             .refreshable {
                 if channel != .calendar {
@@ -384,7 +385,8 @@ struct MyLibraryView: View {
                                 .padding(.horizontal, 16)
                             }
                         }
-                        .padding(.vertical, 10)
+                        .padding(.top, 10)
+                        .padding(.bottom, 24)
                     }
                     .refreshable {
                         await load(showSpinner: false)

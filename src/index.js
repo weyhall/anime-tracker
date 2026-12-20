@@ -20,6 +20,7 @@ import {
   hashUserPassword,
   jsonResponse,
   maskSecretKey,
+  normalizeSyncTitle,
   parseSourcesJsonImport,
   randomHexToken,
   sanitizeInt,
@@ -617,7 +618,7 @@ async function handleRequest(request, env, ctx) {
         }
         const kw = (url.searchParams.get("kw") || "").trim();
         if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
-        if (kw.length > 60) return jsonResponse({ error: "关键词过长" }, 400);
+        if (kw.length > 100) return jsonResponse({ error: "关键词过长" }, 400);
         const refresh = url.searchParams.get("refresh") === "1";
         const includeBns = url.searchParams.get("includeBns") === "1";
         const mediaType = (url.searchParams.get("mediaType") || "").trim().toLowerCase();
@@ -660,7 +661,7 @@ async function handleRequest(request, env, ctx) {
         }
         const kw = (url.searchParams.get("kw") || "").trim();
         if (!kw) return jsonResponse({ error: "缺少搜索关键词" }, 400);
-        if (kw.length > 60) return jsonResponse({ error: "关键词过长" }, 400);
+        if (kw.length > 100) return jsonResponse({ error: "关键词过长" }, 400);
         const refresh = url.searchParams.get("refresh") === "1";
         const includeBns = url.searchParams.get("includeBns") === "1";
         const mediaType = (url.searchParams.get("mediaType") || "").trim().toLowerCase();
@@ -2265,6 +2266,45 @@ async function handleRequest(request, env, ctx) {
       if (pathname === "/api/play/progress" && method === "GET") {
         try {
           const map = await readPlayProgress(env, user);
+          const entries = Object.values(map || {});
+          if (entries.some((r) => r && !r.cover)) {
+            const items = await readAnimeList(env, user).catch(() => []);
+            if (Array.isArray(items) && items.length > 0) {
+              const byId = new Map();
+              const byBgm = new Map();
+              const byTmdb = new Map();
+              const byTitle = new Map();
+              for (const it of items) {
+                if (!it) continue;
+                if (it.id) byId.set(String(it.id), it);
+                if (it.bgmId) byBgm.set(Number(it.bgmId), it);
+                if (it.tmdbId) byTmdb.set(Number(it.tmdbId), it);
+                const nt = normalizeSyncTitle(it.title || "");
+                if (nt && (!byTitle.has(nt) || (!byTitle.get(nt).cover && it.cover))) {
+                  byTitle.set(nt, it);
+                }
+              }
+              for (const rec of entries) {
+                if (!rec || rec.cover) continue;
+                const hit =
+                  (rec.key && byId.get(String(rec.key))) ||
+                  (rec.sourceId && byId.get(String(rec.sourceId))) ||
+                  (rec.bgmId && byBgm.get(Number(rec.bgmId))) ||
+                  (rec.tmdbId && byTmdb.get(Number(rec.tmdbId))) ||
+                  byTitle.get(normalizeSyncTitle(rec.title || "")) ||
+                  byTitle.get(normalizeSyncTitle(rec.sourceTitle || ""));
+                if (hit) {
+                  if (hit.cover) rec.cover = hit.cover;
+                  if (!rec.bgmId && hit.bgmId) rec.bgmId = hit.bgmId;
+                  if (!rec.tmdbId && hit.tmdbId) {
+                    rec.tmdbId = hit.tmdbId;
+                    if (!rec.tmdbType && hit.tmdbType) rec.tmdbType = hit.tmdbType;
+                  }
+                  if ((!rec.total || rec.total <= 0) && hit.total > 0) rec.total = hit.total;
+                }
+              }
+            }
+          }
           return jsonResponse({ items: map }, 200, { "Cache-Control": "no-store" });
         } catch (err) {
           return jsonResponse({ error: err.message }, 500);
@@ -2277,8 +2317,8 @@ async function handleRequest(request, env, ctx) {
         const rec = sanitizeProgressRecord(body);
         if (!rec) return jsonResponse({ error: "缺少必填字段 key / title" }, 400);
         try {
-          await upsertPlayProgressRecord(env, user, rec);
-          return jsonResponse({ ok: true, record: rec }, 200, { "Cache-Control": "no-store" });
+          const saved = await upsertPlayProgressRecord(env, user, rec);
+          return jsonResponse({ ok: true, record: saved || rec }, 200, { "Cache-Control": "no-store" });
         } catch (err) {
           return jsonResponse({ error: err.message }, 500);
         }

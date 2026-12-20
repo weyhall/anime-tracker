@@ -6,11 +6,13 @@ struct HomeView: View {
     @State private var heroItems: [MediaItem] = []
     @State private var heroIndex: Int = 0
     @State private var continueItems: [PlayProgress] = []
+    @State private var allMyItems: [MediaItem] = []
     @State private var watchingItems: [MediaItem] = []
     @State private var todayItems: [MediaItem] = []
     @State private var hotMovies: [MediaItem] = []
     @State private var isLoading: Bool = false
     @State private var hasLoadedOnce: Bool = false
+    @State private var coverResolveTask: Task<Void, Never>? = nil
 
     private var activeHero: MediaItem? {
         guard !heroItems.isEmpty else { return nil }
@@ -56,6 +58,15 @@ struct HomeView: View {
         .task {
             await loadHome(showSpinner: !hasLoadedOnce)
             hasLoadedOnce = true
+        }
+        .onChange(of: store.isLoggedIn) { _, _ in
+            Task { await loadHome(showSpinner: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .yunzhongPlaybackProgressUpdated)) { _ in
+            Task { await refreshContinueAndWatching() }
+        }
+        .onDisappear {
+            coverResolveTask?.cancel()
         }
     }
 
@@ -143,10 +154,11 @@ struct HomeView: View {
                     .foregroundStyle(AppTheme.textMuted)
             }
 
+            let catalog = allMyItems + heroItems + hotMovies + todayItems
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 26) {
                     ForEach(continueItems.prefix(15)) { prog in
-                        NavigationLink(value: prog.toMediaItem()) {
+                        NavigationLink(value: prog.matchedMediaItem(from: catalog)) {
                             VStack(alignment: .leading, spacing: 10) {
                                 ZStack(alignment: .bottom) {
                                     RemotePosterView(rawUrl: prog.cover, cornerRadius: 16)
@@ -251,9 +263,57 @@ struct HomeView: View {
            let today = cal.weekdays.first(where: { $0.weekday == cal.todayWeekday }) {
             todayItems = Array(today.items.prefix(16))
         }
-        let progs = await progTask
-        continueItems = progs.filter { $0.position > 5 || !$0.epLabel.isEmpty }
         let mine = await myTask
+        allMyItems = mine
         watchingItems = mine.filter { $0.status == "在追" }
+        let rawProgs = (await progTask).filter { $0.position > 5 || !$0.epLabel.isEmpty }
+        applyAndResolveContinueItems(rawProgs)
+    }
+
+    private func refreshContinueAndWatching() async {
+        guard store.isLoggedIn else {
+            allMyItems = []
+            watchingItems = []
+            continueItems = []
+            return
+        }
+        async let progTask = ApiClient.shared.fetchAllPlayProgress()
+        async let myTask = ApiClient.shared.fetchMyItemsCached(forceRefresh: true)
+        let mine = await myTask
+        allMyItems = mine
+        watchingItems = mine.filter { $0.status == "在追" }
+        let rawProgs = (await progTask).filter { $0.position > 5 || !$0.epLabel.isEmpty }
+        applyAndResolveContinueItems(rawProgs)
+    }
+
+    private func applyAndResolveContinueItems(_ rawProgs: [PlayProgress]) {
+        let catalog = allMyItems + heroItems + hotMovies + todayItems
+        let enriched = rawProgs.map { prog -> PlayProgress in
+            var copy = prog.enriched(from: catalog)
+            if copy.cover.isEmpty {
+                let cached = ApiClient.shared.cachedProgressCover(for: copy)
+                if !cached.isEmpty { copy.cover = cached }
+            }
+            return copy
+        }
+        continueItems = enriched
+        coverResolveTask?.cancel()
+        let missing = Array(enriched.prefix(10)).filter { $0.cover.isEmpty }
+        guard !missing.isEmpty else { return }
+        coverResolveTask = Task {
+            for target in missing {
+                if Task.isCancelled { break }
+                if let resolved = await ApiClient.shared.resolveProgressCover(for: target), !resolved.cover.isEmpty {
+                    if let idx = continueItems.firstIndex(where: { $0.key == target.key }) {
+                        var updated = continueItems[idx]
+                        if updated.cover.isEmpty { updated.cover = resolved.cover }
+                        if updated.bgmId == 0 && resolved.bgmId > 0 { updated.bgmId = resolved.bgmId }
+                        if updated.tmdbId == 0 && resolved.tmdbId > 0 { updated.tmdbId = resolved.tmdbId }
+                        if updated.sourceId.isEmpty && !resolved.sourceId.isEmpty { updated.sourceId = resolved.sourceId }
+                        continueItems[idx] = updated
+                    }
+                }
+            }
+        }
     }
 }
