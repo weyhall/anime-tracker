@@ -1,0 +1,406 @@
+import Foundation
+import Combine
+import UIKit
+
+enum Haptics {
+    static func selection() {
+        guard UserDefaults.standard.object(forKey: "haptics_enabled") == nil || UserDefaults.standard.bool(forKey: "haptics_enabled") else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    static func light() {
+        guard UserDefaults.standard.object(forKey: "haptics_enabled") == nil || UserDefaults.standard.bool(forKey: "haptics_enabled") else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    static func success() {
+        guard UserDefaults.standard.object(forKey: "haptics_enabled") == nil || UserDefaults.standard.bool(forKey: "haptics_enabled") else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+}
+
+enum AppTab: Int, Hashable {
+    case home = 0
+    case discover = 1
+    case library = 2
+    case iptv = 3
+    case settings = 4
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var baseUrl: String
+    @Published var username: String
+    @Published var isLoggedIn: Bool
+    @Published var skipIntroSeconds: Int
+    @Published var skipOutroSeconds: Int
+    @Published var enableAdFilter: Bool
+    @Published var autoScrobble: Bool
+    @Published var danmakuEnabled: Bool
+    @Published var danmakuOpacity: Double
+    @Published var hapticsEnabled: Bool
+    @Published var keepScreenAwake: Bool
+    @Published var iptvSources: [IptvSource] = []
+    @Published var activeIptvSourceId: String = ""
+    @Published var iptvEpgUrl: String = ""
+    @Published var iptvFavorites: Set<String> = []
+    @Published var recentIptvKeys: [String] = []
+    @Published var searchHistory: [String] = []
+    @Published var savedAccounts: [SavedAccountProfile] = []
+    @Published var epgCache: [String: [EpgProgram]] = [:]
+    @Published var selectedTab: AppTab = .home
+    @Published var showQrScannerSheet: Bool = false
+    @Published var showSearchSheet: Bool = false
+
+    private let prefs = UserDefaults.standard
+    private let keySkipIntro = "ios_skip_intro_global"
+    private let keySkipOutro = "ios_skip_outro_global"
+    private let keyAdFilter = "ios_enable_ad_filter_v1"
+    private let keyAutoScrobble = "ios_auto_scrobble_v1"
+    private let keyDanmakuEnabled = "ios_danmaku_enabled_v1"
+    private let keyDanmakuOpacity = "ios_danmaku_opacity_v1"
+    private let keyHaptics = "haptics_enabled"
+    private let keyKeepAwake = "keep_screen_awake"
+    private let keyIptvSources = "ios_iptv_sources_v1"
+    private let keyIptvActive = "ios_iptv_active_v1"
+    private let keyIptvEpg = "ios_iptv_epg_v1"
+    private let keyIptvFavs = "ios_iptv_favs_v1"
+    private let keyIptvRecent = "ios_iptv_recent_v1"
+    private let keySearchHistory = "ios_search_history_v1"
+    private let keySavedAccounts = "ios_saved_accounts_v1"
+    private let keySkipOverrides = "ios_skip_overrides_v1"
+    private let keyWatchedEps = "ios_watched_eps_v1"
+    private var skipOverrides: [String: ShowSkipConfig] = [:]
+    private var watchedEpisodesMap: [String: Set<Int>] = [:]
+    private var playlistCache: [String: [IptvChannel]] = [:]
+    private var epgLoadedAt: Date = .distantPast
+    private var authObserver: NSObjectProtocol? = nil
+
+    init() {
+        self.baseUrl = ApiClient.shared.baseUrl
+        self.username = ApiClient.shared.savedUsername
+        self.isLoggedIn = ApiClient.shared.isLoggedInHint
+        self.skipIntroSeconds = prefs.integer(forKey: keySkipIntro)
+        self.skipOutroSeconds = prefs.integer(forKey: keySkipOutro)
+        self.enableAdFilter = prefs.object(forKey: keyAdFilter) == nil ? true : prefs.bool(forKey: keyAdFilter)
+        self.autoScrobble = prefs.object(forKey: keyAutoScrobble) == nil ? true : prefs.bool(forKey: keyAutoScrobble)
+        self.danmakuEnabled = prefs.bool(forKey: keyDanmakuEnabled)
+        let op = prefs.double(forKey: keyDanmakuOpacity)
+        self.danmakuOpacity = op > 0.1 ? op : 0.85
+        self.hapticsEnabled = prefs.object(forKey: keyHaptics) == nil ? true : prefs.bool(forKey: keyHaptics)
+        self.keepScreenAwake = prefs.object(forKey: keyKeepAwake) == nil ? true : prefs.bool(forKey: keyKeepAwake)
+        self.activeIptvSourceId = prefs.string(forKey: keyIptvActive) ?? ""
+        self.iptvEpgUrl = prefs.string(forKey: keyIptvEpg) ?? ""
+        self.iptvFavorites = Set(prefs.stringArray(forKey: keyIptvFavs) ?? [])
+        self.recentIptvKeys = prefs.stringArray(forKey: keyIptvRecent) ?? []
+        self.searchHistory = prefs.stringArray(forKey: keySearchHistory) ?? []
+        if let data = prefs.data(forKey: keyIptvSources),
+           let decoded = try? JSONDecoder().decode([IptvSource].self, from: data) {
+            self.iptvSources = decoded
+        }
+        if let data = prefs.data(forKey: keySavedAccounts),
+           let decoded = try? JSONDecoder().decode([SavedAccountProfile].self, from: data) {
+            self.savedAccounts = decoded
+        }
+        if let data = prefs.data(forKey: keySkipOverrides),
+           let decoded = try? JSONDecoder().decode([String: ShowSkipConfig].self, from: data) {
+            self.skipOverrides = decoded
+        }
+        if let data = prefs.data(forKey: keyWatchedEps),
+           let decoded = try? JSONDecoder().decode([String: [Int]].self, from: data) {
+            self.watchedEpisodesMap = decoded.mapValues { Set($0) }
+        }
+        authObserver = NotificationCenter.default.addObserver(
+            forName: .yunzhongAuthSessionExpired,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAuthState()
+            }
+        }
+    }
+
+    deinit {
+        if let obs = authObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func refreshAuthState() {
+        baseUrl = ApiClient.shared.baseUrl
+        username = ApiClient.shared.savedUsername
+        isLoggedIn = ApiClient.shared.isLoggedInHint
+    }
+
+    func setSkipIntro(_ seconds: Int) {
+        skipIntroSeconds = max(0, seconds)
+        prefs.set(skipIntroSeconds, forKey: keySkipIntro)
+    }
+
+    func setSkipOutro(_ seconds: Int) {
+        skipOutroSeconds = max(0, seconds)
+        prefs.set(skipOutroSeconds, forKey: keySkipOutro)
+    }
+
+    func setEnableAdFilter(_ value: Bool) {
+        enableAdFilter = value
+        prefs.set(value, forKey: keyAdFilter)
+    }
+
+    func setAutoScrobble(_ value: Bool) {
+        autoScrobble = value
+        prefs.set(value, forKey: keyAutoScrobble)
+    }
+
+    func setDanmakuEnabled(_ value: Bool) {
+        danmakuEnabled = value
+        prefs.set(value, forKey: keyDanmakuEnabled)
+    }
+
+    func setDanmakuOpacity(_ value: Double) {
+        danmakuOpacity = max(0.3, min(1.0, value))
+        prefs.set(danmakuOpacity, forKey: keyDanmakuOpacity)
+    }
+
+    func setHapticsEnabled(_ value: Bool) {
+        hapticsEnabled = value
+        prefs.set(value, forKey: keyHaptics)
+    }
+
+    func setKeepScreenAwake(_ value: Bool) {
+        keepScreenAwake = value
+        prefs.set(value, forKey: keyKeepAwake)
+    }
+
+    func setIptvEpgUrl(_ url: String) {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        iptvEpgUrl = trimmed
+        prefs.set(trimmed, forKey: keyIptvEpg)
+        epgLoadedAt = .distantPast
+    }
+
+    func effectiveSkipConfig(for key: String) -> ShowSkipConfig {
+        if let ov = skipOverrides[key] { return ov }
+        return ShowSkipConfig(skipIntro: skipIntroSeconds, skipOutro: skipOutroSeconds)
+    }
+
+    func hasSkipOverride(for key: String) -> Bool {
+        skipOverrides[key] != nil
+    }
+
+    func setShowSkipOverride(for key: String, intro: Int? = nil, outro: Int? = nil) {
+        guard !key.isEmpty else { return }
+        var cur = skipOverrides[key] ?? ShowSkipConfig(skipIntro: skipIntroSeconds, skipOutro: skipOutroSeconds)
+        if let i = intro { cur.skipIntro = max(0, min(600, i)) }
+        if let o = outro { cur.skipOutro = max(0, min(600, o)) }
+        skipOverrides[key] = cur
+        if let data = try? JSONEncoder().encode(skipOverrides) {
+            prefs.set(data, forKey: keySkipOverrides)
+        }
+    }
+
+    func clearShowSkipOverride(for key: String) {
+        skipOverrides.removeValue(forKey: key)
+        if let data = try? JSONEncoder().encode(skipOverrides) {
+            prefs.set(data, forKey: keySkipOverrides)
+        }
+    }
+
+    func watchedEpisodes(for key: String) -> Set<Int> {
+        watchedEpisodesMap[key] ?? []
+    }
+
+    func markEpisodeWatched(key: String, epNumber: Int) {
+        guard !key.isEmpty, epNumber > 0 else { return }
+        var set = watchedEpisodesMap[key] ?? []
+        set.insert(epNumber)
+        watchedEpisodesMap[key] = set
+        if let data = try? JSONEncoder().encode(watchedEpisodesMap.mapValues { Array($0).sorted() }) {
+            prefs.set(data, forKey: keyWatchedEps)
+        }
+    }
+
+    func recordSearchHistory(_ query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else { return }
+        var next = [q]
+        for item in searchHistory where item.caseInsensitiveCompare(q) != .orderedSame {
+            if next.count >= 12 { break }
+            next.append(item)
+        }
+        searchHistory = next
+        prefs.set(next, forKey: keySearchHistory)
+    }
+
+    func clearSearchHistory() {
+        searchHistory = []
+        prefs.removeObject(forKey: keySearchHistory)
+    }
+
+    func toggleIptvFavorite(_ channel: IptvChannel) -> Bool {
+        let key = channel.favKey
+        let added: Bool
+        if iptvFavorites.contains(key) {
+            iptvFavorites.remove(key)
+            added = false
+        } else {
+            iptvFavorites.insert(key)
+            added = true
+        }
+        prefs.set(Array(iptvFavorites), forKey: keyIptvFavs)
+        return added
+    }
+
+    func recordRecentIptvChannel(_ channel: IptvChannel) {
+        let key = channel.favKey
+        var next = [key]
+        for k in recentIptvKeys where k != key {
+            if next.count >= 24 { break }
+            next.append(k)
+        }
+        recentIptvKeys = next
+        prefs.set(next, forKey: keyIptvRecent)
+    }
+
+    func saveCurrentAccountProfile() {
+        guard isLoggedIn, !username.isEmpty, let cookieData = ApiClient.shared.exportCurrentCookiesData() else { return }
+        let profile = SavedAccountProfile(
+            baseUrl: baseUrl,
+            username: username,
+            cookiesData: cookieData,
+            updatedAt: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        savedAccounts.removeAll { $0.id == profile.id }
+        savedAccounts.insert(profile, at: 0)
+        if savedAccounts.count > 6 { savedAccounts = Array(savedAccounts.prefix(6)) }
+        persistAccounts()
+    }
+
+    func switchToAccountProfile(_ profile: SavedAccountProfile) {
+        ApiClient.shared.importAccountSession(baseUrl: profile.baseUrl, username: profile.username, cookiesData: profile.cookiesData)
+        refreshAuthState()
+    }
+
+    func removeAccountProfile(id: String) {
+        savedAccounts.removeAll { $0.id == id }
+        persistAccounts()
+    }
+
+    private func persistAccounts() {
+        if let data = try? JSONEncoder().encode(savedAccounts) {
+            prefs.set(data, forKey: keySavedAccounts)
+        }
+    }
+
+    func applyIptvSources(_ sources: [IptvSource], activeId: String, epgUrl: String? = nil) {
+        iptvSources = sources
+        if !activeId.isEmpty && sources.contains(where: { $0.id == activeId }) {
+            activeIptvSourceId = activeId
+        } else {
+            activeIptvSourceId = sources.first?.id ?? ""
+        }
+        if let epg = epgUrl, !epg.isEmpty {
+            iptvEpgUrl = epg
+            prefs.set(epg, forKey: keyIptvEpg)
+        }
+        persistIptvLocal()
+    }
+
+    func activeIptvSource() -> IptvSource? {
+        if let found = iptvSources.first(where: { $0.id == activeIptvSourceId }) { return found }
+        return iptvSources.first
+    }
+
+    func addOrUpdateLocalIptv(id: String?, name: String, url: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if let id = id, let idx = iptvSources.firstIndex(where: { $0.id == id }) {
+            iptvSources[idx].name = trimmedName.isEmpty ? "未命名直播源" : trimmedName
+            iptvSources[idx].url = trimmedUrl
+            iptvSources[idx].updatedAt = now
+            activeIptvSourceId = id
+        } else {
+            let newId = String(UUID().uuidString.prefix(8)).lowercased()
+            let src = IptvSource(id: newId, name: trimmedName.isEmpty ? "自定义直播源" : trimmedName, url: trimmedUrl, updatedAt: now)
+            iptvSources.append(src)
+            activeIptvSourceId = newId
+        }
+        persistIptvLocal()
+    }
+
+    func deleteLocalIptv(id: String) {
+        iptvSources.removeAll { $0.id == id }
+        if activeIptvSourceId == id {
+            activeIptvSourceId = iptvSources.first?.id ?? ""
+        }
+        persistIptvLocal()
+    }
+
+    func syncIptvFromCloud() async {
+        guard isLoggedIn else { return }
+        do {
+            let cloud = try await ApiClient.shared.fetchIptvSources()
+            let merged = IptvParser.mergeLocalWithCloud(cloud: cloud.sources, local: iptvSources)
+            if merged.count > cloud.sources.count {
+                let wantActive = !cloud.activeId.isEmpty ? cloud.activeId : activeIptvSourceId
+                if let synced = try? await ApiClient.shared.syncIptvSources(sources: merged, activeId: wantActive, merge: false, epgUrl: cloud.epgUrl.isEmpty ? iptvEpgUrl : cloud.epgUrl) {
+                    applyIptvSources(synced.sources, activeId: synced.activeId, epgUrl: synced.epgUrl)
+                    return
+                }
+            }
+            applyIptvSources(merged, activeId: cloud.activeId, epgUrl: cloud.epgUrl)
+        } catch {
+            // Keep local list on transient failure
+        }
+    }
+
+    func loadPlaylist(for source: IptvSource, forceRefresh: Bool) async throws -> [IptvChannel] {
+        if !forceRefresh, let cached = playlistCache[source.url], !cached.isEmpty { return cached }
+        let text = try await ApiClient.shared.fetchIptvPlaylistText(url: source.url)
+        let channels = IptvParser.parse(text)
+        playlistCache[source.url] = channels
+        return channels
+    }
+
+    func loadEpg(forceRefresh: Bool) async -> [String: [EpgProgram]] {
+        guard isLoggedIn, !iptvEpgUrl.isEmpty else { return epgCache }
+        if !forceRefresh && !epgCache.isEmpty && Date().timeIntervalSince(epgLoadedAt) < 900 {
+            return epgCache
+        }
+        let fetched = await ApiClient.shared.fetchIptvEpg(epgUrl: iptvEpgUrl)
+        if !fetched.isEmpty {
+            epgCache = fetched
+            epgLoadedAt = Date()
+        }
+        return epgCache
+    }
+
+    func currentAndNextProgram(for channelName: String) -> (current: EpgProgram?, next: EpgProgram?) {
+        let key = EpgHelper.normalizeChannelKey(channelName)
+        guard let list = epgCache[key], !list.isEmpty else { return (nil, nil) }
+        let now = Date().timeIntervalSince1970
+        for (i, prog) in list.enumerated() {
+            if prog.isCurrent(at: now) {
+                let nxt = (i + 1 < list.count) ? list[i + 1] : nil
+                return (prog, nxt)
+            }
+        }
+        return (nil, list.first { $0.start > now })
+    }
+
+    func clearCaches() {
+        ImageLoader.shared.clearCache()
+        playlistCache.removeAll()
+        epgCache.removeAll()
+        epgLoadedAt = .distantPast
+    }
+
+    private func persistIptvLocal() {
+        if let data = try? JSONEncoder().encode(iptvSources) {
+            prefs.set(data, forKey: keyIptvSources)
+        }
+        prefs.set(activeIptvSourceId, forKey: keyIptvActive)
+    }
+}

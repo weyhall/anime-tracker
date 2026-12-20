@@ -41,6 +41,15 @@ jobs:
             exit 1
           fi
 
+      - name: Run pure-Swift unit tests
+        run: |
+          swiftc \
+            ios-app/YunzhongTV/Models.swift \
+            ios-app/YunzhongTV/IptvParser.swift \
+            ios-app/scripts/run_unit_tests.swift \
+            -o /tmp/ios_unit_tests
+          /tmp/ios_unit_tests
+
       - name: Install XcodeGen
         run: |
           brew install xcodegen
@@ -50,7 +59,7 @@ jobs:
         working-directory: ios-app
         run: xcodegen generate --spec project.yml
 
-      - name: Build unsigned arm64 iOS 26 Release app
+      - name: Build unsigned arm64 iOS Release app
         run: |
           xcodebuild \
             -project ios-app/YunzhongTV.xcodeproj \
@@ -78,7 +87,7 @@ jobs:
           rm -rf build_ipa dist
           mkdir -p build_ipa/Payload dist
           cp -R "$APP_PATH" build_ipa/Payload/
-          IPA_NAME="yunzhong-tv-v${IOS_VERSION}-ios26.ipa"
+          IPA_NAME="yunzhong-tv-v${IOS_VERSION}-ios-native.ipa"
           (cd build_ipa && zip -qry "../dist/${IPA_NAME}" Payload)
           ls -lh "dist/${IPA_NAME}"
           unzip -l "dist/${IPA_NAME}" | head -n 40
@@ -87,7 +96,7 @@ jobs:
       - name: Upload IPA workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yunzhong-tv-v${{ env.IOS_VERSION }}-ios26
+          name: yunzhong-tv-v${{ env.IOS_VERSION }}-ios-native
           path: dist/${{ env.IPA_NAME }}
           if-no-files-found: error
 
@@ -95,22 +104,24 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ios-v${{ env.IOS_VERSION }}
-          name: "云中TV iOS 26 手机专版 v${{ env.IOS_VERSION }} (.ipa)"
+          name: "云中TV iOS 原生版 v${{ env.IOS_VERSION }} (.ipa)"
           body: |
-            云中TV **iOS 26 手机专版** 侧载安装包（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，仅面向 iPhone，`IPHONEOS_DEPLOYMENT_TARGET = 26.0`，v${{ env.IOS_VERSION }}）：
+            云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 17.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
-            ### v2.0.0 iOS 26 专项适配与优化
-            - **iOS 26 Liquid Glass 原生视觉**：异常重连卡片（`UIGlassEffect(style: .regular)`）、`prominentGlass()` / `glass()` 胶囊按钮、启动页「iOS 26 · 曜石碧影版」玻璃徽章与轻量动态 Glass Toast 提示条，并针对 `WKWebView` 滚动与透明图层做了防撕裂优化
-            - **同步最新「曜石黑 + 翡翠绿/青」设计系统**：启动页（`LaunchScreen.storyboard`）、闪屏渐变、进度条、Sheet 控件色调全面对齐最新 Obsidian (`#0F1116` / `#161B25`) + Emerald/Cyan (`#17CF97` / `#0BC5DA`) 配色，同步 `underPageBackgroundColor` 彻底消除回弹白边
-            - **WKWebView 与播放体验专版打磨**：
-              - 升级 iOS 26 Safari Mobile UA（`CPU iPhone OS 26_0 ... YunzhongTV-iOS/2.0`），禁用误触链接预览，开启安全检查调试开关与交互式键盘收起
-              - 新增视频播放状态双向桥接与原生设置开关「播放时保持屏幕常亮」（`isIdleTimerDisabled`），全屏/内联播放时自动延迟底部 Home Indicator 系统手势防误触退出
-              - 同步 Web 端最新能力（SSE 流式搜源与延迟徽章、自动跳片头片尾、热播榜/发现页、个人搜索历史、管理后台源订阅等）与全控件 Taptic 触感反馈
-              - 集成 `NWPathMonitor` 断网恢复自动重连与 `AVAudioSession` 音频中断自动恢复
-            - **精简 iPhone 专版安装包**：移除 iPad 兼容配置与已废弃 UIKit API，使用 `UIListContentConfiguration`、原生 Liquid Glass 关闭按钮与最新表盘设置
+            ### v3.0.0 全新原生重构（告别 WKWebView 壳）
+            - **100% 原生 SwiftUI 5-Tab 架构**：`首页 / 发现 / 片单 / 直播 / 我的`，iOS 26 自动启用 Liquid Glass，iOS 17–18 优雅降级为 `.ultraThinMaterial`；默认 `.ambient` 音频会话，打开 App **不再打断背景音乐**
+            - **原生手势播放器（`AVPlayerLayer` + `PiP` + `AirPlay`）**：
+              - 支持单击显隐、双击播放/暂停、**长按临时 2.0x 快进**、横滑精准进度预览、左滑亮度 / 右滑音量、防误触锁屏、一键横竖屏旋转
+              - **全屏不消失的 GPU `Canvas` 弹幕层**（开关与透明度可调）
+              - **锁屏媒体控制中心**（`MPNowPlayingInfoCenter` 展示封面/剧名/进度 + 切集与拖动）
+              - **M3U8 智能去切片广告**（自动回退直连）、倍速 `0.75x~2.0x`、画幅切换、单剧独立跳片头/尾、**85% 自动追番打卡**与失败自动换源
+            - **与 tvOS v2.0.0 深度联动**：
+              - 内置原生 **「扫一扫登录电视」**（`AVCaptureSession` 二维码扫描 + 手电筒 + 手动 6 位配对码），用手机已有登录态 0.5 秒免密授权 Apple TV / Android TV 登录
+              - 详情页与直播源管理支持一键 **「推送到电视」**，支持多账号快捷切换与桌面长按快捷菜单（Quick Actions / `yunzhongtv://` URL Scheme）
+            - **首页聚合 / 发现 / 详情 / IPTV 全打通**：Hero 轮播 +「继续观看」进度条横栏、SSE 并发流式搜源 + 真实流画质探活（`4K/1080P/720P`）、Bangumi 单集中文标题、50 集/组分段、IPTV 频道快搜 / 台标 / XMLTV EPG 实时节目单
 
             ### 侧载安装方式
-            - **TrollStore（巨魔商店，如当前系统支持）**：免签名直接永久安装使用
-            - **AltStore / SideStore / Sideloadly / 爱思助手 / 轻松签**：导入 `yunzhong-tv-v${{ env.IOS_VERSION }}-ios26.ipa` 并使用 Apple ID 或个人签名证书安装（Bundle ID：`com.weyhall.yunzhongtv`）
+            - **TrollStore（iOS 17.0 等支持版本）**：免签名直接永久安装使用
+            - **AltStore / SideStore / Sideloadly / 爱思助手 / 轻松签**：导入 `yunzhong-tv-v${{ env.IOS_VERSION }}-ios-native.ipa` 并使用 Apple ID 或个人签名证书安装（Bundle ID：`com.weyhall.yunzhongtv`）
           files: dist/${{ env.IPA_NAME }}
           fail_on_unmatched_files: true
