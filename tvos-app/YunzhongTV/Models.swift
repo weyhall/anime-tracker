@@ -295,59 +295,6 @@ struct SeriesRelation: Identifiable, Hashable {
         return sr
     }
 
-    func matches(_ item: MediaItem) -> Bool {
-        if !key.isEmpty && (item.id == key || item.progressKey == key || item.discoverKey == key) {
-            return true
-        }
-        if !sourceId.isEmpty && (item.sourceId == sourceId || item.discoverKey == sourceId) {
-            return true
-        }
-        if bgmId > 0 && item.bgmId == bgmId {
-            return true
-        }
-        if tmdbId > 0 && item.tmdbId == tmdbId {
-            return true
-        }
-        let itemNorm = PlaySearchKeywordHelper.normalizeTitleKey(item.title)
-        if !itemNorm.isEmpty {
-            let titleNorm = PlaySearchKeywordHelper.normalizeTitleKey(title)
-            if !titleNorm.isEmpty && titleNorm == itemNorm { return true }
-            let sourceNorm = PlaySearchKeywordHelper.normalizeTitleKey(sourceTitle)
-            if !sourceNorm.isEmpty && sourceNorm == itemNorm { return true }
-        }
-        return false
-    }
-
-    func enriched(from catalog: [MediaItem]) -> PlayProgress {
-        guard cover.isEmpty || bgmId == 0 || tmdbId == 0 || sourceId.isEmpty else { return self }
-        let matched = catalog.first(where: { matches($0) && !$0.cover.isEmpty }) ?? catalog.first(where: { matches($0) })
-        guard let item = matched else { return self }
-        var copy = self
-        if copy.cover.isEmpty && !item.cover.isEmpty { copy.cover = item.cover }
-        if copy.bgmId == 0 && item.bgmId > 0 { copy.bgmId = item.bgmId }
-        if copy.tmdbId == 0 && item.tmdbId > 0 {
-            copy.tmdbId = item.tmdbId
-            if copy.tmdbType.isEmpty { copy.tmdbType = item.tmdbType }
-        }
-        if copy.sourceId.isEmpty && !item.discoverKey.isEmpty { copy.sourceId = item.discoverKey }
-        if copy.total == 0 && item.total > 0 { copy.total = item.total }
-        return copy
-    }
-
-    func matchedMediaItem(from catalog: [MediaItem]) -> MediaItem {
-        if let saved = catalog.first(where: { $0.isSaved && matches($0) }) {
-            var copy = saved
-            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
-            return copy
-        }
-        if let found = catalog.first(where: { matches($0) }) {
-            var copy = found
-            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
-            return copy
-        }
-        return toMediaItem()
-    }
-
     func toMediaItem() -> MediaItem {
         var m = MediaItem()
         if source == "vod" {
@@ -947,59 +894,6 @@ struct TvPushPayload: Identifiable, Hashable {
     let cover: String
     let iptvUrl: String
     let iptvName: String
-
-    func matches(_ item: MediaItem) -> Bool {
-        if !key.isEmpty && (item.id == key || item.progressKey == key || item.discoverKey == key) {
-            return true
-        }
-        if !sourceId.isEmpty && (item.sourceId == sourceId || item.discoverKey == sourceId) {
-            return true
-        }
-        if bgmId > 0 && item.bgmId == bgmId {
-            return true
-        }
-        if tmdbId > 0 && item.tmdbId == tmdbId {
-            return true
-        }
-        let itemNorm = PlaySearchKeywordHelper.normalizeTitleKey(item.title)
-        if !itemNorm.isEmpty {
-            let titleNorm = PlaySearchKeywordHelper.normalizeTitleKey(title)
-            if !titleNorm.isEmpty && titleNorm == itemNorm { return true }
-            let sourceNorm = PlaySearchKeywordHelper.normalizeTitleKey(sourceTitle)
-            if !sourceNorm.isEmpty && sourceNorm == itemNorm { return true }
-        }
-        return false
-    }
-
-    func enriched(from catalog: [MediaItem]) -> PlayProgress {
-        guard cover.isEmpty || bgmId == 0 || tmdbId == 0 || sourceId.isEmpty else { return self }
-        let matched = catalog.first(where: { matches($0) && !$0.cover.isEmpty }) ?? catalog.first(where: { matches($0) })
-        guard let item = matched else { return self }
-        var copy = self
-        if copy.cover.isEmpty && !item.cover.isEmpty { copy.cover = item.cover }
-        if copy.bgmId == 0 && item.bgmId > 0 { copy.bgmId = item.bgmId }
-        if copy.tmdbId == 0 && item.tmdbId > 0 {
-            copy.tmdbId = item.tmdbId
-            if copy.tmdbType.isEmpty { copy.tmdbType = item.tmdbType }
-        }
-        if copy.sourceId.isEmpty && !item.discoverKey.isEmpty { copy.sourceId = item.discoverKey }
-        if copy.total == 0 && item.total > 0 { copy.total = item.total }
-        return copy
-    }
-
-    func matchedMediaItem(from catalog: [MediaItem]) -> MediaItem {
-        if let saved = catalog.first(where: { $0.isSaved && matches($0) }) {
-            var copy = saved
-            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
-            return copy
-        }
-        if let found = catalog.first(where: { matches($0) }) {
-            var copy = found
-            if copy.cover.isEmpty && !cover.isEmpty { copy.cover = cover }
-            return copy
-        }
-        return toMediaItem()
-    }
 
     func toMediaItem() -> MediaItem {
         var m = MediaItem()
