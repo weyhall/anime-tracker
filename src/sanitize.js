@@ -395,6 +395,20 @@ export function sanitizeProgressRecord(raw) {
     if (!Number.isFinite(n)) return 0;
     return Math.min(max, Math.max(min, Math.round(n * 10) / 10));
   };
+  const watchedEps = Array.isArray(raw.watchedEps)
+    ? Array.from(
+        new Set(
+          raw.watchedEps
+            .map((v) => Math.round(Number(v)))
+            .filter((v) => Number.isFinite(v) && v > 0 && v <= 9999)
+        )
+      )
+        .sort((a, b) => a - b)
+        .slice(0, 200)
+    : [];
+  const bgmId = sanitizePositiveIntOrNull(raw.bgmId);
+  const tmdbId = sanitizePositiveIntOrNull(raw.tmdbId);
+  const tmdbType = raw.tmdbType === "movie" ? "movie" : raw.tmdbType === "tv" ? "tv" : "";
   return {
     key,
     title,
@@ -402,10 +416,19 @@ export function sanitizeProgressRecord(raw) {
     source: String(raw.source || "").slice(0, 32),
     sourceName: String(raw.sourceName || "").slice(0, 40),
     sourceTitle: String(raw.sourceTitle || "").slice(0, 120),
+    sourceId: sanitizeText(raw.sourceId || "", 80),
+    cover: sanitizeCover(raw.cover || ""),
+    bgmId,
+    tmdbId,
+    tmdbType,
+    total: sanitizeInt(raw.total, 0, 0, 9999),
     epIndex: Math.max(0, Math.round(Number(raw.epIndex) || 0)),
     epLabel: String(raw.epLabel || "").slice(0, 40),
     position: clampNum(raw.position, 0, 86400),
     duration: clampNum(raw.duration, 0, 86400),
+    watchedEps,
+    skipIntro: sanitizeInt(raw.skipIntro, 0, 0, 600),
+    skipOutro: sanitizeInt(raw.skipOutro, 0, 0, 600),
     updatedAt: new Date().toISOString(),
   };
 }

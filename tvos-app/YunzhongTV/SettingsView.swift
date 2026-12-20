@@ -16,9 +16,11 @@ struct SettingsView: View {
     @State private var isWorking: Bool = false
     @State private var showChangePwdSheet = false
     @State private var showIptvSheet = false
+    @State private var showQrLoginSheet = false
     @State private var navPath = NavigationPath()
 
     private let skipOptions = [0, 60, 85, 90, 120]
+    private let opacityOptions: [Double] = [0.6, 0.85, 1.0]
     private let myCategories: [(key: String, label: String, icon: String)] = [
         ("anime", "我的追番", "sparkles.tv"),
         ("movie", "我的电影", "film"),
@@ -120,6 +122,14 @@ struct SettingsView: View {
                         .buttonStyle(GlassActionButtonStyle(prominent: true))
                         .disabled(isWorking)
 
+                        Button {
+                            showQrLoginSheet = true
+                        } label: {
+                            Label("手机扫码登录", systemImage: "qrcode.viewfinder")
+                        }
+                        .buttonStyle(GlassActionButtonStyle())
+                        .disabled(isWorking)
+
                         if store.isLoggedIn {
                             Button("修改登录密码") {
                                 showChangePwdSheet = true
@@ -132,6 +142,40 @@ struct SettingsView: View {
                             .buttonStyle(GlassActionButtonStyle(destructive: true))
                         }
                     }
+
+                    if !store.savedAccounts.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("已保存账号（一键切换家庭成员片单）")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(AppTheme.textMuted)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    ForEach(store.savedAccounts) { acc in
+                                        let isCurrent = store.isLoggedIn && acc.username.lowercased() == store.username.lowercased() && acc.baseUrl == store.baseUrl
+                                        HStack(spacing: 8) {
+                                            Button(isCurrent ? "当前：\(acc.username)" : "切换：\(acc.username)") {
+                                                store.switchToAccountProfile(acc)
+                                                serverInput = store.baseUrl
+                                                usernameInput = store.username
+                                                Task { await store.syncIptvFromCloud() }
+                                                statusBanner = "已切换至账号：\(acc.username)"
+                                            }
+                                            .buttonStyle(FilterPillButtonStyle(selected: isCurrent))
+
+                                            if !isCurrent {
+                                                Button("移除") {
+                                                    store.removeAccountProfile(id: acc.id)
+                                                }
+                                                .buttonStyle(GlassActionButtonStyle(destructive: true))
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
                 }
                 .padding(28)
                 .tvGlassSurface(cornerRadius: 24)
@@ -141,6 +185,29 @@ struct SettingsView: View {
                     Text("播放与工具偏好")
                         .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(AppTheme.accent)
+
+                    HStack(spacing: 18) {
+                        Button(store.enableAdFilter ? "智能去切片广告：开" : "智能去切片广告：关") {
+                            store.setEnableAdFilter(!store.enableAdFilter)
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: store.enableAdFilter))
+
+                        Button(store.autoScrobble ? "自动追番打卡 (85%)：开" : "自动追番打卡：关") {
+                            store.setAutoScrobble(!store.autoScrobble)
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: store.autoScrobble))
+
+                        Button(store.danmakuEnabled ? "聚合弹幕：开" : "聚合弹幕：关") {
+                            store.setDanmakuEnabled(!store.danmakuEnabled)
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: store.danmakuEnabled))
+
+                        Button("弹幕透明度：\(Int(store.danmakuOpacity * 100))%") {
+                            let idx = opacityOptions.firstIndex(where: { abs($0 - store.danmakuOpacity) < 0.05 }) ?? 1
+                            store.setDanmakuOpacity(opacityOptions[(idx + 1) % opacityOptions.count])
+                        }
+                        .buttonStyle(GlassActionButtonStyle())
+                    }
 
                     HStack(spacing: 18) {
                         Button(store.skipIntroSeconds > 0 ? "全局跳片头：\(store.skipIntroSeconds)s" : "全局跳片头：关") {
@@ -196,6 +263,13 @@ struct SettingsView: View {
                 statusBanner = "直播源已更新"
             }
         }
+        .sheet(isPresented: $showQrLoginSheet) {
+            QrLoginSheet(serverUrl: serverInput) { user in
+                usernameInput = user.username
+                serverInput = store.baseUrl
+                statusBanner = "扫码登录成功：\(user.username)，已自动同步云端数据"
+            }
+        }
         .onAppear {
             serverInput = store.baseUrl
             usernameInput = store.username.isEmpty ? "admin" : store.username
@@ -225,6 +299,7 @@ struct SettingsView: View {
             )
             passwordInput = ""
             store.refreshAuthState()
+            store.saveCurrentAccountProfile()
             await store.syncIptvFromCloud()
             statusBanner = "登录成功：\(user.username)，已自动同步云端 IPTV 直播源"
         } catch {

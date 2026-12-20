@@ -377,6 +377,9 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <button type="button" id="detailCopyTitleBtn" class="ghost-btn detail-copy-btn" title="复制片名" aria-label="复制片名">
                 <svg class="ico" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
+              <button type="button" id="detailPushTvBtn" class="ghost-btn detail-copy-btn" title="推送到电视" aria-label="推送到电视">
+                <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+              </button>
             </div>
             <p id="detailOrig" class="detail-orig"></p>
             <p id="detailCredits" class="detail-credits hidden"></p>
@@ -391,6 +394,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <div id="detailPlayer" class="dplayer hidden">
           <div id="dplayerStage" class="dplayer-stage">
             <video id="dplayerVideo" controls playsinline webkit-playsinline x-webkit-airplay="allow" preload="metadata"></video>
+            <div id="dplayerDanmakuLayer" class="dplayer-danmaku-layer" aria-hidden="true"></div>
             <div id="dplayerOverlay" class="dplayer-overlay">
               <div class="dplayer-spinner"></div>
               <span id="dplayerOverlayText">正在搜索播放资源…</span>
@@ -440,6 +444,8 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <div class="dplayer-tool-group">
                 <button type="button" id="dplayerBnsLoginBtn" class="dplayer-tool-btn hidden" title="登录白鸟社账号以播放白鸟社动漫源">白鸟社登录</button>
                 <a id="dplayerBnsWebLink" class="dplayer-tool-btn hidden" href="https://bainiaoshe.com/#/anime" target="_blank" rel="noopener noreferrer" title="在白鸟社网页版查看或播放">白鸟社 ↗</a>
+                <button type="button" id="dplayerAdFilterBtn" class="dplayer-tool-btn active" title="服务端自动剔除 M3U8 插播广告切片">去广告</button>
+                <button type="button" id="dplayerDanmakuBtn" class="dplayer-tool-btn" title="开启/关闭弹幕">弹幕</button>
                 <button type="button" id="dplayerSkipBtn" class="dplayer-tool-btn" title="设置自动跳过片头/片尾">跳过片头/尾</button>
                 <button type="button" id="dplayerRefreshSrcBtn" class="dplayer-tool-btn" title="重新搜索最新片源">刷新源</button>
                 <button type="button" id="dplayerReverseBtn" class="dplayer-tool-btn" title="切换选集正序/倒序">倒序</button>
@@ -815,6 +821,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
             <div class="admin-src-head-actions">
               <span id="adminSourcesCount" class="admin-section-sub">0/0 启用</span>
               <button type="button" id="adminTestSourcesBtn">一键测速</button>
+              <button type="button" id="adminTestDisableSourcesBtn" title="检测全部启用采集源并自动停用失效源">体检并停用失效源</button>
               <button type="button" id="adminResetSourcesBtn" title="恢复内置源默认开关状态（保留自定义源）">重置开关</button>
             </div>
           </div>

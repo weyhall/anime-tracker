@@ -10,6 +10,7 @@ struct IptvView: View {
     @EnvironmentObject private var store: AppStore
     @State private var channels: [IptvChannel] = []
     @State private var selectedGroup: String = "全部"
+    @State private var searchText: String = ""
     @State private var isLoading: Bool = false
     @State private var errorMessage: String? = nil
     @State private var showManagerSheet = false
@@ -20,6 +21,7 @@ struct IptvView: View {
 
     private var groups: [String] {
         var list = ["全部"]
+        if !store.recentIptvKeys.isEmpty { list.append("最近观看") }
         if !store.iptvFavorites.isEmpty { list.append("收藏") }
         var seen = Set<String>(list)
         for ch in channels where !ch.group.isEmpty && !seen.contains(ch.group) {
@@ -30,11 +32,20 @@ struct IptvView: View {
     }
 
     private var filteredChannels: [IptvChannel] {
-        if selectedGroup == "全部" { return channels }
-        if selectedGroup == "收藏" {
-            return channels.filter { store.iptvFavorites.contains($0.favKey) }
+        let base: [IptvChannel]
+        if selectedGroup == "全部" {
+            base = channels
+        } else if selectedGroup == "最近观看" {
+            let map = Dictionary(channels.map { ($0.favKey, $0) }, uniquingKeysWith: { a, _ in a })
+            base = store.recentIptvKeys.compactMap { map[$0] }
+        } else if selectedGroup == "收藏" {
+            base = channels.filter { store.iptvFavorites.contains($0.favKey) }
+        } else {
+            base = channels.filter { $0.group == selectedGroup }
         }
-        return channels.filter { $0.group == selectedGroup }
+        let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !kw.isEmpty else { return base }
+        return base.filter { $0.name.lowercased().contains(kw) || $0.group.lowercased().contains(kw) }
     }
 
     var body: some View {
@@ -68,14 +79,23 @@ struct IptvView: View {
                 }
 
                 if !channels.isEmpty {
+                    TextField("搜索频道名称或分组...", text: $searchText)
+                        .frame(maxWidth: 620)
+
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 14) {
                             ForEach(groups, id: \.self) { g in
-                                let cnt: Int = g == "全部"
-                                    ? channels.count
-                                    : g == "收藏"
-                                        ? channels.filter { store.iptvFavorites.contains($0.favKey) }.count
-                                        : channels.filter { $0.group == g }.count
+                                let cnt: Int = {
+                                    if g == "全部" { return channels.count }
+                                    if g == "最近观看" {
+                                        let set = Set(channels.map { $0.favKey })
+                                        return store.recentIptvKeys.filter { set.contains($0) }.count
+                                    }
+                                    if g == "收藏" {
+                                        return channels.filter { store.iptvFavorites.contains($0.favKey) }.count
+                                    }
+                                    return channels.filter { $0.group == g }.count
+                                }()
                                 Button("\(g) (\(cnt))") {
                                     selectedGroup = g
                                 }
@@ -108,11 +128,14 @@ struct IptvView: View {
                     LazyVGrid(columns: columns, spacing: 26) {
                         ForEach(Array(filteredChannels.enumerated()), id: \.element.id) { idx, ch in
                             let isFav = store.iptvFavorites.contains(ch.favKey)
+                            let epg = store.currentAndNextProgram(for: ch.name)
+                            let nowSec = Date().timeIntervalSince1970
                             Button {
                                 launchPayload = IptvLaunchPayload(channels: filteredChannels, index: idx)
                             } label: {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    HStack {
+                                    HStack(spacing: 10) {
+                                        IptvLogoView(logoUrl: ch.logo)
                                         Text(ch.group)
                                             .font(.system(size: 18, weight: .medium))
                                             .foregroundStyle(AppTheme.accent)
@@ -129,10 +152,36 @@ struct IptvView: View {
                                     Text(ch.name)
                                         .font(.system(size: 25, weight: .bold))
                                         .foregroundStyle(AppTheme.textPrimary)
-                                        .lineLimit(2)
-                                        .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if let cur = epg.current {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("正在播：\(cur.title)")
+                                                .font(.system(size: 17))
+                                                .foregroundStyle(AppTheme.textMuted)
+                                                .lineLimit(1)
+                                            GeometryReader { geo in
+                                                ZStack(alignment: .leading) {
+                                                    Capsule().fill(Color.white.opacity(0.16))
+                                                    Capsule()
+                                                        .fill(AppTheme.accent)
+                                                        .frame(width: geo.size.width * cur.progress(at: nowSec))
+                                                }
+                                            }
+                                            .frame(height: 4)
+                                        }
+                                    } else if let nxt = epg.next {
+                                        Text("稍后：\(nxt.title)")
+                                            .font(.system(size: 17))
+                                            .foregroundStyle(AppTheme.textMuted.opacity(0.8))
+                                            .lineLimit(1)
+                                    } else {
+                                        Text(" ")
+                                            .font(.system(size: 17))
+                                    }
                                 }
                                 .padding(20)
+                                .frame(minHeight: 152, alignment: .topLeading)
                                 .background(RoundedRectangle(cornerRadius: 20).fill(AppTheme.surface))
                             }
                             .buttonStyle(.card)
@@ -167,6 +216,9 @@ struct IptvView: View {
         errorMessage = nil
         if store.isLoggedIn {
             await store.syncIptvFromCloud()
+            if !store.iptvEpgUrl.isEmpty {
+                Task { _ = await store.loadEpg(forceRefresh: forceRefresh) }
+            }
         }
         await loadActivePlaylist(forceRefresh: forceRefresh, showSpinner: showSpinner)
         if showSpinner || channels.isEmpty {
@@ -211,6 +263,7 @@ struct IptvSourceManagerSheet: View {
 
     @State private var nameInput: String = ""
     @State private var urlInput: String = ""
+    @State private var epgInput: String = ""
     @State private var editingId: String? = nil
     @State private var hintText: String? = nil
     @State private var isBusy: Bool = false
@@ -226,6 +279,7 @@ struct IptvSourceManagerSheet: View {
 
                         TextField("直播源名称（例如：央视卫视）", text: $nameInput)
                         TextField("订阅地址（http:// 或 https://）", text: $urlInput)
+                        TextField("EPG 节目单地址（XMLTV / .xml.gz，可选）", text: $epgInput)
 
                         HStack(spacing: 16) {
                             Button(isBusy ? "保存中..." : "保存并加载") {
@@ -315,13 +369,27 @@ struct IptvSourceManagerSheet: View {
             }
             .background(AppTheme.bgGradient.ignoresSafeArea())
             .navigationTitle("管理 IPTV 直播源")
+            .onAppear {
+                epgInput = store.iptvEpgUrl
+            }
         }
     }
 
     private func saveSource() async {
         let url = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let epg = epgInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !epg.isEmpty {
+            store.setIptvEpgUrl(epg)
+        }
         guard url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") else {
+            if !epg.isEmpty && store.isLoggedIn {
+                _ = try? await ApiClient.shared.syncIptvSources(sources: store.iptvSources, activeId: store.activeIptvSourceId, merge: false, epgUrl: epg)
+                _ = await store.loadEpg(forceRefresh: true)
+                hintText = "已更新 EPG 节目单地址"
+                onChanged()
+                return
+            }
             hintText = "请输入以 http:// 或 https:// 开头的有效地址"
             return
         }
@@ -331,8 +399,8 @@ struct IptvSourceManagerSheet: View {
         store.addOrUpdateLocalIptv(id: editingId, name: name, url: url)
         if store.isLoggedIn {
             do {
-                let cloud = try await ApiClient.shared.saveIptvSource(id: editingId, name: name, url: url)
-                store.applyIptvSources(cloud.sources, activeId: cloud.activeId)
+                let cloud = try await ApiClient.shared.saveIptvSource(id: editingId, name: name, url: url, epgUrl: epg)
+                store.applyIptvSources(cloud.sources, activeId: cloud.activeId, epgUrl: cloud.epgUrl)
                 hintText = "已保存并同步至账号云端"
             } catch {
                 hintText = "本地已保存（云同步失败：\(error.localizedDescription)）"
@@ -363,5 +431,38 @@ struct IptvSourceManagerSheet: View {
             }
         }
         onChanged()
+    }
+}
+
+struct IptvLogoView: View {
+    let logoUrl: String
+    @State private var image: UIImage? = nil
+
+    var body: some View {
+        let displayed = image ?? (logoUrl.isEmpty ? nil : ImageLoader.shared.cachedImage(rawUrl: logoUrl))
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AppTheme.surfaceSoft)
+            if let img = displayed {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(3)
+            } else {
+                Image(systemName: "tv")
+                    .font(.system(size: 16))
+                    .foregroundStyle(AppTheme.textMuted)
+            }
+        }
+        .frame(width: 44, height: 32)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .task(id: logoUrl) {
+            guard !logoUrl.isEmpty else { return }
+            if let hit = ImageLoader.shared.cachedImage(rawUrl: logoUrl) {
+                image = hit
+                return
+            }
+            image = await ImageLoader.shared.loadImage(rawUrl: logoUrl)
+        }
     }
 }

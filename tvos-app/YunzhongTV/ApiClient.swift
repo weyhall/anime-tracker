@@ -103,8 +103,8 @@ final class ApiClient {
         }
     }
 
-    private func persistCookies() {
-        guard let cookies = HTTPCookieStorage.shared.cookies else { return }
+    func exportCurrentCookiesData() -> Data? {
+        guard let cookies = HTTPCookieStorage.shared.cookies else { return nil }
         let items = cookies.map { c in
             PersistedCookie(
                 name: c.name,
@@ -116,7 +116,21 @@ final class ApiClient {
                 isHTTPOnly: c.isHTTPOnly
             )
         }
-        if let data = try? JSONEncoder().encode(items) {
+        return try? JSONEncoder().encode(items)
+    }
+
+    func importAccountSession(baseUrl newBase: String, username: String, cookiesData: Data) {
+        if !newBase.isEmpty { self.baseUrl = newBase }
+        if let cookies = HTTPCookieStorage.shared.cookies {
+            for c in cookies { HTTPCookieStorage.shared.deleteCookie(c) }
+        }
+        prefs.set(cookiesData, forKey: cookiesKey)
+        restoreCookies()
+        savedUsername = username
+    }
+
+    private func persistCookies() {
+        if let data = exportCurrentCookiesData() {
             prefs.set(data, forKey: cookiesKey)
         }
     }
@@ -476,6 +490,29 @@ final class ApiClient {
         }
     }
 
+    func cleanM3u8URL(for rawUrl: String) -> URL? {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("/api/play/m3u8-clean"),
+              trimmed.lowercased().contains(".m3u8") else {
+            return URL(string: trimmed)
+        }
+        return URL(string: "\(baseUrl)/api/play/m3u8-clean?url=\(urlEncode(trimmed))")
+    }
+
+    func fetchAllPlayProgress() async -> [PlayProgress] {
+        guard isLoggedInHint,
+              let res = try? await executeJSON(method: "GET", path: "/api/play/progress"),
+              let map = res["items"] as? [String: Any] else { return [] }
+        var list: [PlayProgress] = []
+        for (_, val) in map {
+            if let dict = val as? [String: Any], let p = PlayProgress.fromDict(dict), !p.key.isEmpty {
+                list.append(p)
+            }
+        }
+        return list.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
     func fetchPlayProgress(key: String) async -> PlayProgress? {
         guard !key.isEmpty else { return nil }
         guard let res = try? await executeJSON(method: "GET", path: "/api/play/progress"),
@@ -486,17 +523,126 @@ final class ApiClient {
 
     func savePlayProgress(_ progress: PlayProgress) async {
         guard !progress.key.isEmpty else { return }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "key": progress.key,
-            "title": progress.sourceTitle.isEmpty ? progress.key : progress.sourceTitle,
+            "title": !progress.title.isEmpty ? progress.title : (progress.sourceTitle.isEmpty ? progress.key : progress.sourceTitle),
+            "mediaType": progress.mediaType.isEmpty ? "anime" : progress.mediaType,
+            "cover": progress.cover,
             "source": progress.source,
+            "sourceName": progress.sourceName,
             "sourceTitle": progress.sourceTitle,
+            "sourceId": progress.sourceId,
+            "total": progress.total,
             "epIndex": progress.epIndex,
             "epLabel": progress.epLabel,
             "position": progress.position,
-            "duration": progress.duration
+            "duration": progress.duration,
+            "watchedEps": progress.watchedEps,
+            "skipIntro": progress.skipIntro,
+            "skipOutro": progress.skipOutro
         ]
+        if progress.bgmId > 0 { body["bgmId"] = progress.bgmId }
+        if progress.tmdbId > 0 {
+            body["tmdbId"] = progress.tmdbId
+            body["tmdbType"] = progress.tmdbType
+        }
         _ = try? await executeJSON(method: "PUT", path: "/api/play/progress", body: body)
+    }
+
+    // MARK: - v2.0 Enhancements (Danmaku / Episodes / Probe / QR Login / TV Push)
+
+    func fetchDanmaku(title: String, epNumber: Int, epLabel: String) async -> [DanmakuComment] {
+        guard isLoggedInHint, !title.isEmpty else { return [] }
+        let path = "/api/danmaku?kw=\(urlEncode(title))&ep=\(max(1, epNumber))&epLabel=\(urlEncode(epLabel))"
+        guard let res = try? await executeJSON(method: "GET", path: path),
+              let arr = res["comments"] as? [[String: Any]] else { return [] }
+        return arr.enumerated().compactMap { idx, o in
+            let text = jsonString(o, "s")
+            guard !text.isEmpty else { return nil }
+            return DanmakuComment(
+                id: idx,
+                time: jsonDouble(o, "t") ?? 0,
+                mode: jsonInt(o, "m", fallback: 1),
+                colorHex: jsonString(o, "c", fallback: "#FFFFFF"),
+                text: text
+            )
+        }
+    }
+
+    func fetchEpisodeMetadata(bgmId: Int64) async -> [Int: EpisodeMeta] {
+        guard bgmId > 0,
+              let res = try? await executeJSON(method: "GET", path: "/api/episodes?bgmId=\(bgmId)"),
+              let arr = res["episodes"] as? [[String: Any]] else { return [:] }
+        var map: [Int: EpisodeMeta] = [:]
+        for d in arr {
+            if let meta = EpisodeMeta.fromDict(d) {
+                map[meta.sort] = meta
+            }
+        }
+        return map
+    }
+
+    func probeStreamQuality(urlString: String) async -> StreamProbeInfo {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return StreamProbeInfo(latencyMs: 0, qualityLabel: "", reachable: false)
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 5.0
+        req.setValue("Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) YunzhongTV/2.0", forHTTPHeaderField: "User-Agent")
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(for: req)
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else {
+                return StreamProbeInfo(latencyMs: ms, qualityLabel: "", reachable: false)
+            }
+            let text = String(data: data.prefix(64 * 1024), encoding: .utf8) ?? ""
+            let q = PlaySourceResult.parseM3u8QualityLabel(from: text)
+            return StreamProbeInfo(latencyMs: ms, qualityLabel: q, reachable: true)
+        } catch {
+            return StreamProbeInfo(latencyMs: 0, qualityLabel: "", reachable: false)
+        }
+    }
+
+    func requestDevicePairCode(serverUrl: String) async throws -> DevicePairCodePayload {
+        var base = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty { base = baseUrl }
+        while base.hasSuffix("/") { base.removeLast() }
+        let res = try await executeJSON(method: "POST", path: "/api/auth/device-code", body: [:], overrideBase: base)
+        let code = jsonString(res, "code")
+        let token = jsonString(res, "token")
+        let pairUrl = jsonString(res, "pairUrl")
+        guard !code.isEmpty, !token.isEmpty else {
+            throw ApiError.message("生成配对码失败")
+        }
+        self.baseUrl = base
+        return DevicePairCodePayload(code: code, token: token, pairUrl: pairUrl, expiresIn: jsonInt(res, "expiresIn", fallback: 300))
+    }
+
+    func pollDevicePairCode(serverUrl: String, token: String) async throws -> UserInfo? {
+        var base = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty { base = baseUrl }
+        while base.hasSuffix("/") { base.removeLast() }
+        let res = try await executeJSON(method: "GET", path: "/api/auth/device-poll?token=\(urlEncode(token))", overrideBase: base)
+        let status = jsonString(res, "status")
+        if status == "expired" {
+            throw ApiError.message("配对码已过期，请刷新重试")
+        }
+        if status == "approved", let user = UserInfo.fromDict(res["user"] as? [String: Any]) {
+            self.baseUrl = base
+            savedUsername = user.username
+            persistCookies()
+            return user
+        }
+        return nil
+    }
+
+    func fetchPendingTvPush(sinceId: String) async -> TvPushPayload? {
+        guard isLoggedInHint else { return nil }
+        let qs = sinceId.isEmpty ? "" : "?sinceId=\(urlEncode(sinceId))"
+        guard let res = try? await executeJSON(method: "GET", path: "/api/tv/push\(qs)") else { return nil }
+        return TvPushPayload.fromDict(res["push"] as? [String: Any])
     }
 
     // MARK: - IPTV Cloud Sync & Proxy
@@ -505,7 +651,8 @@ final class ApiClient {
         let arr = res["sources"] as? [[String: Any]] ?? []
         return CloudIptvPayload(
             sources: arr.compactMap { IptvSource.fromDict($0) },
-            activeId: jsonString(res, "activeId")
+            activeId: jsonString(res, "activeId"),
+            epgUrl: jsonString(res, "epgUrl")
         )
     }
 
@@ -514,21 +661,39 @@ final class ApiClient {
         return parseIptvPayload(res)
     }
 
-    func saveIptvSource(id: String?, name: String, url: String) async throws -> CloudIptvPayload {
+    func saveIptvSource(id: String?, name: String, url: String, epgUrl: String? = nil) async throws -> CloudIptvPayload {
         var body: [String: Any] = ["name": name, "url": url]
         if let id = id, !id.isEmpty { body["id"] = id }
+        if let epg = epgUrl { body["epgUrl"] = epg }
         let res = try await executeJSON(method: "POST", path: "/api/iptv/sources", body: body)
         return parseIptvPayload(res)
     }
 
-    func syncIptvSources(sources: [IptvSource], activeId: String, merge: Bool) async throws -> CloudIptvPayload {
-        let body: [String: Any] = [
+    func syncIptvSources(sources: [IptvSource], activeId: String, merge: Bool, epgUrl: String? = nil) async throws -> CloudIptvPayload {
+        var body: [String: Any] = [
             "sources": sources.map { $0.toDict() },
             "activeId": activeId,
             "merge": merge
         ]
+        if let epg = epgUrl { body["epgUrl"] = epg }
         let res = try await executeJSON(method: "PUT", path: "/api/iptv/sources", body: body)
         return parseIptvPayload(res)
+    }
+
+    func fetchIptvEpg(epgUrl: String) async -> [String: [EpgProgram]] {
+        guard isLoggedInHint else { return [:] }
+        let qs = epgUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "?url=\(urlEncode(epgUrl))"
+        guard let res = try? await executeJSON(method: "GET", path: "/api/iptv/epg\(qs)"),
+              let chMap = res["channels"] as? [String: Any] else { return [:] }
+        var out: [String: [EpgProgram]] = [:]
+        for (k, rawVal) in chMap {
+            guard let arr = rawVal as? [[String: Any]] else { continue }
+            let progs = arr.compactMap { EpgProgram.fromDict($0) }
+            if !progs.isEmpty {
+                out[k] = progs
+            }
+        }
+        return out
     }
 
     func deleteIptvSource(id: String) async throws -> CloudIptvPayload {

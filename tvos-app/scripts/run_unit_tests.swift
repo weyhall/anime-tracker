@@ -107,6 +107,21 @@ expect(chunks[0].label == "1-50" && chunks[1].label == "51-100" && chunks[2].lab
 expect(PlaySourceResult.chunkIndex(forEpisodeIndex: 105, total: 125, chunkSize: 50) == 2, "chunkIndex locates episode 105 in chunk 2")
 expect(PlaySourceResult.buildEpisodeChunks(total: 0, chunkSize: 50).isEmpty, "buildEpisodeChunks returns empty for 0 episodes")
 
+// 8. M3U8 quality parser & EPG channel normalizer & PlayProgress ratio
+let masterM3u8 = """
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720
+720p/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080
+1080p/index.m3u8
+"""
+expect(PlaySourceResult.parseM3u8QualityLabel(from: masterM3u8) == "1080P", "parseM3u8QualityLabel detects 1080P")
+let uhdM3u8 = "#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160\n4k.m3u8"
+expect(PlaySourceResult.parseM3u8QualityLabel(from: uhdM3u8) == "4K", "parseM3u8QualityLabel detects 4K")
+expect(EpgHelper.normalizeChannelKey("CCTV-1 HD") == "cctv1" && EpgHelper.normalizeChannelKey("湖南 卫视-HD") == "湖南卫视", "normalizeChannelKey strips spaces, dashes and HD suffix")
+let pp = PlayProgress(key: "k1", title: "测试番剧", mediaType: "anime", position: 600, duration: 1200)
+expect(abs(pp.progressRatio - 0.5) < 0.001 && pp.toMediaItem().title == "测试番剧", "PlayProgress computes ratio and maps to MediaItem")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)

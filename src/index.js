@@ -116,6 +116,17 @@ import {
   testPlaySourceHealth,
   tmdbFetch,
 } from "./core.js";
+import {
+  cleanM3u8Playlist,
+  confirmDevicePairCode,
+  consumeTvPushPayload,
+  createDevicePairCode,
+  fetchAndParseEpg,
+  fetchDanmakuForMedia,
+  pollDevicePairCode,
+  renderMobilePairHtml,
+  saveTvPushPayload,
+} from "./enhance.js";
 import { buildServiceWorkerJs } from "./pwa.js";
 import { renderHtml } from "./client/html.js";
 import { computeDetailedStats, generateAiTastePortrait } from "./stats-ai.js";
@@ -132,7 +143,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261217-10";
+const ASSET_VER = "20261220-20";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -461,6 +472,38 @@ async function handleRequest(request, env, ctx) {
         201,
         { "Set-Cookie": buildSessionCookie(token, request) }
       );
+    }
+
+    if (pathname === "/pair" && method === "GET") {
+      const pairUser = await getAuthenticatedUser(request, env);
+      return renderMobilePairHtml(url.searchParams.get("code") || "", pairUser);
+    }
+
+    if (pathname === "/api/auth/device-code" && method === "POST") {
+      try {
+        const pair = await createDevicePairCode(env, url.origin);
+        return jsonResponse(pair, 200, { "Cache-Control": "no-store" });
+      } catch (err) {
+        return jsonResponse({ error: err?.message || "生成配对码失败" }, 500);
+      }
+    }
+
+    if (pathname === "/api/auth/device-poll" && method === "GET") {
+      const token = (url.searchParams.get("token") || "").trim();
+      const poll = await pollDevicePairCode(env, token);
+      if (poll.status === "approved" && poll.user) {
+        const sessionSecret = env.ACCESS_PASSWORD;
+        if (!sessionSecret) {
+          return jsonResponse({ error: "服务器未配置 ACCESS_PASSWORD" }, 500);
+        }
+        const sessionToken = await createSessionToken(sessionSecret, poll.user);
+        return jsonResponse(
+          { status: "approved", user: { uid: poll.user.uid, username: poll.user.username, role: poll.user.role } },
+          200,
+          { "Set-Cookie": buildSessionCookie(sessionToken, request), "Cache-Control": "no-store" }
+        );
+      }
+      return jsonResponse({ status: poll.status || "pending" }, 200, { "Cache-Control": "no-store" });
     }
 
     if (pathname === "/api/logout" && method === "POST") {
@@ -1191,6 +1234,91 @@ async function handleRequest(request, env, ctx) {
         return jsonResponse({ error: "未授权，请先登录" }, 401);
       }
 
+      if (pathname === "/api/auth/device-confirm" && method === "POST") {
+        const body = await parseJsonBody(request);
+        if (!body || !body.code) return jsonResponse({ error: "缺少配对码" }, 400);
+        const res = await confirmDevicePairCode(env, body.code, user);
+        if (!res.ok) return jsonResponse({ error: res.error || "授权失败" }, 400);
+        return jsonResponse({ ok: true });
+      }
+
+      if (pathname === "/api/play/m3u8-clean" && method === "GET") {
+        const targetRaw = (url.searchParams.get("url") || "").trim();
+        const urlCheck = validateExternalHttpUrl(targetRaw);
+        if (!urlCheck.ok) return jsonResponse({ error: urlCheck.error }, 400);
+        try {
+          const res = await fetch(urlCheck.url, {
+            headers: {
+              "User-Agent": "Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) YunzhongTV/2.0",
+              Accept: "application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*",
+            },
+            signal: AbortSignal.timeout(12000),
+          });
+          if (!res.ok) return jsonResponse({ error: `上游播放列表异常 (${res.status})` }, 502);
+          const rawText = await res.text();
+          if (rawText.length > 4 * 1024 * 1024) return jsonResponse({ error: "播放列表过大" }, 413);
+          const cleaned = cleanM3u8Playlist(rawText, res.url || urlCheck.url, url.origin);
+          return new Response(cleaned.text, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+              "Cache-Control": "private, max-age=120",
+              "X-Ad-Segments-Removed": String(cleaned.removedSegments || 0),
+              ...SECURITY_HEADERS,
+            },
+          });
+        } catch (err) {
+          return jsonResponse({ error: err?.message || "获取播放列表失败" }, 502);
+        }
+      }
+
+      if (pathname === "/api/danmaku" && method === "GET") {
+        const kw = (url.searchParams.get("kw") || "").trim();
+        if (!kw) return jsonResponse({ error: "缺少关键词 kw" }, 400);
+        const epNum = sanitizeInt(url.searchParams.get("ep"), 0, 0, 9999);
+        const epLabel = sanitizeText(url.searchParams.get("epLabel") || "", 40);
+        try {
+          const data = await fetchDanmakuForMedia(env, kw, epNum, epLabel);
+          return jsonResponse(data, 200, { "Cache-Control": "private, max-age=1800" });
+        } catch (err) {
+          return jsonResponse({ error: err?.message || "弹幕获取失败", comments: [] }, 502);
+        }
+      }
+
+      if (pathname === "/api/tv/push" && method === "POST") {
+        const body = await parseJsonBody(request);
+        if (!body || (!body.title && !body.iptvUrl)) {
+          return jsonResponse({ error: "缺少推送内容" }, 400);
+        }
+        try {
+          const payload = await saveTvPushPayload(env, user.uid, body);
+          return jsonResponse({ ok: true, push: payload });
+        } catch (err) {
+          return jsonResponse({ error: err?.message || "推送失败" }, 500);
+        }
+      }
+
+      if (pathname === "/api/tv/push" && method === "GET") {
+        const sinceId = (url.searchParams.get("sinceId") || "").trim();
+        const push = await consumeTvPushPayload(env, user.uid, sinceId);
+        return jsonResponse({ push: push || null }, 200, { "Cache-Control": "no-store" });
+      }
+
+      if (pathname === "/api/iptv/epg" && method === "GET") {
+        let epgUrl = (url.searchParams.get("url") || "").trim();
+        if (!epgUrl) {
+          const saved = await readUserIptvSources(env, user.uid);
+          epgUrl = saved.epgUrl || "";
+        }
+        if (!epgUrl) return jsonResponse({ updatedAt: "", channels: {} });
+        try {
+          const parsed = await fetchAndParseEpg(env, epgUrl);
+          return jsonResponse(parsed, 200, { "Cache-Control": "private, max-age=600" });
+        } catch (err) {
+          return jsonResponse({ error: err?.message || "EPG 获取失败", channels: {} }, 502);
+        }
+      }
+
       if (pathname === "/api/rankings" && method === "GET") {
         const refresh = url.searchParams.get("refresh") === "1";
         try {
@@ -1304,9 +1432,21 @@ async function handleRequest(request, env, ctx) {
             nextList.push(savedSource);
           }
         }
+        let nextEpgUrl = cur.epgUrl || "";
+        if (typeof body.epgUrl === "string") {
+          const trimmedEpg = body.epgUrl.trim();
+          if (trimmedEpg) {
+            const epgCheck = validateExternalHttpUrl(trimmedEpg);
+            if (!epgCheck.ok) return jsonResponse({ error: `无效的 EPG 地址：${epgCheck.error}` }, 400);
+            nextEpgUrl = epgCheck.url;
+          } else {
+            nextEpgUrl = "";
+          }
+        }
         const saved = await writeUserIptvSources(env, user.uid, {
           sources: nextList,
           activeId: savedSource.id,
+          epgUrl: nextEpgUrl,
         });
         return jsonResponse({ ok: true, source: savedSource, ...saved }, 201);
       }
@@ -1346,7 +1486,18 @@ async function handleRequest(request, env, ctx) {
         const activeId = typeof body.activeId === "string" && body.activeId.trim()
           ? body.activeId.trim()
           : (cur.activeId || "");
-        const saved = await writeUserIptvSources(env, user.uid, { sources: merged, activeId });
+        let nextEpgUrl = cur.epgUrl || "";
+        if (typeof body.epgUrl === "string") {
+          const trimmedEpg = body.epgUrl.trim();
+          if (trimmedEpg) {
+            const epgCheck = validateExternalHttpUrl(trimmedEpg);
+            if (!epgCheck.ok) return jsonResponse({ error: `无效的 EPG 地址：${epgCheck.error}` }, 400);
+            nextEpgUrl = epgCheck.url;
+          } else {
+            nextEpgUrl = "";
+          }
+        }
+        const saved = await writeUserIptvSources(env, user.uid, { sources: merged, activeId, epgUrl: nextEpgUrl });
         return jsonResponse({ ok: true, ...saved });
       }
 
@@ -1704,7 +1855,37 @@ async function handleRequest(request, env, ctx) {
             : sources.filter((s) => s.enabled && s.searchable !== false).slice(0, 24);
           if (targets.length === 0) return jsonResponse({ error: "未找到待测速采集源" }, 404);
           const results = await Promise.all(targets.map((s) => testPlaySourceHealth(s)));
-          return jsonResponse({ ok: true, results });
+          const healthyList = results.filter((r) => r && r.ok);
+          const failedList = results.filter((r) => !r || !r.ok);
+          const avgLatencyMs = healthyList.length > 0
+            ? Math.round(healthyList.reduce((acc, r) => acc + (Number(r.latency) || 0), 0) / healthyList.length)
+            : 0;
+          let disabledCount = 0;
+          if (body.autoDisableFailed === true && failedList.length > 0) {
+            const cfg = await readPlaySourcesConfig(env);
+            cfg.overrides = cfg.overrides && typeof cfg.overrides === "object" ? cfg.overrides : {};
+            for (const fr of failedList) {
+              if (!fr?.key) continue;
+              const prevOv = cfg.overrides[fr.key] && typeof cfg.overrides[fr.key] === "object" ? cfg.overrides[fr.key] : {};
+              cfg.overrides[fr.key] = { ...prevOv, enabled: false };
+              disabledCount++;
+            }
+            if (disabledCount > 0) {
+              cfg.version = (Number(cfg.version) || 0) + 1;
+              await writePlaySourcesConfig(env, cfg);
+            }
+          }
+          return jsonResponse({
+            ok: true,
+            results,
+            summary: {
+              total: results.length,
+              healthy: healthyList.length,
+              failed: failedList.length,
+              avgLatencyMs,
+              disabledCount,
+            },
+          });
         }
 
         if (pathname === "/api/admin/sources/reset" && method === "POST") {

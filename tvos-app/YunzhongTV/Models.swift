@@ -506,29 +506,281 @@ struct PlaySourceResult: Identifiable, Hashable {
         let clamped = max(0, min(epIdx, total - 1))
         return clamped / size
     }
+
+    static func parseM3u8QualityLabel(from manifestText: String) -> String {
+        let lines = manifestText.components(separatedBy: .newlines)
+        var maxHeight = 0
+        for line in lines where line.contains("RESOLUTION=") {
+            if let range = line.range(of: "RESOLUTION=") {
+                let tail = String(line[range.upperBound...])
+                let resPart = tail.components(separatedBy: ",").first ?? tail
+                let dims = resPart.lowercased().components(separatedBy: "x")
+                if dims.count == 2,
+                   let w = Int(dims[0].trimmingCharacters(in: .whitespacesAndNewlines)),
+                   let h = Int(dims[1].trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    let effH = max(h, w >= 3800 ? 2160 : (w >= 2500 ? 1440 : (w >= 1900 ? 1080 : (w >= 1200 ? 720 : h))))
+                    if effH > maxHeight { maxHeight = effH }
+                }
+            }
+        }
+        if maxHeight >= 2000 { return "4K" }
+        if maxHeight >= 1400 { return "2K" }
+        if maxHeight >= 1000 { return "1080P" }
+        if maxHeight >= 700 { return "720P" }
+        if maxHeight > 0 { return "SD" }
+        return ""
+    }
 }
 
-struct PlayProgress: Codable, Hashable {
+struct PlayProgress: Codable, Hashable, Identifiable {
+    var id: String { key }
     var key: String = ""
+    var title: String = ""
+    var mediaType: String = "anime"
+    var cover: String = ""
     var source: String = ""
+    var sourceName: String = ""
     var sourceTitle: String = ""
+    var sourceId: String = ""
+    var bgmId: Int64 = 0
+    var tmdbId: Int64 = 0
+    var tmdbType: String = ""
+    var total: Int = 0
     var epIndex: Int = 0
     var epLabel: String = ""
     var position: Double = 0
     var duration: Double = 0
+    var watchedEps: [Int] = []
+    var skipIntro: Int = 0
+    var skipOutro: Int = 0
+    var updatedAt: String = ""
+
+    var progressRatio: Double {
+        guard duration > 0, position >= 0 else { return 0 }
+        return min(1.0, max(0.0, position / duration))
+    }
+
+    var formattedPosition: String {
+        let sec = max(0, Int(position))
+        return String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    func toMediaItem() -> MediaItem {
+        var m = MediaItem()
+        m.id = !sourceId.isEmpty ? sourceId : key
+        m.sourceId = !sourceId.isEmpty ? sourceId : (tmdbId > 0 ? "tmdb:\(tmdbType.isEmpty ? "tv" : tmdbType):\(tmdbId)" : (bgmId > 0 ? String(bgmId) : ""))
+        m.mediaType = mediaType.isEmpty ? "anime" : mediaType
+        m.title = !title.isEmpty ? title : sourceTitle
+        m.cover = cover
+        m.bgmId = bgmId
+        m.tmdbId = tmdbId
+        m.tmdbType = tmdbType
+        m.total = total
+        m.source = m.mediaType == "short" ? "vod" : (tmdbId > 0 ? "tmdb" : "bgm")
+        return m
+    }
 
     static func fromDict(_ o: [String: Any]?) -> PlayProgress? {
         guard let o = o else { return nil }
+        let watchedRaw = (o["watchedEps"] as? [Any]) ?? []
+        let watchedInts = watchedRaw.compactMap { raw -> Int? in
+            if let i = raw as? Int { return i }
+            if let n = raw as? NSNumber { return n.intValue }
+            return nil
+        }.filter { $0 > 0 }
         return PlayProgress(
             key: jsonString(o, "key"),
+            title: jsonString(o, "title"),
+            mediaType: jsonString(o, "mediaType", fallback: "anime"),
+            cover: jsonString(o, "cover"),
             source: jsonString(o, "source"),
+            sourceName: jsonString(o, "sourceName"),
             sourceTitle: jsonString(o, "sourceTitle"),
+            sourceId: jsonString(o, "sourceId"),
+            bgmId: jsonInt64(o, "bgmId"),
+            tmdbId: jsonInt64(o, "tmdbId"),
+            tmdbType: jsonString(o, "tmdbType"),
+            total: jsonInt(o, "total"),
             epIndex: jsonInt(o, "epIndex"),
             epLabel: jsonString(o, "epLabel"),
             position: jsonDouble(o, "position") ?? 0,
-            duration: jsonDouble(o, "duration") ?? 0
+            duration: jsonDouble(o, "duration") ?? 0,
+            watchedEps: Array(Set(watchedInts)).sorted(),
+            skipIntro: jsonInt(o, "skipIntro"),
+            skipOutro: jsonInt(o, "skipOutro"),
+            updatedAt: jsonString(o, "updatedAt")
         )
     }
+}
+
+// MARK: - Enhanced Models (v2.0)
+
+struct ShowSkipConfig: Codable, Hashable {
+    var skipIntro: Int = 0
+    var skipOutro: Int = 0
+}
+
+struct DanmakuComment: Identifiable, Hashable {
+    let id: Int
+    let time: Double
+    let mode: Int
+    let colorHex: String
+    let text: String
+}
+
+struct EpisodeMeta: Identifiable, Hashable {
+    var id: Int { sort }
+    let sort: Int
+    let ep: Int
+    let name: String
+    let nameCn: String
+    let desc: String
+    let airDate: String
+    let duration: String
+
+    var displayTitle: String {
+        if !nameCn.isEmpty { return nameCn }
+        if !name.isEmpty { return name }
+        return "第 \(sort) 集"
+    }
+
+    static func fromDict(_ o: [String: Any]) -> EpisodeMeta? {
+        let sort = jsonInt(o, "sort")
+        guard sort > 0 else { return nil }
+        return EpisodeMeta(
+            sort: sort,
+            ep: jsonInt(o, "ep"),
+            name: jsonString(o, "name"),
+            nameCn: jsonString(o, "nameCn"),
+            desc: jsonString(o, "desc"),
+            airDate: jsonString(o, "airDate"),
+            duration: jsonString(o, "duration")
+        )
+    }
+}
+
+struct StreamProbeInfo: Hashable {
+    let latencyMs: Int
+    let qualityLabel: String
+    let reachable: Bool
+
+    var formattedLatency: String {
+        guard latencyMs > 0 else { return "" }
+        if latencyMs < 1000 { return "\(latencyMs)ms" }
+        return String(format: "%.1fs", Double(latencyMs) / 1000.0)
+    }
+}
+
+enum EpgHelper {
+    static func normalizeChannelKey(_ name: String) -> String {
+        let lower = name.lowercased()
+        let strippedScalars = lower.unicodeScalars.filter { sc in
+            let v = sc.value
+            if v == 32 || v == 9 || v == 10 || v == 13 { return false }
+            if sc == "-" || sc == "_" || sc == "·" || sc == "・" || sc == "(" || sc == ")" || sc == "（" || sc == "）" || sc == "[" || sc == "]" || sc == "【" || sc == "】" || sc == "+" {
+                return false
+            }
+            return true
+        }
+        var out = String(String.UnicodeScalarView(strippedScalars))
+        if out.hasSuffix("hd") {
+            out = String(out.dropLast(2))
+        }
+        return out
+    }
+}
+
+struct EpgProgram: Identifiable, Hashable {
+    var id: String { "\(Int(start))-\(title)" }
+    let start: Double
+    let end: Double
+    let title: String
+
+    func isCurrent(at now: Double) -> Bool {
+        return now >= start && now < end
+    }
+
+    func progress(at now: Double) -> Double {
+        let dur = end - start
+        guard dur > 0 else { return 0 }
+        return min(1.0, max(0.0, (now - start) / dur))
+    }
+
+    var timeRangeText: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return "\(fmt.string(from: Date(timeIntervalSince1970: start)))-\(fmt.string(from: Date(timeIntervalSince1970: end)))"
+    }
+
+    static func fromDict(_ o: [String: Any]) -> EpgProgram? {
+        let title = jsonString(o, "title")
+        let start = jsonDouble(o, "start") ?? 0
+        let end = jsonDouble(o, "end") ?? 0
+        guard !title.isEmpty, start > 0 else { return nil }
+        return EpgProgram(start: start, end: max(end, start + 60), title: title)
+    }
+}
+
+struct DevicePairCodePayload {
+    let code: String
+    let token: String
+    let pairUrl: String
+    let expiresIn: Int
+}
+
+struct TvPushPayload: Identifiable, Hashable {
+    let id: String
+    let type: String
+    let title: String
+    let mediaType: String
+    let sourceId: String
+    let bgmId: Int64
+    let tmdbId: Int64
+    let tmdbType: String
+    let cover: String
+    let iptvUrl: String
+    let iptvName: String
+
+    func toMediaItem() -> MediaItem {
+        var m = MediaItem()
+        m.sourceId = !sourceId.isEmpty ? sourceId : (tmdbId > 0 ? "tmdb:\(tmdbType.isEmpty ? "tv" : tmdbType):\(tmdbId)" : (bgmId > 0 ? String(bgmId) : ""))
+        m.id = !m.sourceId.isEmpty ? m.sourceId : title
+        m.mediaType = mediaType.isEmpty ? "anime" : mediaType
+        m.title = title
+        m.cover = cover
+        m.bgmId = bgmId
+        m.tmdbId = tmdbId
+        m.tmdbType = tmdbType
+        m.source = m.mediaType == "short" ? "vod" : (tmdbId > 0 ? "tmdb" : "bgm")
+        return m
+    }
+
+    static func fromDict(_ o: [String: Any]?) -> TvPushPayload? {
+        guard let o = o else { return nil }
+        let id = jsonString(o, "id")
+        guard !id.isEmpty else { return nil }
+        return TvPushPayload(
+            id: id,
+            type: jsonString(o, "type", fallback: "media"),
+            title: jsonString(o, "title"),
+            mediaType: jsonString(o, "mediaType", fallback: "anime"),
+            sourceId: jsonString(o, "sourceId"),
+            bgmId: jsonInt64(o, "bgmId"),
+            tmdbId: jsonInt64(o, "tmdbId"),
+            tmdbType: jsonString(o, "tmdbType"),
+            cover: jsonString(o, "cover"),
+            iptvUrl: jsonString(o, "iptvUrl"),
+            iptvName: jsonString(o, "iptvName")
+        )
+    }
+}
+
+struct SavedAccountProfile: Identifiable, Codable, Hashable {
+    var id: String { "\(baseUrl)|\(username.lowercased())" }
+    let baseUrl: String
+    let username: String
+    let cookiesData: Data
+    let updatedAt: Int64
 }
 
 // MARK: - IPTV Models
@@ -573,4 +825,5 @@ struct IptvChannel: Identifiable, Hashable {
 struct CloudIptvPayload {
     var sources: [IptvSource] = []
     var activeId: String = ""
+    var epgUrl: String = ""
 }

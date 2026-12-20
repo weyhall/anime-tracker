@@ -19,6 +19,10 @@ struct MediaDetailView: View {
     @State private var hasLoadedInitial: Bool = false
     @State private var selectedEpisodeChunk: Int = 0
     @State private var reverseEpisodes: Bool = false
+    @State private var showDetailedEpisodes: Bool = false
+    @State private var episodeMetaMap: [Int: EpisodeMeta] = [:]
+    @State private var sourceProbeMap: [String: StreamProbeInfo] = [:]
+    @State private var probedSourceKeys: Set<String> = []
 
     private let episodeColumns = Array(repeating: GridItem(.flexible(), spacing: 18), count: 6)
     private let collectStatuses = ["想看", "在追", "已看完", "搁置"]
@@ -294,11 +298,15 @@ struct MediaDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 16) {
                         ForEach(Array(sources.enumerated()), id: \.element.id) { idx, sr in
-                            let lat = sr.formattedLatency
+                            let probe = sourceProbeMap[sr.uniqueKey]
+                            let qualityTag = probe?.qualityLabel ?? ""
+                            let latText = (probe?.reachable == true && (probe?.latencyMs ?? 0) > 0)
+                                ? (probe?.formattedLatency ?? "")
+                                : sr.formattedLatency
                             let badge = [
                                 "\(sr.episodes.count)集",
-                                sr.globalCdn ? "CDN" : "",
-                                lat
+                                !qualityTag.isEmpty ? qualityTag : (sr.globalCdn ? "CDN" : ""),
+                                latText
                             ].filter { !$0.isEmpty }.joined(separator: " · ")
 
                             Button {
@@ -331,11 +339,21 @@ struct MediaDetailView: View {
                     let basePairs = (rangeStart..<rangeEnd).map { idx in (idx, sr.episodes[idx]) }
                     let visiblePairs = reverseEpisodes ? Array(basePairs.reversed()) : basePairs
 
-                    HStack {
+                    let localWatched = store.watchedEpisodes(for: item.progressKey)
+                    let remoteWatched = Set(resumeProgress?.watchedEps ?? [])
+                    let watchedSet = localWatched.union(remoteWatched)
+
+                    HStack(spacing: 14) {
                         Text("选集（\(sr.displayName) · 共 \(sr.episodes.count) 集）")
                             .font(.system(size: 26, weight: .semibold))
                             .foregroundStyle(AppTheme.textPrimary)
                         Spacer()
+                        if !episodeMetaMap.isEmpty {
+                            Button(showDetailedEpisodes ? "网格视图" : "详细视图") {
+                                showDetailedEpisodes.toggle()
+                            }
+                            .buttonStyle(FilterPillButtonStyle(selected: showDetailedEpisodes))
+                        }
                         Button(reverseEpisodes ? "倒序" : "正序") {
                             reverseEpisodes.toggle()
                         }
@@ -357,26 +375,80 @@ struct MediaDetailView: View {
                         }
                     }
 
-                    LazyVGrid(columns: episodeColumns, spacing: 18) {
-                        ForEach(visiblePairs, id: \.0) { epIdx, ep in
-                            let isResumeEp = resumeProgress.map {
-                                ($0.source == sr.source || userLockedSource) &&
-                                PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: $0.epLabel, fallbackIdx: $0.epIndex) == epIdx
-                            } ?? false
-
-                            Button {
-                                let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
-                                activePlayerLaunch = VodLaunchPayload(
-                                    sourceIndex: selectedSourceIdx,
-                                    episodeIndex: epIdx,
-                                    startPosition: startPos
-                                )
-                            } label: {
-                                Text(ep.label)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity)
+                    if showDetailedEpisodes && !episodeMetaMap.isEmpty {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: 2), spacing: 16) {
+                            ForEach(visiblePairs, id: \.0) { epIdx, ep in
+                                let epNum = max(1, PlaySourceResult.extractEpisodeNumber(ep.label) > 0 ? PlaySourceResult.extractEpisodeNumber(ep.label) : (epIdx + 1))
+                                let isWatched = watchedSet.contains(epNum)
+                                let isResumeEp = resumeProgress.map {
+                                    ($0.source == sr.source || userLockedSource) &&
+                                    PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: $0.epLabel, fallbackIdx: $0.epIndex) == epIdx
+                                } ?? false
+                                let meta = episodeMetaMap[epNum]
+                                Button {
+                                    let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
+                                    activePlayerLaunch = VodLaunchPayload(
+                                        sourceIndex: selectedSourceIdx,
+                                        episodeIndex: epIdx,
+                                        startPosition: startPos
+                                    )
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(ep.label)
+                                                .font(.system(size: 21, weight: .bold))
+                                                .foregroundStyle(isResumeEp ? .white : AppTheme.accent)
+                                            if isWatched {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .foregroundStyle(AppTheme.accent)
+                                            }
+                                            Spacer()
+                                            if let ad = meta?.airDate, !ad.isEmpty {
+                                                Text(ad)
+                                                    .font(.system(size: 16))
+                                                    .foregroundStyle(AppTheme.textMuted)
+                                            }
+                                        }
+                                        Text(meta?.displayTitle ?? ep.label)
+                                            .font(.system(size: 20, weight: .medium))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(FilterPillButtonStyle(selected: isResumeEp))
                             }
-                            .buttonStyle(FilterPillButtonStyle(selected: isResumeEp))
+                        }
+                    } else {
+                        LazyVGrid(columns: episodeColumns, spacing: 18) {
+                            ForEach(visiblePairs, id: \.0) { epIdx, ep in
+                                let epNum = max(1, PlaySourceResult.extractEpisodeNumber(ep.label) > 0 ? PlaySourceResult.extractEpisodeNumber(ep.label) : (epIdx + 1))
+                                let isWatched = watchedSet.contains(epNum)
+                                let isResumeEp = resumeProgress.map {
+                                    ($0.source == sr.source || userLockedSource) &&
+                                    PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: $0.epLabel, fallbackIdx: $0.epIndex) == epIdx
+                                } ?? false
+
+                                Button {
+                                    let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
+                                    activePlayerLaunch = VodLaunchPayload(
+                                        sourceIndex: selectedSourceIdx,
+                                        episodeIndex: epIdx,
+                                        startPosition: startPos
+                                    )
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(ep.label).lineLimit(1)
+                                        if isWatched {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 16))
+                                                .foregroundStyle(isResumeEp ? .white : AppTheme.accent)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(FilterPillButtonStyle(selected: isResumeEp))
+                            }
                         }
                     }
                 }
@@ -406,6 +478,14 @@ struct MediaDetailView: View {
             if item.cover.isEmpty { item.cover = detailed.cover }
             if item.total == 0 { item.total = detailed.total }
             if item.score == nil { item.score = detailed.score }
+            if item.bgmId == 0 && detailed.bgmId > 0 { item.bgmId = detailed.bgmId }
+        }
+        if item.bgmId > 0 {
+            let bgmId = item.bgmId
+            Task {
+                let meta = await ApiClient.shared.fetchEpisodeMetadata(bgmId: bgmId)
+                if !meta.isEmpty { episodeMetaMap = meta }
+            }
         }
         seriesRelations = await seriesTask
         let loadedProgress = await progressTask
@@ -463,6 +543,7 @@ struct MediaDetailView: View {
                 case .complete:
                     isSearchingSources = false
                     searchStatusText = sources.isEmpty ? "未找到可用线路" : "共 \(sources.count) 路可用线路"
+                    probeTopSources()
                 case .error(let msg):
                     isSearchingSources = false
                     searchStatusText = "搜源异常：\(msg)"
@@ -496,6 +577,20 @@ struct MediaDetailView: View {
         sources = sorted
         selectedSourceIdx = nextIdx
         syncEpisodeChunkToResume()
+    }
+
+    private func probeTopSources() {
+        let candidates = Array(sources.prefix(6)).filter { !probedSourceKeys.contains($0.uniqueKey) && !$0.episodes.isEmpty }
+        guard !candidates.isEmpty else { return }
+        for sr in candidates {
+            probedSourceKeys.insert(sr.uniqueKey)
+            guard let firstUrl = sr.episodes.first?.url, !firstUrl.isEmpty else { continue }
+            let key = sr.uniqueKey
+            Task {
+                let info = await ApiClient.shared.probeStreamQuality(urlString: firstUrl)
+                sourceProbeMap[key] = info
+            }
+        }
     }
 
     private func startPrimaryPlayback() {

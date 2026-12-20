@@ -3390,6 +3390,7 @@
     function destroyPlayer() {
       playUrlSeq++;
       clearPlayStallTimer();
+      clearDanmakuLayer();
       onPlayFatal = null;
       if (hlsInstance) {
         try { hlsInstance.destroy(); } catch {}
@@ -3627,6 +3628,118 @@
       );
     }
 
+    /* ---------- 增强开关：M3U8 去广告 & 弹幕 ---------- */
+    const AD_FILTER_KEY = "anime_ad_filter_v1";
+    const DANMAKU_KEY = "anime_danmaku_v1";
+    let adFilterEnabled = localStorage.getItem(AD_FILTER_KEY) !== "0";
+    let danmakuEnabled = localStorage.getItem(DANMAKU_KEY) === "1";
+    let danmakuPool = [];
+    let danmakuCursor = 0;
+    let danmakuTimer = null;
+    let danmakuLoadedKey = "";
+
+    function syncEnhancedPlayerButtons() {
+      document.getElementById("dplayerAdFilterBtn")?.classList.toggle("active", adFilterEnabled);
+      document.getElementById("dplayerDanmakuBtn")?.classList.toggle("active", danmakuEnabled);
+    }
+
+    function clearDanmakuLayer() {
+      if (danmakuTimer) {
+        clearInterval(danmakuTimer);
+        danmakuTimer = null;
+      }
+      const layer = document.getElementById("dplayerDanmakuLayer");
+      if (layer) layer.innerHTML = "";
+    }
+
+    function spawnDanmakuItem(comment) {
+      const layer = document.getElementById("dplayerDanmakuLayer");
+      const video = document.getElementById("dplayerVideo");
+      if (!layer || !video) return;
+      const el = document.createElement("span");
+      el.className = "dplayer-danmaku-item " + (comment.m === 4 || comment.m === 5 ? "fixed" : "scroll");
+      el.textContent = comment.s || "";
+      if (comment.c) el.style.color = comment.c;
+      const laneCount = 9;
+      const lane = Math.floor(Math.random() * laneCount);
+      if (comment.m === 4) {
+        el.style.bottom = (10 + (lane % 3) * 28) + "px";
+        el.style.animationDuration = "4.2s";
+      } else if (comment.m === 5) {
+        el.style.top = (10 + (lane % 3) * 28) + "px";
+        el.style.animationDuration = "4.2s";
+      } else {
+        el.style.top = (8 + lane * 30) + "px";
+        const speedMult = Math.max(0.5, Number(video.playbackRate) || 1);
+        const dur = (7.5 + Math.random() * 2.5) / speedMult;
+        el.style.animationDuration = dur.toFixed(2) + "s";
+      }
+      el.addEventListener("animationend", () => el.remove(), { once: true });
+      layer.appendChild(el);
+      if (layer.children.length > 60) {
+        layer.firstElementChild?.remove();
+      }
+    }
+
+    function startDanmakuTick() {
+      if (danmakuTimer) clearInterval(danmakuTimer);
+      if (!danmakuEnabled) return;
+      danmakuTimer = setInterval(() => {
+        const video = document.getElementById("dplayerVideo");
+        const layer = document.getElementById("dplayerDanmakuLayer");
+        if (!video || !layer || !danmakuEnabled) return;
+        const paused = video.paused || video.ended;
+        for (const child of layer.children) {
+          child.style.animationPlayState = paused ? "paused" : "running";
+        }
+        if (paused || !danmakuPool.length) return;
+        const now = Number(video.currentTime) || 0;
+        if (danmakuCursor > 0 && danmakuPool[danmakuCursor - 1] && danmakuPool[danmakuCursor - 1].t > now + 2) {
+          danmakuCursor = danmakuPool.findIndex((c) => c.t >= now - 0.5);
+          if (danmakuCursor < 0) danmakuCursor = danmakuPool.length;
+        }
+        let spawned = 0;
+        while (danmakuCursor < danmakuPool.length && danmakuPool[danmakuCursor].t <= now + 0.3) {
+          const item = danmakuPool[danmakuCursor++];
+          if (now - item.t <= 1.2 && spawned < 6) {
+            spawnDanmakuItem(item);
+            spawned++;
+          }
+        }
+      }, 250);
+    }
+
+    async function loadDanmakuForSession() {
+      clearDanmakuLayer();
+      danmakuPool = [];
+      danmakuCursor = 0;
+      if (!danmakuEnabled || !currentUser || !playSession) return;
+      const ep = playSession.eps?.[playSession.epIndex];
+      const epLabel = ep?.label || "";
+      const key = `${playSession.title}|${playSession.epIndex + 1}|${epLabel}`;
+      danmakuLoadedKey = key;
+      try {
+        const qs = new URLSearchParams({
+          kw: playSession.title || "",
+          ep: String(playSession.epIndex + 1),
+          epLabel,
+        });
+        const data = await api("/api/danmaku?" + qs.toString());
+        if (danmakuLoadedKey !== key || !danmakuEnabled) return;
+        danmakuPool = Array.isArray(data?.comments) ? data.comments : [];
+        const video = document.getElementById("dplayerVideo");
+        const now = Number(video?.currentTime) || 0;
+        danmakuCursor = danmakuPool.findIndex((c) => c.t >= now);
+        if (danmakuCursor < 0) danmakuCursor = danmakuPool.length;
+        if (danmakuPool.length > 0) {
+          showStageToast("已加载 " + danmakuPool.length + " 条弹幕", 2200);
+        }
+        startDanmakuTick();
+      } catch {
+        danmakuPool = [];
+      }
+    }
+
     function warnHevcIfNeeded(reason) {
       if (!playSession || playSession.epHevcWarned) return;
       playSession.epHevcWarned = true;
@@ -3682,6 +3795,24 @@
       notifyOtherTabsPlaying();
       onPlayFatal = fatalHandler;
       const isM3u8 = /\.m3u8(\?|$)/i.test(url);
+      const useCleanedUrl =
+        isM3u8 &&
+        adFilterEnabled &&
+        Boolean(currentUser) &&
+        !url.includes("/api/play/m3u8-clean") &&
+        /^https?:\/\//i.test(url);
+      const effectiveUrl = useCleanedUrl
+        ? `${location.origin}/api/play/m3u8-clean?url=${encodeURIComponent(url)}`
+        : url;
+      const wrappedFatalHandler = useCleanedUrl
+        ? (detail) => {
+            if (mySeq !== playUrlSeq) return;
+            // 自动回退到原始 m3u8 地址重试一次
+            playUrl(url, title, subLabel, fatalHandler, Number(video.currentTime) || startAt);
+          }
+        : fatalHandler;
+      onPlayFatal = wrappedFatalHandler;
+      syncEnhancedPlayerButtons();
       const seekTo = Number(startAt) || 0;
 
       const attachSeek = () => {
@@ -3707,7 +3838,7 @@
 
       const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
       if (isM3u8 && isIOS && video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = url;
+        video.src = effectiveUrl;
       } else if (isM3u8) {
         try {
           const Hls = await loadHlsLib();
@@ -3730,7 +3861,7 @@
               fragLoadingTimeOut: 10000,
               fragLoadingMaxRetry: 2,
             });
-            hlsInstance.loadSource(url);
+            hlsInstance.loadSource(effectiveUrl);
             hlsInstance.attachMedia(video);
             hlsInstance.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
               if (mySeq !== playUrlSeq) return;
@@ -4165,6 +4296,7 @@
       renderEpisodeSynopsis();
       renderResumeBar();
       refreshDetailPlayBtn(playSession.key, playSession.title);
+      loadDanmakuForSession();
 
       const fallbackSwitch = (detail) => {
         const tried = playSession.triedSources || (playSession.triedSources = new Set());
@@ -6039,6 +6171,34 @@
         if (title) copyText(title, "已复制片名：" + title);
       });
     }
+    document.getElementById("detailPushTvBtn")?.addEventListener("click", async () => {
+      if (!currentUser) {
+        openAuthModal("login");
+        return;
+      }
+      const meta = currentDetailPlayMeta();
+      if (!meta) return;
+      const savedItem = activeDetailMode === "saved" ? allItems.find((x) => x.id === activeDetailId) : null;
+      const base = activeDetailMode !== "saved" ? activeDiscoverDetail?.base : null;
+      try {
+        await api("/api/tv/push", {
+          method: "POST",
+          body: JSON.stringify({
+            type: "media",
+            title: meta.title,
+            mediaType: meta.mediaType || "anime",
+            sourceId: savedItem?.sourceId || base?.sourceId || "",
+            bgmId: savedItem?.bgmId || base?.bgmId || 0,
+            tmdbId: savedItem?.tmdbId || base?.tmdbId || 0,
+            tmdbType: savedItem?.tmdbType || base?.tmdbType || "",
+            cover: savedItem?.cover || base?.cover || "",
+          }),
+        });
+        showToast("已推送到电视：「" + meta.title + "」");
+      } catch (err) {
+        showToast(err.message || "推送失败");
+      }
+    });
 
     // ---- 播放器交互（详情内嵌） ----
     function currentDetailPlayMeta() {
@@ -6139,6 +6299,25 @@
       sourcesExpanded = !sourcesExpanded;
       renderSourceTabs();
     });
+    document.getElementById("dplayerAdFilterBtn")?.addEventListener("click", () => {
+      adFilterEnabled = !adFilterEnabled;
+      localStorage.setItem(AD_FILTER_KEY, adFilterEnabled ? "1" : "0");
+      syncEnhancedPlayerButtons();
+      showStageToast(adFilterEnabled ? "已开启 M3U8 智能去广告（下集/切源生效）" : "已关闭 M3U8 去广告");
+    });
+    document.getElementById("dplayerDanmakuBtn")?.addEventListener("click", () => {
+      danmakuEnabled = !danmakuEnabled;
+      localStorage.setItem(DANMAKU_KEY, danmakuEnabled ? "1" : "0");
+      syncEnhancedPlayerButtons();
+      if (danmakuEnabled) {
+        loadDanmakuForSession();
+        showStageToast("弹幕已开启");
+      } else {
+        clearDanmakuLayer();
+        showStageToast("弹幕已关闭");
+      }
+    });
+    syncEnhancedPlayerButtons();
     document.getElementById("dplayerSkipBtn")?.addEventListener("click", () => {
       const panel = document.getElementById("dplayerSkipPanel");
       if (!panel) return;
@@ -7274,12 +7453,40 @@
         });
         adminSourcesActiveTab = "list";
         renderAdminSources();
-        showToast("测速完成：" + okCount + "/" + list.length + " 条可用");
+        const avg = res?.summary?.avgLatencyMs || 0;
+        showToast("测速完成：" + okCount + "/" + list.length + " 条可用" + (avg > 0 ? "，平均延迟 " + avg + "ms" : ""));
       } catch (err) {
         showToast(err.message);
       } finally {
         btn.disabled = false;
         btn.textContent = "一键测速";
+      }
+    });
+
+    document.getElementById("adminTestDisableSourcesBtn")?.addEventListener("click", async () => {
+      if (!confirm("将检测当前启用的采集源，并自动停用全部不可用源，确定继续？")) return;
+      const btn = document.getElementById("adminTestDisableSourcesBtn");
+      btn.disabled = true;
+      btn.textContent = "体检中...";
+      try {
+        const res = await api("/api/admin/sources/test", {
+          method: "POST",
+          body: JSON.stringify({ autoDisableFailed: true }),
+        });
+        const list = Array.isArray(res?.results) ? res.results : [];
+        list.forEach((r) => {
+          if (r && r.key) adminSourceHealthMap.set(r.key, r);
+        });
+        const sum = res?.summary || {};
+        clearClientPlaySearchCache();
+        adminSourcesActiveTab = "list";
+        await loadAdminOverview?.();
+        showToast(`体检完成：可用 ${sum.healthy || 0}/${sum.total || list.length}，平均 ${sum.avgLatencyMs || 0}ms，已停用 ${sum.disabledCount || 0} 条失效源`);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "体检并停用失效源";
       }
     });
 
@@ -10025,6 +10232,7 @@
         const data = await api("/api/iptv/sources");
         webIptvState.sources = Array.isArray(data?.sources) ? data.sources : [];
         webIptvState.activeId = data?.activeId || (webIptvState.sources[0]?.id || "");
+        webIptvState.epgUrl = data?.epgUrl || "";
         webIptvState.loaded = true;
         renderWebIptvSources();
         const activeSrc = webIptvState.sources.find((s) => s.id === webIptvState.activeId) || webIptvState.sources[0] || null;

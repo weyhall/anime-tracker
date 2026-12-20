@@ -1494,9 +1494,12 @@ export function normalizeIptvSourcesPayload(raw) {
     const firstEnabled = sources.find((s) => s.enabled);
     activeId = (firstEnabled || sources[0]).id;
   }
+  const epgUrlRaw = typeof obj.epgUrl === "string" ? obj.epgUrl.trim().slice(0, 1000) : "";
+  const epgUrl = epgUrlRaw && /^https?:\/\//i.test(epgUrlRaw) ? epgUrlRaw : "";
   return {
     sources,
     activeId,
+    epgUrl,
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
   };
 }
