@@ -363,7 +363,8 @@ public final class Models {
             r.globalCdn = o.optBoolean("globalCdn", false);
             r.score = o.optInt("score", 0);
             JSONArray groups = o.optJSONArray("groups");
-            List<PlayEpisode> best = new ArrayList<>();
+            List<PlayEpisode> bestM3u8 = new ArrayList<>();
+            List<PlayEpisode> bestAny = new ArrayList<>();
             if (groups != null) {
                 for (int i = 0; i < groups.length(); i++) {
                     JSONArray arr = groups.optJSONArray(i);
@@ -378,41 +379,266 @@ public final class Models {
                         PlayEpisode ep = new PlayEpisode();
                         ep.label = epObj.optString("label", "第" + (j + 1) + "集");
                         ep.url = url;
-                        if (url.toLowerCase().contains(".m3u8")) m3u8Count++;
+                        if (url.toLowerCase(java.util.Locale.US).contains(".m3u8")) m3u8Count++;
                         parsed.add(ep);
                     }
                     if (!parsed.isEmpty()) {
-                        if (best.isEmpty() || m3u8Count > 0) {
-                            best = parsed;
-                            if (m3u8Count > 0) break;
+                        if (m3u8Count > 0 && parsed.size() > bestM3u8.size()) {
+                            bestM3u8 = parsed;
+                        }
+                        if (parsed.size() > bestAny.size()) {
+                            bestAny = parsed;
                         }
                     }
                 }
             }
-            r.episodes = best;
+            r.episodes = !bestM3u8.isEmpty() ? bestM3u8 : bestAny;
             return r;
+        }
+
+        public static String cleanSearchKeyword(String rawTitle, boolean keepSeason) {
+            String s = rawTitle == null ? "" : rawTitle;
+            s = s.replaceAll("[（(【\\[][^）)】\\]]*[）)】\\]]", " ");
+            s = s.replaceAll("(?i)\\s*(?:AI漫剧|Ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|完整版|未删减|合全集|全集|合集)\\s*$", " ");
+            if (!keepSeason) {
+                s = s.replaceAll("\\s*第\\s*[0-9一二三四五六七八九十百两]+\\s*(?:部分|季度|季|期|部|篇|辑|弹|章)\\s*", " ");
+                s = s.replaceAll("(?i)\\s*(?:Part\\s*\\.?\\s*\\d+|Season\\s*\\d+|Cour\\s*\\d+)\\s*", " ");
+                s = s.replaceAll("(?i)\\s*(剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD)\\s*", " ");
+            }
+            s = s.replaceAll("\\s+", " ").trim();
+            return s.isEmpty() ? (rawTitle == null ? "" : rawTitle.trim()) : s;
+        }
+
+        public static List<String> buildSearchCandidates(
+                String title,
+                String originalTitle,
+                boolean isShort,
+                String customKeyword
+        ) {
+            List<String> out = new ArrayList<>();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            addCandidate(out, seen, customKeyword);
+            String primaryKw = cleanSearchKeyword(title, isShort);
+            String baseKw = cleanSearchKeyword(title, false);
+            addCandidate(out, seen, primaryKw);
+            if (isShort && !baseKw.equals(primaryKw)) {
+                addCandidate(out, seen, baseKw);
+            }
+            String noPunct = primaryKw.replaceAll("[！!？?：:·・~～,，.。/\\\\|]+", " ").replaceAll("\\s+", " ").trim();
+            addCandidate(out, seen, noPunct);
+
+            String[] subParts = primaryKw.split("\\s*(?:：|:| - |——|—)\\s*");
+            if (subParts.length > 1 && subParts[0].trim().length() >= 2) {
+                addCandidate(out, seen, subParts[0].trim());
+            }
+            if (noPunct.contains(" ")) {
+                addCandidate(out, seen, noPunct.replaceAll("\\s+", ""));
+            }
+            if (originalTitle != null && !originalTitle.trim().isEmpty()) {
+                addCandidate(out, seen, cleanSearchKeyword(originalTitle, false));
+            }
+            if (noPunct.length() >= 8) {
+                addCandidate(out, seen, noPunct.substring(0, 6).trim());
+            }
+            if (out.isEmpty() && title != null && !title.trim().isEmpty()) {
+                out.add(title.trim());
+            }
+            return out;
+        }
+
+        private static void addCandidate(List<String> out, java.util.Set<String> seen, String raw) {
+            if (raw == null) return;
+            String s = raw.trim();
+            if (s.length() > 100) s = s.substring(0, 100).trim();
+            if (s.length() < 2) return;
+            String key = s.toLowerCase(java.util.Locale.US);
+            if (seen.add(key)) {
+                out.add(s);
+            }
         }
     }
 
     public static class PlayProgress implements Serializable {
         public String key = "";
+        public String title = "";
+        public String mediaType = "anime";
+        public String cover = "";
         public String source = "";
+        public String sourceName = "";
         public String sourceTitle = "";
+        public String sourceId = "";
+        public long bgmId = 0L;
+        public long tmdbId = 0L;
+        public String tmdbType = "";
+        public int total = 0;
         public int epIndex = 0;
         public String epLabel = "";
         public double position = 0;
         public double duration = 0;
+        public List<Integer> watchedEps = new ArrayList<>();
+        public Integer skipIntro = null;
+        public Integer skipOutro = null;
+        public String updatedAt = "";
+
+        public MediaItem toMediaItem() {
+            MediaItem m = new MediaItem();
+            m.isSaved = false;
+            m.id = key;
+            m.sourceId = (sourceId != null && !sourceId.isEmpty()) ? sourceId : key;
+            m.mediaType = (mediaType != null && !mediaType.isEmpty()) ? mediaType : "anime";
+            m.title = (title != null && !title.isEmpty()) ? title : sourceTitle;
+            m.cover = cover == null ? "" : cover;
+            m.bgmId = bgmId;
+            m.tmdbId = tmdbId;
+            m.tmdbType = tmdbType == null ? "" : tmdbType;
+            m.total = total;
+            m.source = tmdbId > 0 ? "tmdb" : (bgmId > 0 ? "bgm" : ("short".equals(m.mediaType) ? "vod" : "bgm"));
+            m.inMyList = true;
+            m.myStatus = (epLabel != null && !epLabel.isEmpty()) ? epLabel : "继续";
+            StringBuilder sched = new StringBuilder();
+            if (epLabel != null && !epLabel.isEmpty()) sched.append(epLabel);
+            if (position > 3) {
+                long sec = Math.round(position);
+                long mm = sec / 60;
+                long ss = sec % 60;
+                if (sched.length() > 0) sched.append(" · ");
+                sched.append(String.format(java.util.Locale.US, "%02d:%02d", mm, ss));
+            }
+            if (sourceName != null && !sourceName.isEmpty()) {
+                if (sched.length() > 0) sched.append(" · ");
+                sched.append(sourceName);
+            }
+            m.scheduleText = sched.toString();
+            return m;
+        }
 
         public static PlayProgress fromJson(JSONObject o) {
             if (o == null) return null;
             PlayProgress p = new PlayProgress();
             p.key = o.optString("key", "");
+            p.title = o.optString("title", "");
+            p.mediaType = o.optString("mediaType", "anime");
+            p.cover = o.optString("cover", "");
             p.source = o.optString("source", "");
+            p.sourceName = o.optString("sourceName", "");
             p.sourceTitle = o.optString("sourceTitle", "");
+            p.sourceId = o.optString("sourceId", "");
+            p.bgmId = o.optLong("bgmId", 0L);
+            p.tmdbId = o.optLong("tmdbId", 0L);
+            p.tmdbType = o.optString("tmdbType", "");
+            p.total = o.optInt("total", 0);
             p.epIndex = o.optInt("epIndex", 0);
             p.epLabel = o.optString("epLabel", "");
             p.position = o.optDouble("position", 0);
             p.duration = o.optDouble("duration", 0);
+            p.updatedAt = o.optString("updatedAt", "");
+            if (o.has("skipIntro") && !o.isNull("skipIntro")) {
+                p.skipIntro = o.optInt("skipIntro", 0);
+            }
+            if (o.has("skipOutro") && !o.isNull("skipOutro")) {
+                p.skipOutro = o.optInt("skipOutro", 0);
+            }
+            JSONArray we = o.optJSONArray("watchedEps");
+            if (we != null) {
+                for (int i = 0; i < we.length(); i++) {
+                    int n = we.optInt(i, 0);
+                    if (n > 0 && n <= 9999) p.watchedEps.add(n);
+                }
+            }
+            if (p.title.isEmpty() && !p.sourceTitle.isEmpty()) p.title = p.sourceTitle;
+            return p;
+        }
+    }
+
+    public static class DanmakuComment implements Serializable {
+        public int id = 0;
+        public double timeSec = 0;
+        public int mode = 1; // 1 scroll, 4 bottom, 5 top
+        public String colorHex = "#FFFFFF";
+        public String text = "";
+
+        public static DanmakuComment fromJson(JSONObject o, int idx) {
+            if (o == null) return null;
+            String s = o.optString("s", "").trim();
+            if (s.isEmpty()) return null;
+            DanmakuComment c = new DanmakuComment();
+            c.id = idx;
+            c.timeSec = Math.max(0.0, o.optDouble("t", 0.0));
+            int m = o.optInt("m", 1);
+            c.mode = (m == 4 || m == 5) ? m : 1;
+            String col = o.optString("c", "#FFFFFF");
+            c.colorHex = col.isEmpty() ? "#FFFFFF" : col;
+            c.text = s;
+            return c;
+        }
+    }
+
+    public static class DevicePairCode implements Serializable {
+        public String code = "";
+        public String token = "";
+        public String pairUrl = "";
+        public int expiresIn = 300;
+
+        public static DevicePairCode fromJson(JSONObject o) {
+            if (o == null) return null;
+            DevicePairCode d = new DevicePairCode();
+            d.code = o.optString("code", "");
+            d.token = o.optString("token", "");
+            d.pairUrl = o.optString("pairUrl", "");
+            d.expiresIn = Math.max(30, o.optInt("expiresIn", 300));
+            return (d.code.isEmpty() || d.token.isEmpty()) ? null : d;
+        }
+    }
+
+    public static class TvPushPayload implements Serializable {
+        public String id = "";
+        public String type = "media"; // "media" | "iptv"
+        public String title = "";
+        public String mediaType = "anime";
+        public String sourceId = "";
+        public long bgmId = 0L;
+        public long tmdbId = 0L;
+        public String tmdbType = "";
+        public String cover = "";
+        public String iptvUrl = "";
+        public String iptvName = "";
+
+        public MediaItem toMediaItem() {
+            MediaItem m = new MediaItem();
+            m.isSaved = false;
+            m.title = title;
+            m.mediaType = (mediaType == null || mediaType.isEmpty()) ? "anime" : mediaType;
+            m.sourceId = sourceId == null ? "" : sourceId;
+            m.bgmId = bgmId;
+            m.tmdbId = tmdbId;
+            m.tmdbType = tmdbType == null ? "" : tmdbType;
+            m.cover = cover == null ? "" : cover;
+            if (m.sourceId.isEmpty() && m.tmdbId > 0) {
+                String tt = "movie".equals(m.tmdbType) || "movie".equals(m.mediaType) ? "movie" : "tv";
+                m.sourceId = "tmdb:" + tt + ":" + m.tmdbId;
+            } else if (m.sourceId.isEmpty() && m.bgmId > 0) {
+                m.sourceId = String.valueOf(m.bgmId);
+            }
+            m.id = m.sourceId.isEmpty() ? m.title : m.sourceId;
+            m.source = m.tmdbId > 0 ? "tmdb" : (m.bgmId > 0 ? "bgm" : ("short".equals(m.mediaType) ? "vod" : "bgm"));
+            return m;
+        }
+
+        public static TvPushPayload fromJson(JSONObject o) {
+            if (o == null) return null;
+            TvPushPayload p = new TvPushPayload();
+            p.id = o.optString("id", "");
+            if (p.id.isEmpty()) return null;
+            p.type = "iptv".equals(o.optString("type", "media")) ? "iptv" : "media";
+            p.title = o.optString("title", "");
+            p.mediaType = o.optString("mediaType", "anime");
+            p.sourceId = o.optString("sourceId", "");
+            p.bgmId = o.optLong("bgmId", 0L);
+            p.tmdbId = o.optLong("tmdbId", 0L);
+            p.tmdbType = o.optString("tmdbType", "");
+            p.cover = o.optString("cover", "");
+            p.iptvUrl = o.optString("iptvUrl", "");
+            p.iptvName = o.optString("iptvName", "");
             return p;
         }
     }

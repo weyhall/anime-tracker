@@ -32,6 +32,7 @@ public class IptvStore {
     public static class CloudIptvPayload {
         public final List<IptvModels.IptvSource> sources = new ArrayList<>();
         public String activeId = "";
+        public String epgUrl = "";
     }
 
     public IptvStore(Context context, ApiClient apiClient) {
@@ -166,8 +167,52 @@ public class IptvStore {
         ed.apply();
     }
 
+    public String getEpgUrl() {
+        return prefs.getString("epg_url", "");
+    }
+
+    public void setEpgUrl(String epgUrl) {
+        prefs.edit().putString("epg_url", epgUrl == null ? "" : epgUrl.trim()).apply();
+    }
+
+    public String getPlaylistEpgUrl(String sourceId) {
+        if (sourceId == null || sourceId.isEmpty()) return "";
+        return prefs.getString("epg_playlist_" + sourceId, "");
+    }
+
+    public List<String> getRecentKeys() {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("recent_keys", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String k = arr.optString(i, "");
+                if (!k.isEmpty()) out.add(k);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    public void recordRecentChannel(IptvModels.IptvChannel ch) {
+        if (ch == null) return;
+        String key = ch.favKey();
+        if (key.isEmpty()) return;
+        List<String> cur = getRecentKeys();
+        JSONArray next = new JSONArray();
+        next.put(key);
+        for (String k : cur) {
+            if (next.length() >= 24) break;
+            if (!key.equals(k)) next.put(k);
+        }
+        prefs.edit().putString("recent_keys", next.toString()).apply();
+    }
+
     /** Overwrites local IPTV source list from authoritative cloud state while preserving a valid active ID. */
     public void applyCloudSources(List<IptvModels.IptvSource> cloudSources, String cloudActiveId) {
+        applyCloudSources(cloudSources, cloudActiveId, null);
+    }
+
+    public void applyCloudSources(List<IptvModels.IptvSource> cloudSources, String cloudActiveId, String cloudEpgUrl) {
         List<IptvModels.IptvSource> clean = new ArrayList<>();
         if (cloudSources != null) {
             for (IptvModels.IptvSource s : cloudSources) {
@@ -191,6 +236,9 @@ public class IptvStore {
             nextActive = clean.get(0).id;
         }
         setActiveSourceId(clean.isEmpty() ? "" : nextActive);
+        if (cloudEpgUrl != null) {
+            setEpgUrl(cloudEpgUrl);
+        }
     }
 
     /** Merges cloud sources with any local-only URLs so existing local playlists are never lost during sync. */
@@ -272,11 +320,16 @@ public class IptvStore {
                         throw new IllegalStateException("请求失败 (" + res.code() + ")");
                     }
                     String body = res.body().string();
-                    final List<IptvModels.IptvChannel> parsed = IptvParser.parse(body);
+                    final IptvParser.ParseResult parsedRes = IptvParser.parseWithMeta(body);
+                    final List<IptvModels.IptvChannel> parsed = parsedRes.channels;
                     if (parsed.isEmpty()) {
                         throw new IllegalStateException("未解析到有效的直播频道");
                     }
-                    prefs.edit().putString(cacheKey, body).apply();
+                    SharedPreferences.Editor ed = prefs.edit().putString(cacheKey, body);
+                    if (!parsedRes.epgUrl.isEmpty()) {
+                        ed.putString("epg_playlist_" + source.id, parsedRes.epgUrl);
+                    }
+                    ed.apply();
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {

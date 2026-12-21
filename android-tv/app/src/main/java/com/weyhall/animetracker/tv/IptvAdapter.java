@@ -22,12 +22,18 @@ public class IptvAdapter extends RecyclerView.Adapter<IptvAdapter.ChannelVH> {
 
     private final List<IptvModels.IptvChannel> items = new ArrayList<>();
     private final Set<String> favorites = new HashSet<>();
+    private java.util.Map<String, List<IptvModels.EpgProgram>> epgMap = null;
     private final ImageLoader imageLoader;
     private final OnChannelActionListener listener;
 
     public IptvAdapter(ImageLoader imageLoader, OnChannelActionListener listener) {
         this.imageLoader = imageLoader;
         this.listener = listener;
+    }
+
+    public void setEpgMap(java.util.Map<String, List<IptvModels.EpgProgram>> epgMap) {
+        this.epgMap = epgMap;
+        notifyDataSetChanged();
     }
 
     public void submitList(List<IptvModels.IptvChannel> channels, Set<String> favKeys) {
@@ -60,7 +66,12 @@ public class IptvAdapter extends RecyclerView.Adapter<IptvAdapter.ChannelVH> {
         final IptvModels.IptvChannel ch = items.get(position);
         h.name.setText(ch.name);
         int lineCount = ch.urls != null ? ch.urls.size() : 0;
-        h.meta.setText(ch.group + " · " + lineCount + " 条线路");
+        IptvModels.EpgNowNext epg = IptvModels.lookupEpg(epgMap, ch);
+        if (epg != null && epg.current != null && epg.current.title != null && !epg.current.title.isEmpty()) {
+            h.meta.setText("正在播：" + epg.current.title);
+        } else {
+            h.meta.setText(ch.group + " · " + lineCount + " 条线路");
+        }
         String mono = ch.name != null && !ch.name.isEmpty() ? ch.name.substring(0, Math.min(2, ch.name.length())) : "TV";
         h.mono.setText(mono);
         if (ch.logo != null && !ch.logo.isEmpty()) {

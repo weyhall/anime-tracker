@@ -8,10 +8,13 @@ import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.HttpDataSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import okhttp3.OkHttpClient;
@@ -22,8 +25,14 @@ import okhttp3.ResponseBody;
 public class OkHttp3DataSource extends BaseDataSource implements HttpDataSource {
     private static final String DEFAULT_UA = "Mozilla/5.0 (Linux; Android 5.0; TV) YunzhongTV/1.3";
 
+    public interface OnAdsRemovedListener {
+        void onAdsRemoved(int removedCount);
+    }
+
     private final OkHttpClient client;
     private final RequestProperties requestProperties = new RequestProperties();
+    private boolean cleanM3u8Ads = false;
+    private OnAdsRemovedListener onAdsRemovedListener = null;
 
     private DataSpec dataSpec;
     private Response response;
@@ -35,14 +44,24 @@ public class OkHttp3DataSource extends BaseDataSource implements HttpDataSource 
     public static final class Factory implements HttpDataSource.Factory {
         private final OkHttpClient client;
         private final RequestProperties defaultRequestProperties = new RequestProperties();
+        private boolean cleanM3u8Ads = false;
+        private OnAdsRemovedListener onAdsRemovedListener = null;
 
         public Factory(OkHttpClient client) {
             this.client = client;
         }
 
+        public Factory setCleanM3u8Ads(boolean enable, OnAdsRemovedListener listener) {
+            this.cleanM3u8Ads = enable;
+            this.onAdsRemovedListener = listener;
+            return this;
+        }
+
         @Override
         public HttpDataSource createDataSource() {
             OkHttp3DataSource ds = new OkHttp3DataSource(client);
+            ds.cleanM3u8Ads = this.cleanM3u8Ads;
+            ds.onAdsRemovedListener = this.onAdsRemovedListener;
             for (Map.Entry<String, String> e : defaultRequestProperties.getSnapshot().entrySet()) {
                 ds.setRequestProperty(e.getKey(), e.getValue());
             }
@@ -138,12 +157,36 @@ public class OkHttp3DataSource extends BaseDataSource implements HttpDataSource 
                         new byte[0]
                 );
             }
-            responseStream = body.byteStream();
             long contentLen = body.contentLength();
-            if (dataSpec.length != C.LENGTH_UNSET) {
-                bytesToRead = dataSpec.length;
+            String finalUrl = (response.request() != null && response.request().url() != null)
+                    ? response.request().url().toString()
+                    : dataSpec.uri.toString();
+            String ct = response.header("Content-Type", "");
+            String ctLow = ct == null ? "" : ct.toLowerCase(Locale.US);
+            String urlLow = finalUrl.toLowerCase(Locale.US);
+            boolean isM3u8 = urlLow.contains(".m3u8") || ctLow.contains("mpegurl") || ctLow.contains("m3u8");
+            if (cleanM3u8Ads && isM3u8 && dataSpec.position == 0 && (contentLen <= 0 || contentLen <= 4L * 1024L * 1024L)) {
+                String rawText = body.string();
+                if (rawText.contains("#EXTINF:")) {
+                    LocalM3u8Cleaner.CleanResult cleaned = LocalM3u8Cleaner.clean(rawText, finalUrl);
+                    byte[] cleanedBytes = cleaned.text.getBytes(StandardCharsets.UTF_8);
+                    responseStream = new ByteArrayInputStream(cleanedBytes);
+                    bytesToRead = cleanedBytes.length;
+                    if (cleaned.removedSegments > 0 && onAdsRemovedListener != null) {
+                        onAdsRemovedListener.onAdsRemoved(cleaned.removedSegments);
+                    }
+                } else {
+                    byte[] origBytes = rawText.getBytes(StandardCharsets.UTF_8);
+                    responseStream = new ByteArrayInputStream(origBytes);
+                    bytesToRead = origBytes.length;
+                }
             } else {
-                bytesToRead = contentLen != -1 ? contentLen : C.LENGTH_UNSET;
+                responseStream = body.byteStream();
+                if (dataSpec.length != C.LENGTH_UNSET) {
+                    bytesToRead = dataSpec.length;
+                } else {
+                    bytesToRead = contentLen != -1 ? contentLen : C.LENGTH_UNSET;
+                }
             }
         } catch (IOException e) {
             closeQuietly();

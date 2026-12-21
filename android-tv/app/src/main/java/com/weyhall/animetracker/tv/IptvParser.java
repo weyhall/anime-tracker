@@ -13,9 +13,23 @@ public final class IptvParser {
     private IptvParser() {
     }
 
+    public static final class ParseResult {
+        public final List<IptvModels.IptvChannel> channels;
+        public final String epgUrl;
+
+        public ParseResult(List<IptvModels.IptvChannel> channels, String epgUrl) {
+            this.channels = channels;
+            this.epgUrl = epgUrl == null ? "" : epgUrl;
+        }
+    }
+
     public static List<IptvModels.IptvChannel> parse(String rawContent) {
+        return parseWithMeta(rawContent).channels;
+    }
+
+    public static ParseResult parseWithMeta(String rawContent) {
         if (rawContent == null || rawContent.trim().isEmpty()) {
-            return new ArrayList<>();
+            return new ParseResult(new ArrayList<>(), "");
         }
         String text = rawContent;
         if (text.startsWith("\uFEFF")) {
@@ -23,6 +37,7 @@ public final class IptvParser {
         }
         String[] lines = text.split("\\r?\\n");
         Map<String, IptvModels.IptvChannel> merged = new LinkedHashMap<>();
+        String[] epgHolder = new String[]{""};
 
         boolean hasExtM3u = false;
         for (int i = 0; i < Math.min(lines.length, 30); i++) {
@@ -34,30 +49,50 @@ public final class IptvParser {
         }
 
         if (hasExtM3u) {
-            parseM3uLines(lines, merged);
+            parseM3uLines(lines, merged, epgHolder);
         } else {
             parseTxtLines(lines, merged);
         }
 
-        return new ArrayList<>(merged.values());
+        return new ParseResult(new ArrayList<>(merged.values()), epgHolder[0]);
     }
 
-    private static void parseM3uLines(String[] lines, Map<String, IptvModels.IptvChannel> merged) {
+    private static void parseM3uLines(String[] lines, Map<String, IptvModels.IptvChannel> merged, String[] epgHolder) {
         String pendingTitle = "";
         String pendingGroup = "默认频道";
         String pendingLogo = "";
+        String pendingTvgId = "";
         String pendingUa = "";
         String pendingReferer = "";
 
         for (String rawLine : lines) {
             if (rawLine == null) continue;
             String line = rawLine.trim();
-            if (line.isEmpty() || line.startsWith("#EXTM3U")) continue;
+            if (line.isEmpty()) continue;
+            if (line.startsWith("#EXTM3U")) {
+                if (epgHolder[0].isEmpty()) {
+                    Matcher em = ATTR_PATTERN.matcher(line);
+                    while (em.find()) {
+                        String k = em.group(1).toLowerCase();
+                        if ("url-tvg".equals(k) || "x-tvg-url".equals(k)) {
+                            String v = em.group(2).trim();
+                            int c = v.indexOf(',');
+                            if (c > 0) v = v.substring(0, c).trim();
+                            if (v.startsWith("http://") || v.startsWith("https://")) {
+                                epgHolder[0] = v;
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
 
             if (line.startsWith("#EXTINF")) {
                 pendingTitle = "";
                 pendingGroup = "默认频道";
                 pendingLogo = "";
+                pendingTvgId = "";
 
                 int commaIdx = findExtinfComma(line);
                 String attrsPart = commaIdx >= 0 ? line.substring(0, commaIdx) : line;
@@ -73,6 +108,8 @@ public final class IptvParser {
                         pendingGroup = v;
                     } else if ("tvg-logo".equals(k) && !v.isEmpty()) {
                         pendingLogo = v;
+                    } else if ("tvg-id".equals(k) && !v.isEmpty()) {
+                        pendingTvgId = v;
                     } else if ("tvg-name".equals(k) && !v.isEmpty()) {
                         tvgName = v;
                     }
@@ -105,8 +142,9 @@ public final class IptvParser {
 
             if (isStreamUrl(line)) {
                 String name = pendingTitle.isEmpty() ? extractFallbackName(line) : pendingTitle;
-                addChannelUrl(merged, name, pendingGroup, pendingLogo, line, pendingUa, pendingReferer);
+                addChannelUrl(merged, name, pendingGroup, pendingLogo, pendingTvgId, line, pendingUa, pendingReferer);
                 pendingTitle = "";
+                pendingTvgId = "";
                 pendingUa = "";
                 pendingReferer = "";
             } else if (line.contains(",#genre#") || line.contains(",")) {
@@ -145,7 +183,7 @@ public final class IptvParser {
                 u = u.substring(0, dollarIdx).trim();
             }
             if (isStreamUrl(u)) {
-                addChannelUrl(merged, left, currentGroup[0], "", u, "", "");
+                addChannelUrl(merged, left, currentGroup[0], "", "", u, "", "");
             }
         }
     }
@@ -155,6 +193,7 @@ public final class IptvParser {
             String name,
             String group,
             String logo,
+            String tvgId,
             String rawStreamUrl,
             String ua,
             String referer
@@ -189,11 +228,13 @@ public final class IptvParser {
             ch.name = n;
             ch.group = g;
             ch.logo = logo == null ? "" : logo.trim();
+            ch.tvgId = tvgId == null ? "" : tvgId.trim();
             ch.userAgent = parsedUa == null ? "" : parsedUa;
             ch.referer = parsedRef == null ? "" : parsedRef;
             merged.put(key, ch);
         } else {
             if (ch.logo.isEmpty() && logo != null && !logo.trim().isEmpty()) ch.logo = logo.trim();
+            if (ch.tvgId.isEmpty() && tvgId != null && !tvgId.trim().isEmpty()) ch.tvgId = tvgId.trim();
             if (ch.userAgent.isEmpty() && parsedUa != null && !parsedUa.isEmpty()) ch.userAgent = parsedUa;
             if (ch.referer.isEmpty() && parsedRef != null && !parsedRef.isEmpty()) ch.referer = parsedRef;
         }

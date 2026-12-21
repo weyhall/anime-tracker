@@ -228,6 +228,20 @@
                     android:textStyle="bold" />
 
                 <Button
+                    android:id="@+id/btnQrLogin"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginLeft="8dp"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:text="手机扫码登录"
+                    android:textColor="@color/tv_accent"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <Button
                     android:id="@+id/btnChangePassword"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
@@ -346,6 +360,57 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSettingAdFilter"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="10dp"
+                    android:singleLine="true"
+                    android:text="M3U8 去广告：开"
+                    android:textColor="@color/tv_text"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnSettingDanmaku"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginLeft="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="10dp"
+                    android:singleLine="true"
+                    android:text="弹幕：关"
+                    android:textColor="@color/tv_text"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnSettingAutoScrobble"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginLeft="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip"
+                    android:focusable="true"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="10dp"
+                    android:singleLine="true"
+                    android:text="自动打卡：开"
+                    android:textColor="@color/tv_text"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
@@ -381,7 +446,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginLeft="10dp"
                     android:layout_weight="1"
-                    android:text="云中TV TV v1.7.0"
+                    android:text="云中TV TV v2.0.0"
                     android:textColor="@color/tv_muted"
                     android:textSize="12sp" />
 

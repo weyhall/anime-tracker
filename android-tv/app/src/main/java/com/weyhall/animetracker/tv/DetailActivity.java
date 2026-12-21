@@ -25,13 +25,19 @@ import okhttp3.Call;
 
 public class DetailActivity extends Activity {
     public static final String EXTRA_ITEM = "media_item";
+    public static final String EXTRA_AUTO_PLAY = "auto_play";
     private static final int REQ_PLAYER = 1001;
+    private static final int EP_CHUNK_SIZE = 50;
 
     private ApiClient api;
     private Models.MediaItem item;
     private Models.PlayProgress resumeProgress = null;
     private final List<Models.PlaySourceResult> playSources = new ArrayList<>();
+    private final java.util.Set<Integer> watchedEpsSet = new java.util.HashSet<>();
     private int selectedSourceIdx = 0;
+    private int selectedChunkIndex = -1;
+    private String customSearchKeyword = "";
+    private boolean autoPlayRequested = false;
     private boolean userSelectedSource = false;
     private String userSelectedSourceKey = "";
     private boolean launchedPlayer = false;
@@ -53,9 +59,12 @@ public class DetailActivity extends Activity {
     private Button btnCollectWant;
     private Button btnCollectWatch;
     private TextView tvSourcesHeader;
+    private Button btnChangeKeyword;
     private Button btnRefreshSources;
     private HorizontalScrollView sourceTabsScroll;
     private LinearLayout sourceTabsContainer;
+    private HorizontalScrollView episodeChunksScroll;
+    private LinearLayout episodeChunksContainer;
     private LinearLayout episodeRowsContainer;
     private TextView tvSeriesHeader;
     private HorizontalScrollView seriesScroll;
@@ -68,6 +77,7 @@ public class DetailActivity extends Activity {
         api = TvApp.get().getApiClient();
 
         item = (Models.MediaItem) getIntent().getSerializableExtra(EXTRA_ITEM);
+        autoPlayRequested = getIntent().getBooleanExtra(EXTRA_AUTO_PLAY, false);
         if (item == null) {
             finish();
             return;
@@ -84,9 +94,12 @@ public class DetailActivity extends Activity {
         btnCollectWant = findViewById(R.id.btnCollectWant);
         btnCollectWatch = findViewById(R.id.btnCollectWatch);
         tvSourcesHeader = findViewById(R.id.tvSourcesHeader);
+        btnChangeKeyword = findViewById(R.id.btnChangeKeyword);
         btnRefreshSources = findViewById(R.id.btnRefreshSources);
         sourceTabsScroll = findViewById(R.id.sourceTabsScroll);
         sourceTabsContainer = findViewById(R.id.sourceTabsContainer);
+        episodeChunksScroll = findViewById(R.id.episodeChunksScroll);
+        episodeChunksContainer = findViewById(R.id.episodeChunksContainer);
         episodeRowsContainer = findViewById(R.id.episodeRowsContainer);
         tvSeriesHeader = findViewById(R.id.tvSeriesHeader);
         seriesScroll = findViewById(R.id.seriesScroll);
@@ -108,6 +121,9 @@ public class DetailActivity extends Activity {
                         return;
                     }
                     resumeProgress = result;
+                    if (result != null && result.watchedEps != null) {
+                        watchedEpsSet.addAll(result.watchedEps);
+                    }
                     updatePlayButtonLabel();
                     if (launchedPlayer) {
                         launchedPlayer = false;
@@ -226,6 +242,19 @@ public class DetailActivity extends Activity {
             }
         });
 
+        if (btnChangeKeyword != null) {
+            btnChangeKeyword.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (!api.isLoggedInHint()) {
+                        Toast.makeText(DetailActivity.this, "请先在首页「账号设置」登录后搜源", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    showCustomKeywordDialog();
+                }
+            });
+        }
+
         if (btnRefreshSources != null) {
             btnRefreshSources.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -234,7 +263,7 @@ public class DetailActivity extends Activity {
                         Toast.makeText(DetailActivity.this, "请先在首页「账号设置」登录后搜源", Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    loadPlaySourcesAndPlay(false, true);
+                    loadPlaySourcesAndPlay(false, true, customSearchKeyword);
                 }
             });
         }
@@ -347,7 +376,9 @@ public class DetailActivity extends Activity {
         }
 
         if (!isNonVideo() && api.isLoggedInHint()) {
-            loadPlaySourcesAndPlay(false, false);
+            boolean shouldAutoPlay = autoPlayRequested;
+            autoPlayRequested = false;
+            loadPlaySourcesAndPlay(shouldAutoPlay, false, "");
         }
 
         api.fetchSeries(item, new ApiClient.Callback<List<Models.SeriesRelation>>() {
@@ -362,20 +393,39 @@ public class DetailActivity extends Activity {
         });
     }
 
-    private String cleanPlaySearchKeyword(String rawTitle, boolean keepSeason) {
-        String s = rawTitle == null ? "" : rawTitle;
-        s = s.replaceAll("[（(【\\[][^）)】\\]]*[）)】\\]]", " ");
-        s = s.replaceAll("(?i)\\s*(?:AI漫剧|Ai漫剧|AI短剧|Ai短剧|漫剧|爽文短剧|短剧|完整版|未删减|合全集|全集|合集)\\s*$", " ");
-        if (!keepSeason) {
-            s = s.replaceAll("\\s*第\\s*[0-9一二三四五六七八九十百两]+\\s*(?:部分|季度|季|期|部|篇|辑|弹|章)\\s*", " ");
-            s = s.replaceAll("(?i)\\s*(?:Part\\s*\\.?\\s*\\d+|Season\\s*\\d+|Cour\\s*\\d+)\\s*", " ");
-            s = s.replaceAll("(?i)\\s*(剧场版|电影版|TV版|特别篇|总集篇|OVA|OAD)\\s*", " ");
-        }
-        s = s.replaceAll("\\s+", " ").trim();
-        return s.isEmpty() ? (rawTitle == null ? "" : rawTitle.trim()) : s;
+    private void showCustomKeywordDialog() {
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setTextColor(getResources().getColor(R.color.tv_text));
+        input.setHintTextColor(getResources().getColor(R.color.tv_muted));
+        input.setHint("输入简化片名或别名，例如：芙莉莲");
+        String prefill = !customSearchKeyword.isEmpty() ? customSearchKeyword : (item.title == null ? "" : item.title);
+        input.setText(prefill);
+        input.setSelection(prefill.length());
+        int pad = dp(16);
+        input.setPadding(pad, pad / 2, pad, pad / 2);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("换词重新搜源")
+                .setView(input)
+                .setPositiveButton("搜源", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        String kw = input.getText().toString().trim();
+                        if (kw.isEmpty()) return;
+                        customSearchKeyword = kw;
+                        loadPlaySourcesAndPlay(false, true, kw);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void loadPlaySourcesAndPlay(final boolean autoPlay, final boolean forceRefresh) {
+        loadPlaySourcesAndPlay(autoPlay, forceRefresh, customSearchKeyword);
+    }
+
+    private void loadPlaySourcesAndPlay(final boolean autoPlay, final boolean forceRefresh, final String customKw) {
         if (activeSearchCall != null) {
             try { activeSearchCall.cancel(); } catch (Exception ignored) {}
             activeSearchCall = null;
@@ -387,17 +437,22 @@ public class DetailActivity extends Activity {
         streamTotal = 0;
         playSources.clear();
         selectedSourceIdx = 0;
+        selectedChunkIndex = -1;
         userSelectedSource = false;
         userSelectedSourceKey = "";
         sourceTabsContainer.removeAllViews();
+        if (episodeChunksContainer != null) episodeChunksContainer.removeAllViews();
+        if (episodeChunksScroll != null) episodeChunksScroll.setVisibility(View.GONE);
         episodeRowsContainer.removeAllViews();
         tvSourcesHeader.setVisibility(View.VISIBLE);
         tvSourcesHeader.setText("播放源与选集（正在搜源…）");
+        if (btnChangeKeyword != null) btnChangeKeyword.setVisibility(View.VISIBLE);
         if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
 
         final boolean isShort = "short".equals(item.mediaType) || "vod".equals(item.source);
-        final String primaryKw = cleanPlaySearchKeyword(item.title, isShort);
-        final String fallbackKw = cleanPlaySearchKeyword(item.title, false);
+        final List<String> candidates = Models.PlaySourceResult.buildSearchCandidates(
+                item.title, item.originalTitle, isShort, customKw);
+        final String primaryKw = candidates.isEmpty() ? item.title : candidates.get(0);
         final Map<String, Models.PlaySourceResult> dedupe = new LinkedHashMap<>();
         final boolean[] autoPlayed = new boolean[]{false};
 
@@ -443,56 +498,8 @@ public class DetailActivity extends Activity {
             public void onComplete(int total) {
                 if (mySeq != searchSeq) return;
                 if (total > 0) streamTotal = total;
-                if (playSources.isEmpty() && isShort && !fallbackKw.equals(primaryKw)) {
-                    activeSearchCall = api.searchPlaySourcesStream(fallbackKw, item.mediaType, forceRefresh, new ApiClient.StreamSearchCallback() {
-                        @Override
-                        public void onStart(int ts, boolean cached) {
-                            if (mySeq != searchSeq) return;
-                            streamTotal = ts;
-                        }
-
-                        @Override
-                        public void onBatch(List<Models.PlaySourceResult> batch, int completed, int t) {
-                            if (mySeq != searchSeq) return;
-                            streamDone = completed;
-                            if (t > 0) streamTotal = t;
-                            if (batch != null) {
-                                for (Models.PlaySourceResult sr : batch) {
-                                    if (sr == null || sr.episodes.isEmpty()) continue;
-                                    String key = sr.source + "|" + sr.title;
-                                    if (!dedupe.containsKey(key)) dedupe.put(key, sr);
-                                }
-                            }
-                            rebuildSortedSources(dedupe);
-                            updateSourcesHeader();
-                            renderPlaySources();
-                        }
-
-                        @Override
-                        public void onProgress(int completed, int t) {
-                            if (mySeq != searchSeq) return;
-                            streamDone = completed;
-                            if (t > 0) streamTotal = t;
-                            updateSourcesHeader();
-                        }
-
-                        @Override
-                        public void onComplete(int t) {
-                            if (mySeq != searchSeq) return;
-                            finishStreamSearch(autoPlay, autoPlayed[0]);
-                        }
-
-                        @Override
-                        public void onError(String message) {
-                            if (mySeq != searchSeq) return;
-                            isSearchingSources = false;
-                            updateSourcesHeader();
-                            updatePlayButtonLabel();
-                            if (autoPlay && !autoPlayed[0]) {
-                                Toast.makeText(DetailActivity.this, "搜源失败：" + message, Toast.LENGTH_LONG).show();
-                            }
-                        }
-                    });
+                if (playSources.isEmpty() && candidates.size() > 1) {
+                    tryFallbackKeywords(mySeq, candidates, 1, forceRefresh, dedupe, autoPlay, autoPlayed[0]);
                     return;
                 }
                 finishStreamSearch(autoPlay, autoPlayed[0]);
@@ -501,12 +508,60 @@ public class DetailActivity extends Activity {
             @Override
             public void onError(String message) {
                 if (mySeq != searchSeq) return;
+                if (playSources.isEmpty() && candidates.size() > 1) {
+                    tryFallbackKeywords(mySeq, candidates, 1, forceRefresh, dedupe, autoPlay, autoPlayed[0]);
+                    return;
+                }
                 isSearchingSources = false;
                 updateSourcesHeader();
                 updatePlayButtonLabel();
                 if (autoPlay && !autoPlayed[0]) {
                     Toast.makeText(DetailActivity.this, "搜源失败：" + message, Toast.LENGTH_LONG).show();
                 }
+            }
+        });
+    }
+
+    private void tryFallbackKeywords(
+            final int mySeq,
+            final List<String> candidates,
+            final int idx,
+            final boolean forceRefresh,
+            final Map<String, Models.PlaySourceResult> dedupe,
+            final boolean autoPlay,
+            final boolean alreadyAutoPlayed
+    ) {
+        if (mySeq != searchSeq) return;
+        if (idx >= candidates.size() || idx >= 4) {
+            finishStreamSearch(autoPlay, alreadyAutoPlayed);
+            return;
+        }
+        final String cand = candidates.get(idx);
+        tvSourcesHeader.setVisibility(View.VISIBLE);
+        tvSourcesHeader.setText("正在尝试简化片名搜源「" + cand + "」…");
+        api.searchPlaySources(cand, item.mediaType, forceRefresh, new ApiClient.Callback<List<Models.PlaySourceResult>>() {
+            @Override
+            public void onSuccess(List<Models.PlaySourceResult> result) {
+                if (mySeq != searchSeq) return;
+                if (result != null) {
+                    for (Models.PlaySourceResult sr : result) {
+                        if (sr == null || sr.episodes.isEmpty()) continue;
+                        String key = sr.source + "|" + sr.title;
+                        if (!dedupe.containsKey(key)) dedupe.put(key, sr);
+                    }
+                }
+                rebuildSortedSources(dedupe);
+                if (!playSources.isEmpty()) {
+                    finishStreamSearch(autoPlay, alreadyAutoPlayed);
+                } else {
+                    tryFallbackKeywords(mySeq, candidates, idx + 1, forceRefresh, dedupe, autoPlay, alreadyAutoPlayed);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                if (mySeq != searchSeq) return;
+                tryFallbackKeywords(mySeq, candidates, idx + 1, forceRefresh, dedupe, autoPlay, alreadyAutoPlayed);
             }
         });
     }
@@ -560,11 +615,14 @@ public class DetailActivity extends Activity {
                 tvSourcesHeader.setText("播放源与选集（正在搜源…）");
             }
         } else if (playSources.isEmpty()) {
-            tvSourcesHeader.setVisibility(View.GONE);
-            if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.GONE);
+            tvSourcesHeader.setVisibility(View.VISIBLE);
+            tvSourcesHeader.setText("暂无匹配播放源（可点击「换词搜源」重试）");
+            if (btnChangeKeyword != null) btnChangeKeyword.setVisibility(View.VISIBLE);
+            if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
         } else {
             tvSourcesHeader.setVisibility(View.VISIBLE);
             tvSourcesHeader.setText("播放源与选集（共 " + playSources.size() + " 条）");
+            if (btnChangeKeyword != null) btnChangeKeyword.setVisibility(View.VISIBLE);
             if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
         }
     }
@@ -618,13 +676,16 @@ public class DetailActivity extends Activity {
         sourceTabsContainer.removeAllViews();
         if (playSources.isEmpty()) {
             if (!isSearchingSources) {
-                tvSourcesHeader.setVisibility(View.GONE);
-                if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.GONE);
+                tvSourcesHeader.setVisibility(View.VISIBLE);
+                tvSourcesHeader.setText("暂无匹配播放源（可点击「换词搜源」重试）");
+                if (btnChangeKeyword != null) btnChangeKeyword.setVisibility(View.VISIBLE);
+                if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
             }
             sourceTabsScroll.setVisibility(View.GONE);
             return;
         }
         tvSourcesHeader.setVisibility(View.VISIBLE);
+        if (btnChangeKeyword != null) btnChangeKeyword.setVisibility(View.VISIBLE);
         if (btnRefreshSources != null) btnRefreshSources.setVisibility(View.VISIBLE);
         sourceTabsScroll.setVisibility(View.VISIBLE);
 
@@ -687,7 +748,11 @@ public class DetailActivity extends Activity {
 
     private void renderEpisodeGrid() {
         episodeRowsContainer.removeAllViews();
-        if (playSources.isEmpty()) return;
+        if (episodeChunksContainer != null) episodeChunksContainer.removeAllViews();
+        if (playSources.isEmpty()) {
+            if (episodeChunksScroll != null) episodeChunksScroll.setVisibility(View.GONE);
+            return;
+        }
         if (selectedSourceIdx < 0 || selectedSourceIdx >= playSources.size()) {
             selectedSourceIdx = 0;
         }
@@ -704,11 +769,53 @@ public class DetailActivity extends Activity {
             }
         }
         final int resumeMatchIdx = matchedResumeEpIdx;
+        int totalEps = active.episodes.size();
+        int sliceStart = 0;
+        int sliceEnd = totalEps;
+        if (totalEps > EP_CHUNK_SIZE && episodeChunksScroll != null && episodeChunksContainer != null) {
+            int chunkCount = (totalEps + EP_CHUNK_SIZE - 1) / EP_CHUNK_SIZE;
+            if (selectedChunkIndex < 0 || selectedChunkIndex >= chunkCount) {
+                int focusEp = Math.max(0, resumeMatchIdx);
+                selectedChunkIndex = Math.min(chunkCount - 1, focusEp / EP_CHUNK_SIZE);
+            }
+            sliceStart = selectedChunkIndex * EP_CHUNK_SIZE;
+            sliceEnd = Math.min(totalEps, sliceStart + EP_CHUNK_SIZE);
+            episodeChunksScroll.setVisibility(View.VISIBLE);
+            for (int ci = 0; ci < chunkCount; ci++) {
+                final int chunkIdx = ci;
+                int cs = ci * EP_CHUNK_SIZE + 1;
+                int ce = Math.min(totalEps, (ci + 1) * EP_CHUNK_SIZE);
+                Button cb = new Button(this);
+                cb.setText(cs + "-" + ce);
+                cb.setTextSize(12f);
+                cb.setTextColor(getResources().getColor(R.color.tv_text));
+                cb.setBackgroundResource(R.drawable.bg_chip);
+                cb.setSelected(ci == selectedChunkIndex);
+                cb.setFocusable(true);
+                cb.setPadding(dp(12), dp(2), dp(12), dp(2));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
+                clp.setMargins(0, 0, dp(8), 0);
+                cb.setLayoutParams(clp);
+                cb.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        selectedChunkIndex = chunkIdx;
+                        renderEpisodeGrid();
+                    }
+                });
+                episodeChunksContainer.addView(cb);
+            }
+        } else {
+            selectedChunkIndex = 0;
+            if (episodeChunksScroll != null) episodeChunksScroll.setVisibility(View.GONE);
+        }
 
         int cols = 6;
         LinearLayout currentRow = null;
-        for (int i = 0; i < active.episodes.size(); i++) {
-            if (i % cols == 0) {
+        int rowPos = 0;
+        for (int i = sliceStart; i < sliceEnd; i++) {
+            if (rowPos % cols == 0) {
                 currentRow = new LinearLayout(this);
                 currentRow.setOrientation(LinearLayout.HORIZONTAL);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
@@ -717,16 +824,20 @@ public class DetailActivity extends Activity {
                 currentRow.setLayoutParams(rlp);
                 episodeRowsContainer.addView(currentRow);
             }
+            rowPos++;
             final int epIdx = i;
             Models.PlayEpisode ep = active.episodes.get(i);
+            int epNum = Models.PlaySourceResult.extractEpisodeNumber(ep.label);
+            if (epNum <= 0) epNum = i + 1;
+            boolean watched = watchedEpsSet.contains(epNum);
             Button epBtn = new Button(this);
-            epBtn.setText(ep.label);
+            boolean isResumeEp = epIdx == resumeMatchIdx;
+            epBtn.setText((watched && !isResumeEp ? "✓ " : "") + ep.label);
             epBtn.setTextSize(12.5f);
             epBtn.setSingleLine(true);
             epBtn.setTextColor(getResources().getColor(R.color.tv_text));
             epBtn.setBackgroundResource(R.drawable.bg_chip);
             epBtn.setFocusable(true);
-            boolean isResumeEp = epIdx == resumeMatchIdx;
             epBtn.setSelected(isResumeEp);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(36), 1f);
             blp.setMargins(dp(3), 0, dp(3), 0);
@@ -776,6 +887,17 @@ public class DetailActivity extends Activity {
         i.putExtra(PlayerActivity.EXTRA_PROGRESS_KEY, item.progressKey());
         i.putExtra(PlayerActivity.EXTRA_MEDIA_TITLE, item.title);
         i.putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, item.mediaType);
+        i.putExtra(PlayerActivity.EXTRA_COVER, item.cover == null ? "" : item.cover);
+        i.putExtra(PlayerActivity.EXTRA_BGM_ID, item.bgmId);
+        i.putExtra(PlayerActivity.EXTRA_TMDB_ID, item.tmdbId);
+        i.putExtra(PlayerActivity.EXTRA_TMDB_TYPE, item.tmdbType == null ? "" : item.tmdbType);
+        i.putExtra(PlayerActivity.EXTRA_SOURCE_ID, item.sourceId == null ? "" : item.sourceId);
+        i.putExtra(PlayerActivity.EXTRA_TOTAL, item.total);
+        i.putExtra(PlayerActivity.EXTRA_IS_SAVED, item.isSaved);
+        i.putExtra(PlayerActivity.EXTRA_SAVED_ID, item.id == null ? "" : item.id);
+        i.putExtra(PlayerActivity.EXTRA_SAVED_WATCHED, item.watched);
+        i.putExtra(PlayerActivity.EXTRA_SAVED_STATUS, item.status == null ? "" : item.status);
+        i.putIntegerArrayListExtra(PlayerActivity.EXTRA_WATCHED_EPS, new ArrayList<>(watchedEpsSet));
         i.putExtra(PlayerActivity.EXTRA_SOURCE, src);
         i.putExtra(PlayerActivity.EXTRA_EP_INDEX, epIdx);
         i.putExtra(PlayerActivity.EXTRA_RESUME_MS, resumeMs);
@@ -825,6 +947,8 @@ public class DetailActivity extends Activity {
             resumeProgress.epIndex = retEpIdx;
             if (retEpLabel != null) resumeProgress.epLabel = retEpLabel;
             resumeProgress.position = Math.max(0L, retPosMs) / 1000.0;
+            ArrayList<Integer> retWatched = data.getIntegerArrayListExtra(PlayerActivity.EXTRA_RESULT_WATCHED_EPS);
+            if (retWatched != null) watchedEpsSet.addAll(retWatched);
 
             if (retSrcKey != null && !retSrcKey.isEmpty()) {
                 userSelectedSource = true;

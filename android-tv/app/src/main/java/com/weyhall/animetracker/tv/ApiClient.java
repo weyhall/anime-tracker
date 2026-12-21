@@ -476,11 +476,22 @@ public class ApiClient {
     }
 
     public void searchPlaySources(final String kw, final Callback<List<Models.PlaySourceResult>> cb) {
+        searchPlaySources(kw, null, false, cb);
+    }
+
+    public void searchPlaySources(final String kw, final String mediaType, final boolean refresh, final Callback<List<Models.PlaySourceResult>> cb) {
         executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    JSONObject res = executeJson("GET", "/api/play/search?kw=" + encode(kw), null);
+                    StringBuilder path = new StringBuilder("/api/play/search?kw=").append(encode(kw));
+                    if (mediaType != null && !mediaType.trim().isEmpty()) {
+                        path.append("&mediaType=").append(encode(mediaType.trim()));
+                    }
+                    if (refresh) {
+                        path.append("&refresh=1");
+                    }
+                    JSONObject res = executeJson("GET", path.toString(), null);
                     JSONArray arr = res.optJSONArray("results");
                     List<Models.PlaySourceResult> out = new ArrayList<>();
                     if (arr != null) {
@@ -707,7 +718,67 @@ public class ApiClient {
         });
     }
 
+    public void fetchAllPlayProgress(final Callback<List<Models.PlayProgress>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("GET", "/api/play/progress", null);
+                    JSONObject map = res.optJSONObject("items");
+                    List<Models.PlayProgress> list = new ArrayList<>();
+                    if (map != null) {
+                        Iterator<String> keys = map.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            JSONObject obj = map.optJSONObject(k);
+                            Models.PlayProgress p = Models.PlayProgress.fromJson(obj);
+                            if (p != null) {
+                                if (p.key == null || p.key.isEmpty()) p.key = k;
+                                if (p.title != null && !p.title.isEmpty()) {
+                                    list.add(p);
+                                }
+                            }
+                        }
+                    }
+                    Collections.sort(list, new Comparator<Models.PlayProgress>() {
+                        @Override
+                        public int compare(Models.PlayProgress a, Models.PlayProgress b) {
+                            String ta = a.updatedAt == null ? "" : a.updatedAt;
+                            String tb = b.updatedAt == null ? "" : b.updatedAt;
+                            return tb.compareTo(ta);
+                        }
+                    });
+                    postSuccess(cb, list);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void deletePlayProgress(final String key, final Callback<Boolean> cb) {
+        if (key == null || key.trim().isEmpty()) {
+            postSuccess(cb, false);
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    executeJson("DELETE", "/api/play/progress?key=" + encode(key.trim()), null);
+                    postSuccess(cb, true);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
     public void savePlayProgress(final Models.PlayProgress progress) {
+        savePlayProgress(progress, null);
+    }
+
+    public void savePlayProgress(final Models.PlayProgress progress, final Callback<Boolean> cb) {
         if (progress == null || progress.key == null || progress.key.isEmpty()) return;
         executor.execute(new Runnable() {
             @Override
@@ -715,15 +786,191 @@ public class ApiClient {
                 try {
                     JSONObject body = new JSONObject();
                     body.put("key", progress.key);
-                    body.put("title", progress.sourceTitle != null && !progress.sourceTitle.isEmpty() ? progress.sourceTitle : progress.key);
-                    body.put("source", progress.source);
-                    body.put("sourceTitle", progress.sourceTitle);
+                    String title = (progress.title != null && !progress.title.isEmpty())
+                            ? progress.title
+                            : (progress.sourceTitle != null && !progress.sourceTitle.isEmpty() ? progress.sourceTitle : progress.key);
+                    body.put("title", title);
+                    body.put("mediaType", (progress.mediaType != null && !progress.mediaType.isEmpty()) ? progress.mediaType : "anime");
+                    if (progress.cover != null && !progress.cover.isEmpty()) body.put("cover", progress.cover);
+                    body.put("source", progress.source == null ? "" : progress.source);
+                    if (progress.sourceName != null && !progress.sourceName.isEmpty()) body.put("sourceName", progress.sourceName);
+                    body.put("sourceTitle", progress.sourceTitle == null ? title : progress.sourceTitle);
+                    if (progress.sourceId != null && !progress.sourceId.isEmpty()) body.put("sourceId", progress.sourceId);
+                    if (progress.bgmId > 0) body.put("bgmId", progress.bgmId);
+                    if (progress.tmdbId > 0) {
+                        body.put("tmdbId", progress.tmdbId);
+                        if (progress.tmdbType != null && !progress.tmdbType.isEmpty()) {
+                            body.put("tmdbType", progress.tmdbType);
+                        }
+                    }
+                    if (progress.total > 0) body.put("total", progress.total);
                     body.put("epIndex", progress.epIndex);
-                    body.put("epLabel", progress.epLabel);
+                    body.put("epLabel", progress.epLabel == null ? "" : progress.epLabel);
                     body.put("position", progress.position);
                     body.put("duration", progress.duration);
+                    if (progress.watchedEps != null && !progress.watchedEps.isEmpty()) {
+                        JSONArray we = new JSONArray();
+                        for (Integer n : progress.watchedEps) {
+                            if (n != null && n > 0 && n <= 9999) we.put(n);
+                        }
+                        body.put("watchedEps", we);
+                    }
+                    if (progress.skipIntro != null) {
+                        body.put("skipIntro", Math.max(0, Math.min(600, progress.skipIntro)));
+                    }
+                    if (progress.skipOutro != null) {
+                        body.put("skipOutro", Math.max(0, Math.min(600, progress.skipOutro)));
+                    }
                     executeJson("PUT", "/api/play/progress", body);
+                    postSuccess(cb, true);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void requestDevicePairCode(final String serverUrl, final Callback<Models.DevicePairCode> cb) {
+        if (serverUrl != null && !serverUrl.trim().isEmpty()) {
+            setBaseUrl(serverUrl);
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("POST", "/api/auth/device-code", new JSONObject());
+                    Models.DevicePairCode code = Models.DevicePairCode.fromJson(res);
+                    if (code == null) throw new IllegalStateException("生成配对码失败");
+                    postSuccess(cb, code);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void pollDevicePairCode(final String serverUrl, final String token, final Callback<Models.UserInfo> cb) {
+        if (serverUrl != null && !serverUrl.trim().isEmpty()) {
+            setBaseUrl(serverUrl);
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject res = executeJson("GET", "/api/auth/device-poll?token=" + encode(token), null);
+                    String status = res.optString("status", "pending");
+                    if ("approved".equals(status)) {
+                        Models.UserInfo user = Models.UserInfo.fromJson(res.optJSONObject("user"));
+                        if (user == null) throw new IllegalStateException("登录响应异常");
+                        prefs.edit().putString("username", user.username).putString("role", user.role).apply();
+                        postSuccess(cb, user);
+                    } else if ("expired".equals(status)) {
+                        postError(cb, "配对码已过期");
+                    } else {
+                        postSuccess(cb, null);
+                    }
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void pollTvPush(final String sinceId, final Callback<Models.TvPushPayload> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String path = "/api/tv/push" + (sinceId != null && !sinceId.isEmpty() ? "?sinceId=" + encode(sinceId) : "");
+                    JSONObject res = executeJson("GET", path, null);
+                    Models.TvPushPayload push = Models.TvPushPayload.fromJson(res.optJSONObject("push"));
+                    postSuccess(cb, push);
                 } catch (Exception ignored) {
+                    postSuccess(cb, null);
+                }
+            }
+        });
+    }
+
+    public void fetchDanmaku(final String kw, final int epNum, final String epLabel, final Callback<List<Models.DanmakuComment>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String path = "/api/danmaku?kw=" + encode(kw)
+                            + "&ep=" + Math.max(0, epNum)
+                            + "&epLabel=" + encode(epLabel == null ? "" : epLabel);
+                    JSONObject res = executeJson("GET", path, null);
+                    JSONArray arr = res.optJSONArray("comments");
+                    List<Models.DanmakuComment> out = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            Models.DanmakuComment c = Models.DanmakuComment.fromJson(arr.optJSONObject(i), i);
+                            if (c != null) out.add(c);
+                        }
+                    }
+                    postSuccess(cb, out);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void fetchIptvEpg(final String epgUrl, final Callback<Map<String, List<IptvModels.EpgProgram>>> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String path = "/api/iptv/epg";
+                    if (epgUrl != null && !epgUrl.trim().isEmpty()) {
+                        path += "?url=" + encode(epgUrl.trim());
+                    }
+                    JSONObject res = executeJson("GET", path, null);
+                    JSONObject chObj = res.optJSONObject("channels");
+                    Map<String, List<IptvModels.EpgProgram>> map = new HashMap<>();
+                    if (chObj != null) {
+                        Iterator<String> keys = chObj.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            JSONArray arr = chObj.optJSONArray(k);
+                            if (arr == null) continue;
+                            List<IptvModels.EpgProgram> progs = new ArrayList<>();
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject po = arr.optJSONObject(i);
+                                if (po == null) continue;
+                                IptvModels.EpgProgram ep = new IptvModels.EpgProgram();
+                                ep.title = po.optString("title", po.optString("t", ""));
+                                ep.startSec = po.optLong("start", po.optLong("s", 0L));
+                                ep.stopSec = po.optLong("stop", po.optLong("e", 0L));
+                                if (!ep.title.isEmpty() && ep.stopSec > ep.startSec) {
+                                    progs.add(ep);
+                                }
+                            }
+                            if (!progs.isEmpty()) {
+                                map.put(k, progs);
+                            }
+                        }
+                    }
+                    postSuccess(cb, map);
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
+                }
+            }
+        });
+    }
+
+    public void saveIptvEpgUrl(final String epgUrl, final Callback<IptvStore.CloudIptvPayload> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("epgUrl", epgUrl == null ? "" : epgUrl.trim());
+                    JSONObject res = executeJson("PUT", "/api/iptv/sources", body);
+                    postSuccess(cb, parseCloudIptvPayload(res));
+                } catch (Exception e) {
+                    postError(cb, e.getMessage());
                 }
             }
         });
@@ -785,6 +1032,7 @@ public class ApiClient {
         IptvStore.CloudIptvPayload out = new IptvStore.CloudIptvPayload();
         if (res == null) return out;
         out.activeId = res.optString("activeId", "");
+        out.epgUrl = res.optString("epgUrl", "");
         JSONArray arr = res.optJSONArray("sources");
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {

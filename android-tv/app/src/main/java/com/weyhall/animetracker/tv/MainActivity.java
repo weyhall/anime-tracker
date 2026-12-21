@@ -6,9 +6,12 @@ import android.app.Dialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -17,7 +20,9 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -30,11 +35,16 @@ import org.json.JSONArray;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public class MainActivity extends Activity {
+    private static final String NAV_CONTINUE = "continue";
     private static final String NAV_MY_ANIME = "my_anime";
     private static final String NAV_MY_MOVIE = "my_movie";
     private static final String NAV_MY_TV = "my_tv";
@@ -58,6 +68,11 @@ public class MainActivity extends Activity {
     private static final String KEY_DECODER_MODE = "decoder_mode";
     private static final String KEY_SKIP_INTRO_GLOBAL = "skip_intro_global";
     private static final String KEY_SKIP_OUTRO_GLOBAL = "skip_outro_global";
+    private static final String KEY_AD_FILTER = "enable_ad_filter_v1";
+    private static final String KEY_DANMAKU_ENABLED = "danmaku_enabled_v1";
+    private static final String KEY_AUTO_SCROBBLE = "auto_scrobble_v1";
+    private static final String PREF_CONTINUE_COVERS = "tv_continue_cover_cache_v1";
+    private static final long PUSH_POLL_INTERVAL_MS = 8000L;
     private static final int[] SKIP_OPTIONS = new int[]{0, 60, 85, 90, 120};
 
     private ApiClient api;
@@ -95,11 +110,19 @@ public class MainActivity extends Activity {
     private boolean forceRefreshNext = false;
 
     private final List<Models.MediaItem> cachedSavedAll = new ArrayList<>();
+    private final List<Models.PlayProgress> cachedContinueList = new ArrayList<>();
+    private final Set<String> continueCoverTried = new HashSet<>();
     private Models.CalendarPayload cachedCalendar = null;
     private final List<IptvModels.IptvChannel> cachedIptvAll = new ArrayList<>();
+    private Map<String, List<IptvModels.EpgProgram>> cachedEpgMap = new HashMap<>();
     private String selectedIptvGroup = "全部";
     private String lastSearchQuery = "";
     private String lastSearchChannel = "anime";
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private String lastHandledPushId = "";
+    private Runnable pushPollTask;
+    private boolean isResumed = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,7 +152,47 @@ public class MainActivity extends Activity {
             public void onItemClick(Models.MediaItem item) {
                 Intent i = new Intent(MainActivity.this, DetailActivity.class);
                 i.putExtra(DetailActivity.EXTRA_ITEM, item);
+                if (NAV_CONTINUE.equals(currentNav)) {
+                    i.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
+                }
                 startActivity(i);
+            }
+        });
+        posterAdapter.setOnItemLongClickListener(new PosterAdapter.OnItemLongClickListener() {
+            @Override
+            public void onItemLongClick(final Models.MediaItem item) {
+                if (!NAV_CONTINUE.equals(currentNav) || item == null) return;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("移除继续观看")
+                        .setMessage("确定要从「继续观看」中移除《" + item.title + "》吗？")
+                        .setPositiveButton("移除", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                final String key = item.id;
+                                api.deletePlayProgress(key, new ApiClient.Callback<Boolean>() {
+                                    @Override
+                                    public void onSuccess(Boolean result) {
+                                        for (int idx = cachedContinueList.size() - 1; idx >= 0; idx--) {
+                                            Models.PlayProgress p = cachedContinueList.get(idx);
+                                            if (p != null && key != null && key.equals(p.key)) {
+                                                cachedContinueList.remove(idx);
+                                            }
+                                        }
+                                        if (NAV_CONTINUE.equals(currentNav)) {
+                                            renderContinueList();
+                                        }
+                                        Toast.makeText(MainActivity.this, "已移除", Toast.LENGTH_SHORT).show();
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        Toast.makeText(MainActivity.this, "移除失败：" + message, Toast.LENGTH_SHORT).show();
+                                    }
+                                });
+                            }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
             }
         });
         iptvAdapter = new IptvAdapter(TvApp.get().getImageLoader(), new IptvAdapter.OnChannelActionListener() {
@@ -199,13 +262,100 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        isResumed = true;
         updateUserLabel();
-        if (isMyLibraryNav(currentNav)) {
+        if (NAV_CONTINUE.equals(currentNav) || isMyLibraryNav(currentNav)) {
             loadCurrentNav();
         } else if (NAV_IPTV.equals(currentNav) && !cachedIptvAll.isEmpty()) {
             renderIptvGroupsBar();
             applyIptvGroupFilter();
         }
+        startPushPolling();
+    }
+
+    @Override
+    protected void onPause() {
+        isResumed = false;
+        stopPushPolling();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopPushPolling();
+        super.onDestroy();
+    }
+
+    private void startPushPolling() {
+        stopPushPolling();
+        if (!api.isLoggedInHint()) return;
+        pushPollTask = new Runnable() {
+            @Override
+            public void run() {
+                if (!isResumed || !api.isLoggedInHint()) return;
+                api.pollTvPush(lastHandledPushId, new ApiClient.Callback<Models.TvPushPayload>() {
+                    @Override
+                    public void onSuccess(Models.TvPushPayload push) {
+                        if (isResumed && push != null && push.id != null && !push.id.isEmpty()
+                                && !push.id.equals(lastHandledPushId)) {
+                            handleIncomingPush(push);
+                        }
+                        if (isResumed && pushPollTask != null) {
+                            mainHandler.postDelayed(pushPollTask, PUSH_POLL_INTERVAL_MS);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (isResumed && pushPollTask != null) {
+                            mainHandler.postDelayed(pushPollTask, PUSH_POLL_INTERVAL_MS);
+                        }
+                    }
+                });
+            }
+        };
+        mainHandler.postDelayed(pushPollTask, 2000L);
+    }
+
+    private void stopPushPolling() {
+        if (pushPollTask != null) {
+            mainHandler.removeCallbacks(pushPollTask);
+            pushPollTask = null;
+        }
+    }
+
+    private void handleIncomingPush(final Models.TvPushPayload push) {
+        lastHandledPushId = push.id;
+        if ("iptv".equals(push.type)) {
+            String url = push.iptvUrl == null ? "" : push.iptvUrl.trim();
+            if (url.isEmpty()) return;
+            String name = (push.iptvName == null || push.iptvName.trim().isEmpty()) ? "手机推送直播源" : push.iptvName.trim();
+            Toast.makeText(this, "收到手机推送直播源：" + name, Toast.LENGTH_LONG).show();
+            iptvStore.addOrUpdateSource(null, name, url);
+            api.saveIptvSource(null, name, url, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                @Override
+                public void onSuccess(IptvStore.CloudIptvPayload p) {
+                    iptvStore.applyCloudSources(p.sources, p.activeId, p.epgUrl);
+                }
+
+                @Override
+                public void onError(String message) {
+                }
+            });
+            selectedIptvGroup = "全部";
+            currentNav = NAV_IPTV;
+            buildNavRail();
+            switchGridMode(true);
+            loadIptvPlaylistFromActive(true);
+            return;
+        }
+        Models.MediaItem item = push.toMediaItem();
+        if (item.title == null || item.title.isEmpty()) return;
+        Toast.makeText(this, "收到手机推送：" + item.title, Toast.LENGTH_LONG).show();
+        Intent i = new Intent(MainActivity.this, DetailActivity.class);
+        i.putExtra(DetailActivity.EXTRA_ITEM, item);
+        i.putExtra(DetailActivity.EXTRA_AUTO_PLAY, true);
+        startActivity(i);
     }
 
     private void updateUserLabel() {
@@ -313,6 +463,7 @@ public class MainActivity extends Activity {
     private void buildNavRail() {
         navContainer.removeAllViews();
         List<NavEntry> entries = Arrays.asList(
+                new NavEntry(NAV_CONTINUE, "继续观看"),
                 new NavEntry(NAV_DISC_ANIME_HOT, "热门番剧"),
                 new NavEntry(NAV_DISC_MOVIE, "热门电影"),
                 new NavEntry(NAV_DISC_TV, "热门剧集"),
@@ -329,7 +480,7 @@ public class MainActivity extends Activity {
         boolean firstFocusRequested = false;
         for (int idx = 0; idx < entries.size(); idx++) {
             final NavEntry entry = entries.get(idx);
-            if (idx == 4) {
+            if (idx == 5) {
                 View divider = new View(this);
                 divider.setBackgroundColor(dividerColor);
                 LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
@@ -376,6 +527,11 @@ public class MainActivity extends Activity {
         }
         if (NAV_SEARCH.equals(key)) {
             showSearchDialog();
+            return;
+        }
+        if (NAV_CONTINUE.equals(key) && !api.isLoggedInHint()) {
+            Toast.makeText(this, "请先登录查看继续观看", Toast.LENGTH_SHORT).show();
+            showAccountDialog();
             return;
         }
         if ((NAV_MY_ANIME.equals(key) || NAV_MY_MOVIE.equals(key) || NAV_MY_TV.equals(key) || NAV_MY_SHORT.equals(key)) && !api.isLoggedInHint()) {
@@ -435,6 +591,11 @@ public class MainActivity extends Activity {
 
         switchGridMode(false);
 
+        if (NAV_CONTINUE.equals(currentNav)) {
+            loadContinueWatching();
+            return;
+        }
+
         if (isMyLibraryNav(currentNav)) {
             final String mt = NAV_MY_MOVIE.equals(currentNav) ? "movie" : NAV_MY_TV.equals(currentNav) ? "tv" : NAV_MY_SHORT.equals(currentNav) ? "short" : "anime";
             tvPageTitle.setText(NAV_MY_MOVIE.equals(currentNav) ? "我的电影" : NAV_MY_TV.equals(currentNav) ? "我的剧集" : NAV_MY_SHORT.equals(currentNav) ? "我的短剧" : "我的追番");
@@ -491,6 +652,187 @@ public class MainActivity extends Activity {
         }
 
         loadDiscoverCollection(refresh);
+    }
+
+    private void loadContinueWatching() {
+        tvPageTitle.setText("继续观看");
+        filterScroll.setVisibility(View.GONE);
+        tvStatusHint.setVisibility(View.VISIBLE);
+        tvStatusHint.setText("正在同步继续观看进度...");
+        api.fetchAllPlayProgress(new ApiClient.Callback<List<Models.PlayProgress>>() {
+            @Override
+            public void onSuccess(List<Models.PlayProgress> result) {
+                if (!NAV_CONTINUE.equals(currentNav)) return;
+                cachedContinueList.clear();
+                if (result != null) cachedContinueList.addAll(result);
+                enrichContinueFromCacheAndSaved(cachedContinueList);
+                renderContinueList();
+                hydrateMissingContinueCovers(cachedContinueList);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (!NAV_CONTINUE.equals(currentNav)) return;
+                updateUserLabel();
+                tvStatusHint.setVisibility(View.VISIBLE);
+                tvStatusHint.setText("继续观看加载失败：" + message);
+                posterAdapter.submitList(null);
+                if (message != null && (message.contains("未登录") || message.contains("未授权") || message.contains("401"))) {
+                    showAccountDialog();
+                }
+            }
+        });
+    }
+
+    private void renderContinueList() {
+        List<Models.MediaItem> items = new ArrayList<>();
+        for (Models.PlayProgress p : cachedContinueList) {
+            if (p != null) {
+                items.add(p.toMediaItem());
+            }
+        }
+        posterAdapter.submitList(items);
+        if (items.isEmpty()) {
+            tvStatusHint.setVisibility(View.VISIBLE);
+            tvStatusHint.setText("暂无播放记录，点击任意影视开始观看后会出现在这里（长按卡片可移除）");
+        } else {
+            tvStatusHint.setVisibility(View.GONE);
+        }
+    }
+
+    private static String normalizeTitleKey(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.US).replaceAll("[\\s\\p{Punct}（）()【】\\[\\]：:·・—-]+", "");
+    }
+
+    private void saveContinueCoverCache(String key, String cover) {
+        if (key == null || key.isEmpty() || cover == null || cover.trim().isEmpty()) return;
+        getSharedPreferences(PREF_CONTINUE_COVERS, MODE_PRIVATE)
+                .edit().putString(key, cover.trim()).apply();
+    }
+
+    private String readContinueCoverCache(String key) {
+        if (key == null || key.isEmpty()) return "";
+        return getSharedPreferences(PREF_CONTINUE_COVERS, MODE_PRIVATE).getString(key, "");
+    }
+
+    private void enrichContinueFromCacheAndSaved(List<Models.PlayProgress> list) {
+        if (list == null || list.isEmpty()) return;
+        for (Models.PlayProgress p : list) {
+            if (p == null) continue;
+            if (p.cover != null && !p.cover.trim().isEmpty()) {
+                saveContinueCoverCache(p.key, p.cover);
+                continue;
+            }
+            String cached = readContinueCoverCache(p.key);
+            if (!cached.isEmpty()) {
+                p.cover = cached;
+                continue;
+            }
+            String pNorm = normalizeTitleKey(p.title);
+            for (Models.MediaItem m : cachedSavedAll) {
+                if (m == null || m.cover == null || m.cover.trim().isEmpty()) continue;
+                boolean idMatch = (p.bgmId > 0 && m.bgmId == p.bgmId)
+                        || (p.tmdbId > 0 && m.tmdbId == p.tmdbId)
+                        || (p.sourceId != null && !p.sourceId.isEmpty() && p.sourceId.equals(m.sourceId))
+                        || (p.key != null && !p.key.isEmpty() && p.key.equals(m.id));
+                boolean titleMatch = !pNorm.isEmpty() && pNorm.equals(normalizeTitleKey(m.title));
+                if (idMatch || titleMatch) {
+                    p.cover = m.cover.trim();
+                    saveContinueCoverCache(p.key, p.cover);
+                    break;
+                }
+            }
+        }
+    }
+
+    private void hydrateMissingContinueCovers(List<Models.PlayProgress> list) {
+        if (list == null || list.isEmpty()) return;
+        int dispatched = 0;
+        for (final Models.PlayProgress p : list) {
+            if (dispatched >= 6) break;
+            if (p == null || p.key == null || p.key.isEmpty()) continue;
+            if (p.cover != null && !p.cover.trim().isEmpty()) continue;
+            if (continueCoverTried.contains(p.key)) continue;
+            continueCoverTried.add(p.key);
+            dispatched++;
+
+            if (p.tmdbId > 0 || p.bgmId > 0) {
+                final String kind = (p.mediaType != null && !p.mediaType.isEmpty()) ? p.mediaType : "anime";
+                final String dk;
+                if (p.tmdbId > 0) {
+                    String tt = (p.tmdbType != null && !p.tmdbType.isEmpty())
+                            ? p.tmdbType
+                            : ("movie".equals(kind) ? "movie" : "tv");
+                    dk = "tmdb:" + tt + ":" + p.tmdbId;
+                } else {
+                    dk = String.valueOf(p.bgmId);
+                }
+                api.fetchDiscoverDetail(kind, dk, new ApiClient.Callback<Models.MediaItem>() {
+                    @Override
+                    public void onSuccess(Models.MediaItem detail) {
+                        if (detail != null && detail.cover != null && !detail.cover.trim().isEmpty()) {
+                            applyHydratedContinueCover(p, detail.cover.trim());
+                        } else {
+                            hydrateContinueCoverBySearch(p);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        hydrateContinueCoverBySearch(p);
+                    }
+                });
+            } else {
+                hydrateContinueCoverBySearch(p);
+            }
+        }
+    }
+
+    private void hydrateContinueCoverBySearch(final Models.PlayProgress p) {
+        if (p == null || p.title == null || p.title.trim().isEmpty()) return;
+        String mt = (p.mediaType != null && !p.mediaType.isEmpty()) ? p.mediaType : "anime";
+        String kw = Models.PlaySourceResult.cleanSearchKeyword(p.title, "short".equals(mt));
+        if (kw.isEmpty()) return;
+        api.searchMedia(kw, mt, new ApiClient.Callback<List<Models.MediaItem>>() {
+            @Override
+            public void onSuccess(List<Models.MediaItem> results) {
+                if (results == null || results.isEmpty()) return;
+                String targetNorm = normalizeTitleKey(p.title);
+                String picked = "";
+                for (Models.MediaItem m : results) {
+                    if (m == null || m.cover == null || m.cover.trim().isEmpty()) continue;
+                    if (picked.isEmpty()) picked = m.cover.trim();
+                    if (!targetNorm.isEmpty() && targetNorm.equals(normalizeTitleKey(m.title))) {
+                        picked = m.cover.trim();
+                        break;
+                    }
+                }
+                if (!picked.isEmpty()) {
+                    applyHydratedContinueCover(p, picked);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        });
+    }
+
+    private void applyHydratedContinueCover(Models.PlayProgress p, String coverUrl) {
+        if (p == null || coverUrl == null || coverUrl.trim().isEmpty()) return;
+        String clean = coverUrl.trim();
+        p.cover = clean;
+        saveContinueCoverCache(p.key, clean);
+        for (Models.PlayProgress cur : cachedContinueList) {
+            if (cur != null && p.key.equals(cur.key)) {
+                cur.cover = clean;
+            }
+        }
+        if (NAV_CONTINUE.equals(currentNav)) {
+            renderContinueList();
+        }
+        api.savePlayProgress(p);
     }
 
     private void loadDiscoverCollection(boolean refresh) {
@@ -614,18 +956,18 @@ public class MainActivity extends Activity {
                         api.syncIptvSources(merged, wantActive, false, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
                             @Override
                             public void onSuccess(IptvStore.CloudIptvPayload synced) {
-                                iptvStore.applyCloudSources(synced.sources, synced.activeId);
+                                iptvStore.applyCloudSources(synced.sources, synced.activeId, synced.epgUrl);
                                 loadIptvPlaylistFromActive(forceRefresh);
                             }
 
                             @Override
                             public void onError(String message) {
-                                iptvStore.applyCloudSources(merged, wantActive);
+                                iptvStore.applyCloudSources(merged, wantActive, payload.epgUrl);
                                 loadIptvPlaylistFromActive(forceRefresh);
                             }
                         });
                     } else {
-                        iptvStore.applyCloudSources(payload.sources, payload.activeId);
+                        iptvStore.applyCloudSources(payload.sources, payload.activeId, payload.epgUrl);
                         loadIptvPlaylistFromActive(forceRefresh);
                     }
                 }
@@ -672,6 +1014,7 @@ public class MainActivity extends Activity {
                 if (result != null) cachedIptvAll.addAll(result);
                 renderIptvGroupsBar();
                 applyIptvGroupFilter();
+                loadIptvEpgForActive(active);
             }
 
             @Override
@@ -685,21 +1028,57 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void loadIptvEpgForActive(final IptvModels.IptvSource active) {
+        String effectiveEpg = iptvStore.getEpgUrl();
+        if ((effectiveEpg == null || effectiveEpg.trim().isEmpty()) && active != null) {
+            effectiveEpg = iptvStore.getPlaylistEpgUrl(active.id);
+        }
+        if (effectiveEpg == null || effectiveEpg.trim().isEmpty()) {
+            return;
+        }
+        api.fetchIptvEpg(effectiveEpg.trim(), new ApiClient.Callback<Map<String, List<IptvModels.EpgProgram>>>() {
+            @Override
+            public void onSuccess(Map<String, List<IptvModels.EpgProgram>> result) {
+                if (result != null && !result.isEmpty()) {
+                    cachedEpgMap = result;
+                    iptvAdapter.setEpgMap(cachedEpgMap);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        });
+    }
+
     private void renderIptvGroupsBar() {
         filterBar.removeAllViews();
         if (cachedIptvAll.isEmpty()) return;
         filterScroll.setVisibility(View.VISIBLE);
         final Set<String> favs = iptvStore.getFavorites();
+        final List<String> recents = iptvStore.getRecentKeys();
+        final Set<String> recentSet = new HashSet<>(recents);
         int favCount = 0;
+        int recentCount = 0;
         Set<String> groups = new LinkedHashSet<>();
         for (IptvModels.IptvChannel c : cachedIptvAll) {
-            if (favs.contains(c.favKey())) favCount++;
+            String fk = c.favKey();
+            if (favs.contains(fk)) favCount++;
+            if (recentSet.contains(fk)) recentCount++;
             if (c.group != null && !c.group.isEmpty()) groups.add(c.group);
         }
         addFilterChip("全部 (" + cachedIptvAll.size() + ")", "全部".equals(selectedIptvGroup), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 selectedIptvGroup = "全部";
+                renderIptvGroupsBar();
+                applyIptvGroupFilter();
+            }
+        });
+        addFilterChip("🕒 最近观看 (" + recentCount + ")", "最近".equals(selectedIptvGroup), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectedIptvGroup = "最近";
                 renderIptvGroupsBar();
                 applyIptvGroupFilter();
             }
@@ -731,19 +1110,37 @@ public class MainActivity extends Activity {
     private void applyIptvGroupFilter() {
         Set<String> favs = iptvStore.getFavorites();
         List<IptvModels.IptvChannel> filtered = new ArrayList<>();
-        for (IptvModels.IptvChannel c : cachedIptvAll) {
-            if ("全部".equals(selectedIptvGroup)) {
-                filtered.add(c);
-            } else if ("收藏".equals(selectedIptvGroup)) {
-                if (favs.contains(c.favKey())) filtered.add(c);
-            } else if (selectedIptvGroup.equals(c.group)) {
-                filtered.add(c);
+        if ("最近".equals(selectedIptvGroup)) {
+            List<String> recents = iptvStore.getRecentKeys();
+            Map<String, IptvModels.IptvChannel> byKey = new HashMap<>();
+            for (IptvModels.IptvChannel c : cachedIptvAll) {
+                byKey.put(c.favKey(), c);
+            }
+            for (String rk : recents) {
+                IptvModels.IptvChannel hit = byKey.get(rk);
+                if (hit != null) filtered.add(hit);
+            }
+        } else {
+            for (IptvModels.IptvChannel c : cachedIptvAll) {
+                if ("全部".equals(selectedIptvGroup)) {
+                    filtered.add(c);
+                } else if ("收藏".equals(selectedIptvGroup)) {
+                    if (favs.contains(c.favKey())) filtered.add(c);
+                } else if (selectedIptvGroup.equals(c.group)) {
+                    filtered.add(c);
+                }
             }
         }
         iptvAdapter.submitList(filtered, favs);
         if (filtered.isEmpty()) {
             tvStatusHint.setVisibility(View.VISIBLE);
-            tvStatusHint.setText("收藏".equals(selectedIptvGroup) ? "暂无收藏频道，长按频道卡片或播放时按菜单键可收藏" : "该分组暂无频道");
+            if ("最近".equals(selectedIptvGroup)) {
+                tvStatusHint.setText("暂无最近观看记录，点击任意频道开始观看");
+            } else if ("收藏".equals(selectedIptvGroup)) {
+                tvStatusHint.setText("暂无收藏频道，长按频道卡片或播放时按菜单键可收藏");
+            } else {
+                tvStatusHint.setText("该分组暂无频道");
+            }
         } else {
             tvStatusHint.setVisibility(View.GONE);
         }
@@ -756,12 +1153,13 @@ public class MainActivity extends Activity {
             return;
         }
         String activeId = iptvStore.getActiveSourceId();
-        String[] labels = new String[sources.size() + 1];
+        String[] labels = new String[sources.size() + 2];
         for (int i = 0; i < sources.size(); i++) {
             IptvModels.IptvSource s = sources.get(i);
             labels[i] = (s.id.equals(activeId) ? "✓ " : "   ") + s.name + "\n   " + s.url;
         }
         labels[sources.size()] = "+ 添加新直播源";
+        labels[sources.size() + 1] = "配置 EPG 节目单地址";
 
         new AlertDialog.Builder(this)
                 .setTitle("管理 IPTV 直播源（点击切换，可选操作）")
@@ -770,6 +1168,10 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == sources.size()) {
                             showEditIptvSourceDialog(null);
+                            return;
+                        }
+                        if (which == sources.size() + 1) {
+                            showEditEpgUrlDialog();
                             return;
                         }
                         final IptvModels.IptvSource picked = sources.get(which);
@@ -794,7 +1196,7 @@ public class MainActivity extends Activity {
                                                 api.deleteIptvSource(picked.id, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
                                                     @Override
                                                     public void onSuccess(IptvStore.CloudIptvPayload p) {
-                                                        iptvStore.applyCloudSources(p.sources, p.activeId);
+                                                        iptvStore.applyCloudSources(p.sources, p.activeId, p.epgUrl);
                                                         loadIptvPlaylistFromActive(false);
                                                     }
 
@@ -813,6 +1215,45 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void showEditEpgUrlDialog() {
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setHint("https://example.com/epg.xml（留空则自动读取直播源内 url-tvg）");
+        et.setText(iptvStore.getEpgUrl());
+        int pad = dp(16);
+        et.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle("配置 EPG 节目单地址")
+                .setView(et)
+                .setPositiveButton("保存并刷新", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final String url = et.getText().toString().trim();
+                        iptvStore.setEpgUrl(url);
+                        if (api.isLoggedInHint()) {
+                            api.saveIptvEpgUrl(url, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                                @Override
+                                public void onSuccess(IptvStore.CloudIptvPayload p) {
+                                    Toast.makeText(MainActivity.this, "EPG 地址已保存并同步到云端", Toast.LENGTH_SHORT).show();
+                                    loadIptvEpgForActive(iptvStore.getActiveSource());
+                                }
+
+                                @Override
+                                public void onError(String message) {
+                                    Toast.makeText(MainActivity.this, "本地已保存（云同步失败：" + message + "）", Toast.LENGTH_SHORT).show();
+                                    loadIptvEpgForActive(iptvStore.getActiveSource());
+                                }
+                            });
+                        } else {
+                            Toast.makeText(MainActivity.this, "EPG 地址已保存", Toast.LENGTH_SHORT).show();
+                            loadIptvEpgForActive(iptvStore.getActiveSource());
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
                 .show();
     }
 
@@ -846,7 +1287,7 @@ public class MainActivity extends Activity {
                             api.saveIptvSource(editId, name, url, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
                                 @Override
                                 public void onSuccess(IptvStore.CloudIptvPayload p) {
-                                    iptvStore.applyCloudSources(p.sources, p.activeId);
+                                    iptvStore.applyCloudSources(p.sources, p.activeId, p.epgUrl);
                                     Toast.makeText(MainActivity.this, "直播源已保存并同步到账号云端", Toast.LENGTH_SHORT).show();
                                     loadIptvPlaylistFromActive(true);
                                 }
@@ -1274,12 +1715,16 @@ public class MainActivity extends Activity {
         final EditText etUser = view.findViewById(R.id.etUsername);
         final EditText etPwd = view.findViewById(R.id.etPassword);
         final Button btnLoginSync = view.findViewById(R.id.btnLoginSync);
+        Button btnQrLogin = view.findViewById(R.id.btnQrLogin);
         Button btnChangePwd = view.findViewById(R.id.btnChangePassword);
         Button btnLogout = view.findViewById(R.id.btnLogoutAccount);
         final Button btnDecoder = view.findViewById(R.id.btnSettingDecoder);
         final Button btnOverscan = view.findViewById(R.id.btnSettingOverscan);
         final Button btnSkipIntro = view.findViewById(R.id.btnSettingSkipIntro);
         final Button btnSkipOutro = view.findViewById(R.id.btnSettingSkipOutro);
+        final Button btnAdFilter = view.findViewById(R.id.btnSettingAdFilter);
+        final Button btnDanmaku = view.findViewById(R.id.btnSettingDanmaku);
+        final Button btnAutoScrobble = view.findViewById(R.id.btnSettingAutoScrobble);
         Button btnManageIptv = view.findViewById(R.id.btnSettingManageIptv);
         Button btnClearCache = view.findViewById(R.id.btnSettingClearCache);
         TextView tvVersion = view.findViewById(R.id.tvSettingsVersion);
@@ -1317,7 +1762,7 @@ public class MainActivity extends Activity {
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
         btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
         btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-        String verStr = "1.7.0";
+        String verStr = "2.0.0";
         try {
             verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
@@ -1330,6 +1775,12 @@ public class MainActivity extends Activity {
         int curOutro = Math.max(0, vodPrefs.getInt(KEY_SKIP_OUTRO_GLOBAL, 0));
         btnSkipIntro.setText(curIntro > 0 ? "全局跳片头：" + curIntro + "s" : "全局跳片头：关");
         btnSkipOutro.setText(curOutro > 0 ? "全局跳片尾：" + curOutro + "s" : "全局跳片尾：关");
+        boolean curAdFilter = vodPrefs.getBoolean(KEY_AD_FILTER, true);
+        boolean curDanmaku = vodPrefs.getBoolean(KEY_DANMAKU_ENABLED, false);
+        boolean curAutoScrobble = vodPrefs.getBoolean(KEY_AUTO_SCROBBLE, true);
+        btnAdFilter.setText(curAdFilter ? "M3U8 去广告：开" : "M3U8 去广告：关");
+        btnDanmaku.setText(curDanmaku ? "弹幕：开" : "弹幕：关");
+        btnAutoScrobble.setText(curAutoScrobble ? "自动打卡：开" : "自动打卡：关");
 
         btnTestServer.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1372,7 +1823,7 @@ public class MainActivity extends Activity {
                         api.fetchIptvSources(new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
                             @Override
                             public void onSuccess(IptvStore.CloudIptvPayload p) {
-                                iptvStore.applyCloudSources(p.sources, p.activeId);
+                                iptvStore.applyCloudSources(p.sources, p.activeId, p.epgUrl);
                             }
 
                             @Override
@@ -1382,6 +1833,7 @@ public class MainActivity extends Activity {
                         dialog.dismiss();
                         buildNavRail();
                         loadCurrentNav();
+                        startPushPolling();
                     }
 
                     @Override
@@ -1391,6 +1843,13 @@ public class MainActivity extends Activity {
                         Toast.makeText(MainActivity.this, "登录失败：" + message, Toast.LENGTH_LONG).show();
                     }
                 });
+            }
+        });
+
+        btnQrLogin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showQrLoginDialog(etUrl.getText().toString().trim(), dialog);
             }
         });
 
@@ -1407,6 +1866,8 @@ public class MainActivity extends Activity {
                 api.logout(new ApiClient.Callback<Boolean>() {
                     @Override
                     public void onSuccess(Boolean result) {
+                        stopPushPolling();
+                        cachedContinueList.clear();
                         dialog.dismiss();
                         updateUserLabel();
                         currentNav = NAV_DISC_ANIME_HOT;
@@ -1478,6 +1939,33 @@ public class MainActivity extends Activity {
             }
         });
 
+        btnAdFilter.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean next = !vodPrefs.getBoolean(KEY_AD_FILTER, true);
+                vodPrefs.edit().putBoolean(KEY_AD_FILTER, next).apply();
+                btnAdFilter.setText(next ? "M3U8 去广告：开" : "M3U8 去广告：关");
+            }
+        });
+
+        btnDanmaku.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean next = !vodPrefs.getBoolean(KEY_DANMAKU_ENABLED, false);
+                vodPrefs.edit().putBoolean(KEY_DANMAKU_ENABLED, next).apply();
+                btnDanmaku.setText(next ? "弹幕：开" : "弹幕：关");
+            }
+        });
+
+        btnAutoScrobble.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean next = !vodPrefs.getBoolean(KEY_AUTO_SCROBBLE, true);
+                vodPrefs.edit().putBoolean(KEY_AUTO_SCROBBLE, next).apply();
+                btnAutoScrobble.setText(next ? "自动打卡：开" : "自动打卡：关");
+            }
+        });
+
         btnManageIptv.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1503,6 +1991,176 @@ public class MainActivity extends Activity {
         });
 
         dialog.show();
+    }
+
+    private void showQrLoginDialog(final String serverUrl, final Dialog parentSettingsDialog) {
+        final Dialog qrDialog = new Dialog(this, android.R.style.Theme_Holo_Dialog_NoActionBar);
+        qrDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        View view = getLayoutInflater().inflate(R.layout.dialog_qr_login, null);
+        qrDialog.setContentView(view);
+        Window win = qrDialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = win.getAttributes();
+            lp.width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.72f);
+            win.setAttributes(lp);
+        }
+
+        final ImageView ivQr = view.findViewById(R.id.ivQrCode);
+        final ProgressBar pbLoading = view.findViewById(R.id.pbQrLoading);
+        final TextView tvPairCode = view.findViewById(R.id.tvPairCode);
+        final TextView tvStatus = view.findViewById(R.id.tvQrStatus);
+        final Button btnRefresh = view.findViewById(R.id.btnQrRefresh);
+        Button btnClose = view.findViewById(R.id.btnQrClose);
+
+        final boolean[] dismissed = new boolean[]{false};
+        final Runnable[] pollHolder = new Runnable[1];
+        final Runnable[] tickHolder = new Runnable[1];
+        final int[] remainSec = new int[]{0};
+
+        final Runnable stopTimers = new Runnable() {
+            @Override
+            public void run() {
+                if (pollHolder[0] != null) {
+                    mainHandler.removeCallbacks(pollHolder[0]);
+                    pollHolder[0] = null;
+                }
+                if (tickHolder[0] != null) {
+                    mainHandler.removeCallbacks(tickHolder[0]);
+                    tickHolder[0] = null;
+                }
+            }
+        };
+
+        final Runnable requestCode = new Runnable() {
+            @Override
+            public void run() {
+                stopTimers.run();
+                ivQr.setImageBitmap(null);
+                pbLoading.setVisibility(View.VISIBLE);
+                tvPairCode.setText("------");
+                tvStatus.setTextColor(getResources().getColor(R.color.tv_accent));
+                tvStatus.setText("正在生成配对二维码...");
+                btnRefresh.setEnabled(false);
+
+                api.requestDevicePairCode(serverUrl, new ApiClient.Callback<Models.DevicePairCode>() {
+                    @Override
+                    public void onSuccess(final Models.DevicePairCode pair) {
+                        if (dismissed[0]) return;
+                        btnRefresh.setEnabled(true);
+                        pbLoading.setVisibility(View.GONE);
+                        tvPairCode.setText(pair.code);
+                        String qrContent = (pair.pairUrl != null && !pair.pairUrl.isEmpty()) ? pair.pairUrl : pair.code;
+                        Bitmap bmp = QrCodeHelper.createQrBitmap(qrContent, dp(196));
+                        if (bmp != null) {
+                            ivQr.setImageBitmap(bmp);
+                        }
+                        remainSec[0] = Math.max(30, pair.expiresIn);
+                        tvStatus.setText("等待手机扫码授权（剩余 " + remainSec[0] + " 秒）");
+
+                        tickHolder[0] = new Runnable() {
+                            @Override
+                            public void run() {
+                                if (dismissed[0]) return;
+                                remainSec[0] = Math.max(0, remainSec[0] - 1);
+                                if (remainSec[0] <= 0) {
+                                    stopTimers.run();
+                                    tvStatus.setTextColor(getResources().getColor(R.color.tv_red));
+                                    tvStatus.setText("配对码已过期，请点击「刷新二维码」");
+                                    return;
+                                }
+                                tvStatus.setText("等待手机扫码授权（剩余 " + remainSec[0] + " 秒）");
+                                mainHandler.postDelayed(this, 1000L);
+                            }
+                        };
+                        mainHandler.postDelayed(tickHolder[0], 1000L);
+
+                        pollHolder[0] = new Runnable() {
+                            @Override
+                            public void run() {
+                                if (dismissed[0] || remainSec[0] <= 0) return;
+                                api.pollDevicePairCode(serverUrl, pair.token, new ApiClient.Callback<Models.UserInfo>() {
+                                    @Override
+                                    public void onSuccess(Models.UserInfo user) {
+                                        if (dismissed[0]) return;
+                                        if (user != null) {
+                                            stopTimers.run();
+                                            Toast.makeText(MainActivity.this, "扫码登录成功：" + user.username, Toast.LENGTH_SHORT).show();
+                                            updateUserLabel();
+                                            api.fetchIptvSources(new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                                                @Override
+                                                public void onSuccess(IptvStore.CloudIptvPayload p) {
+                                                    iptvStore.applyCloudSources(p.sources, p.activeId, p.epgUrl);
+                                                }
+
+                                                @Override
+                                                public void onError(String message) {
+                                                }
+                                            });
+                                            qrDialog.dismiss();
+                                            if (parentSettingsDialog != null && parentSettingsDialog.isShowing()) {
+                                                parentSettingsDialog.dismiss();
+                                            }
+                                            currentNav = NAV_CONTINUE;
+                                            buildNavRail();
+                                            loadCurrentNav();
+                                            startPushPolling();
+                                        } else if (!dismissed[0] && pollHolder[0] != null) {
+                                            mainHandler.postDelayed(pollHolder[0], 2500L);
+                                        }
+                                    }
+
+                                    @Override
+                                    public void onError(String message) {
+                                        if (dismissed[0]) return;
+                                        if (message != null && message.contains("过期")) {
+                                            stopTimers.run();
+                                            tvStatus.setTextColor(getResources().getColor(R.color.tv_red));
+                                            tvStatus.setText("配对码已过期，请点击「刷新二维码」");
+                                        } else if (pollHolder[0] != null) {
+                                            mainHandler.postDelayed(pollHolder[0], 2500L);
+                                        }
+                                    }
+                                });
+                            }
+                        };
+                        mainHandler.postDelayed(pollHolder[0], 2500L);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (dismissed[0]) return;
+                        btnRefresh.setEnabled(true);
+                        pbLoading.setVisibility(View.GONE);
+                        tvStatus.setTextColor(getResources().getColor(R.color.tv_red));
+                        tvStatus.setText("生成失败：" + (message == null ? "请检查服务器地址" : message));
+                    }
+                });
+            }
+        };
+
+        btnRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestCode.run();
+            }
+        });
+        btnClose.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                qrDialog.dismiss();
+            }
+        });
+        qrDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                dismissed[0] = true;
+                stopTimers.run();
+            }
+        });
+
+        qrDialog.show();
+        requestCode.run();
     }
 
     private int dp(int v) {

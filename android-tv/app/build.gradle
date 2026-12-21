@@ -10,8 +10,8 @@ android {
         applicationId "com.weyhall.animetracker.tv"
         minSdk 21
         targetSdk 34
-        versionCode 14
-        versionName "1.7.0"
+        versionCode 15
+        versionName "2.0.0"
         multiDexEnabled true
 
         ndk {
@@ -94,6 +94,9 @@ dependencies {
     implementation 'com.google.android.exoplayer:exoplayer-core:2.18.7'
     implementation 'com.google.android.exoplayer:exoplayer-hls:2.18.7'
     implementation 'com.google.android.exoplayer:exoplayer-ui:2.18.7'
+
+    // Pure Java QR matrix generator (API 21 compatible, no native libs)
+    implementation 'com.google.zxing:core:3.3.3'
 
     testImplementation 'junit:junit:4.13.2'
 }

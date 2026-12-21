@@ -57,12 +57,28 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     public static final String EXTRA_RESULT_EP_INDEX = "result_ep_index";
     public static final String EXTRA_RESULT_EP_LABEL = "result_ep_label";
     public static final String EXTRA_RESULT_POSITION_MS = "result_position_ms";
+    public static final String EXTRA_RESULT_WATCHED_EPS = "result_watched_eps";
+    public static final String EXTRA_COVER = "media_cover";
+    public static final String EXTRA_BGM_ID = "media_bgm_id";
+    public static final String EXTRA_TMDB_ID = "media_tmdb_id";
+    public static final String EXTRA_TMDB_TYPE = "media_tmdb_type";
+    public static final String EXTRA_SOURCE_ID = "media_source_id";
+    public static final String EXTRA_TOTAL = "media_total";
+    public static final String EXTRA_IS_SAVED = "media_is_saved";
+    public static final String EXTRA_SAVED_ID = "media_saved_id";
+    public static final String EXTRA_SAVED_WATCHED = "media_saved_watched";
+    public static final String EXTRA_SAVED_STATUS = "media_saved_status";
+    public static final String EXTRA_WATCHED_EPS = "media_watched_eps";
 
     private static final String PREF_VOD = "tv_vod_prefs_v1";
     private static final String KEY_DECODER_MODE = "decoder_mode";
     private static final String KEY_PLAYBACK_SPEED = "playback_speed";
     private static final String KEY_SKIP_INTRO_GLOBAL = "skip_intro_global";
     private static final String KEY_SKIP_OUTRO_GLOBAL = "skip_outro_global";
+    private static final String KEY_AD_FILTER = "enable_ad_filter_v1";
+    private static final String KEY_DANMAKU_ENABLED = "danmaku_enabled_v1";
+    private static final String KEY_AUTO_SCROBBLE = "auto_scrobble_v1";
+    private static final int EP_CHUNK_SIZE = 50;
     private static final float[] SPEED_OPTIONS = new float[]{0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
 
     private ApiClient api;
@@ -76,6 +92,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private ExoPlayer player;
     private StyledPlayerView playerView;
+    private DanmakuOverlayView danmakuOverlay;
     private String activeExoFlavor = "";
     private String activeEngine = "";
 
@@ -92,11 +109,31 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private Button btnDrawerSwitchSrc;
     private Button btnDrawerSkipIntro;
     private Button btnDrawerSkipOutro;
+    private Button btnDrawerAdFilter;
+    private Button btnDrawerDanmaku;
+    private View drawerChunkScroll;
+    private LinearLayout drawerChunkBar;
     private LinearLayout drawerEpList;
 
     private String progressKey;
     private String mediaTitle;
     private String mediaType;
+    private String mediaCover = "";
+    private long mediaBgmId = 0L;
+    private long mediaTmdbId = 0L;
+    private String mediaTmdbType = "";
+    private String mediaSourceId = "";
+    private int mediaTotal = 0;
+    private boolean mediaIsSaved = false;
+    private String mediaSavedId = "";
+    private int mediaSavedWatched = 0;
+    private String mediaSavedStatus = "";
+    private final java.util.Set<Integer> watchedEpsSet = new java.util.HashSet<>();
+    private final java.util.Set<Integer> failedSourceIndices = new java.util.HashSet<>();
+    private int drawerChunkIndex = 0;
+    private boolean adToastShownThisEp = false;
+    private boolean scrobbledThisEp = false;
+    private int danmakuLoadSeq = 0;
     private Models.PlaySourceResult playSource;
     private List<Models.PlaySourceResult> allSources;
     private int currentSourceIndex = 0;
@@ -178,6 +215,23 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         progressKey = getIntent().getStringExtra(EXTRA_PROGRESS_KEY);
         mediaTitle = getIntent().getStringExtra(EXTRA_MEDIA_TITLE);
         mediaType = getIntent().getStringExtra(EXTRA_MEDIA_TYPE);
+        mediaCover = getIntent().getStringExtra(EXTRA_COVER);
+        if (mediaCover == null) mediaCover = "";
+        mediaBgmId = getIntent().getLongExtra(EXTRA_BGM_ID, 0L);
+        mediaTmdbId = getIntent().getLongExtra(EXTRA_TMDB_ID, 0L);
+        mediaTmdbType = getIntent().getStringExtra(EXTRA_TMDB_TYPE);
+        if (mediaTmdbType == null) mediaTmdbType = "";
+        mediaSourceId = getIntent().getStringExtra(EXTRA_SOURCE_ID);
+        if (mediaSourceId == null) mediaSourceId = "";
+        mediaTotal = getIntent().getIntExtra(EXTRA_TOTAL, 0);
+        mediaIsSaved = getIntent().getBooleanExtra(EXTRA_IS_SAVED, false);
+        mediaSavedId = getIntent().getStringExtra(EXTRA_SAVED_ID);
+        if (mediaSavedId == null) mediaSavedId = "";
+        mediaSavedWatched = getIntent().getIntExtra(EXTRA_SAVED_WATCHED, 0);
+        mediaSavedStatus = getIntent().getStringExtra(EXTRA_SAVED_STATUS);
+        if (mediaSavedStatus == null) mediaSavedStatus = "";
+        ArrayList<Integer> passedWatched = getIntent().getIntegerArrayListExtra(EXTRA_WATCHED_EPS);
+        if (passedWatched != null) watchedEpsSet.addAll(passedWatched);
         playSource = (Models.PlaySourceResult) getIntent().getSerializableExtra(EXTRA_SOURCE);
         try {
             allSources = (List<Models.PlaySourceResult>) getIntent().getSerializableExtra(EXTRA_ALL_SOURCES);
@@ -193,10 +247,26 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             return;
         }
         if (currentEpIndex < 0 || currentEpIndex >= playSource.episodes.size()) currentEpIndex = 0;
+        drawerChunkIndex = currentEpIndex / EP_CHUNK_SIZE;
 
         systemSurface = findViewById(R.id.vodSystemSurface);
         systemSurface.getHolder().addCallback(this);
         playerView = findViewById(R.id.playerView);
+        danmakuOverlay = findViewById(R.id.danmakuOverlay);
+        if (danmakuOverlay != null) {
+            danmakuOverlay.setTimeProvider(new DanmakuOverlayView.TimeProvider() {
+                @Override
+                public long getPositionMs() {
+                    return getCurrentPlaybackPositionMs();
+                }
+
+                @Override
+                public boolean isPlaying() {
+                    return isCurrentlyPlaying();
+                }
+            });
+            danmakuOverlay.setDanmakuEnabled(isDanmakuEnabled());
+        }
         hudTop = findViewById(R.id.playerHudTop);
         hudBottom = findViewById(R.id.playerHudBottom);
         tvTitle = findViewById(R.id.playerTitle);
@@ -210,6 +280,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         btnDrawerSwitchSrc = findViewById(R.id.vodDrawerSwitchSrcBtn);
         btnDrawerSkipIntro = findViewById(R.id.vodDrawerSkipIntroBtn);
         btnDrawerSkipOutro = findViewById(R.id.vodDrawerSkipOutroBtn);
+        btnDrawerAdFilter = findViewById(R.id.vodDrawerAdFilterBtn);
+        btnDrawerDanmaku = findViewById(R.id.vodDrawerDanmakuBtn);
+        drawerChunkScroll = findViewById(R.id.drawerChunkScroll);
+        drawerChunkBar = findViewById(R.id.drawerChunkBar);
         drawerEpList = findViewById(R.id.drawerEpList);
 
         if (btnDrawerDecoder != null) {
@@ -253,12 +327,97 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             });
         }
+        if (btnDrawerAdFilter != null) {
+            btnDrawerAdFilter.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean next = !isAdFilterEnabled();
+                    vodPrefs.edit().putBoolean(KEY_AD_FILTER, next).apply();
+                    updateEnhancedButtonsLabel();
+                    Toast.makeText(PlayerActivity.this,
+                            next ? "已开启 M3U8 去广告（下集/换源生效）" : "已关闭 M3U8 去广告",
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        if (btnDrawerDanmaku != null) {
+            btnDrawerDanmaku.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean next = !isDanmakuEnabled();
+                    vodPrefs.edit().putBoolean(KEY_DANMAKU_ENABLED, next).apply();
+                    updateEnhancedButtonsLabel();
+                    if (danmakuOverlay != null) danmakuOverlay.setDanmakuEnabled(next);
+                    if (next) {
+                        loadDanmakuForCurrentEpisode();
+                        Toast.makeText(PlayerActivity.this, "弹幕已开启", Toast.LENGTH_SHORT).show();
+                    } else {
+                        if (danmakuOverlay != null) danmakuOverlay.clearComments();
+                        Toast.makeText(PlayerActivity.this, "弹幕已关闭", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
 
         updateDecoderButtonLabel();
         updateSpeedButtonLabel();
         updateSkipButtonsLabel();
+        updateEnhancedButtonsLabel();
         buildDrawer();
         playEpisode(currentEpIndex, pendingSeekMs);
+    }
+
+    private boolean isAdFilterEnabled() {
+        return vodPrefs.getBoolean(KEY_AD_FILTER, true);
+    }
+
+    private boolean isDanmakuEnabled() {
+        return vodPrefs.getBoolean(KEY_DANMAKU_ENABLED, false);
+    }
+
+    private boolean isAutoScrobbleEnabled() {
+        return vodPrefs.getBoolean(KEY_AUTO_SCROBBLE, true);
+    }
+
+    private void updateEnhancedButtonsLabel() {
+        if (btnDrawerAdFilter != null) {
+            boolean on = isAdFilterEnabled();
+            btnDrawerAdFilter.setText(on ? "去广告：开" : "去广告：关");
+            btnDrawerAdFilter.setSelected(on);
+        }
+        if (btnDrawerDanmaku != null) {
+            boolean on = isDanmakuEnabled();
+            btnDrawerDanmaku.setText(on ? "弹幕：开" : "弹幕：关");
+            btnDrawerDanmaku.setSelected(on);
+        }
+    }
+
+    private void loadDanmakuForCurrentEpisode() {
+        if (danmakuOverlay == null) return;
+        if (!isDanmakuEnabled() || !api.isLoggedInHint() || playSource == null || playSource.episodes == null) {
+            danmakuOverlay.clearComments();
+            return;
+        }
+        if (currentEpIndex < 0 || currentEpIndex >= playSource.episodes.size()) return;
+        final Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
+        final int epNum = Models.PlaySourceResult.extractEpisodeNumber(ep.label);
+        final int seq = ++danmakuLoadSeq;
+        danmakuOverlay.clearComments();
+        api.fetchDanmaku(mediaTitle, epNum > 0 ? epNum : (currentEpIndex + 1), ep.label,
+                new ApiClient.Callback<List<Models.DanmakuComment>>() {
+                    @Override
+                    public void onSuccess(List<Models.DanmakuComment> result) {
+                        if (seq != danmakuLoadSeq || !isDanmakuEnabled() || danmakuOverlay == null) return;
+                        danmakuOverlay.setComments(result);
+                        if (result != null && !result.isEmpty()) {
+                            Toast.makeText(PlayerActivity.this, "已加载 " + result.size() + " 条弹幕", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                    }
+                });
     }
 
     private String getDecoderMode() {
@@ -550,6 +709,45 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 Toast.makeText(this, "检测到有声无画（可能为 H.265/HEVC），按 0 键切换解码器或上/下键换源", Toast.LENGTH_LONG).show();
             }
         }
+
+        // 85% 自动打卡（匹配 tvOS / Web）
+        if (isAutoScrobbleEnabled() && !scrobbledThisEp && dur > 60000L && (pos * 100L / dur) >= 85L) {
+            scrobbledThisEp = true;
+            if (mediaIsSaved && !mediaSavedId.isEmpty() && api.isLoggedInHint()) {
+                Models.PlayEpisode ep = (playSource != null && currentEpIndex >= 0 && currentEpIndex < playSource.episodes.size())
+                        ? playSource.episodes.get(currentEpIndex) : null;
+                boolean isMovie = "movie".equals(mediaType);
+                int epNum = isMovie ? 1 : Models.PlaySourceResult.extractEpisodeNumber(ep != null ? ep.label : "");
+                if (epNum <= 0) epNum = currentEpIndex + 1;
+                if (epNum > mediaSavedWatched) {
+                    try {
+                        org.json.JSONObject patch = new org.json.JSONObject();
+                        patch.put("watched", epNum);
+                        String nextStatus = mediaSavedStatus;
+                        if ("想看".equals(mediaSavedStatus)) nextStatus = "在追";
+                        if (mediaTotal > 0 && epNum >= mediaTotal) nextStatus = "已看完";
+                        if (!nextStatus.isEmpty()) patch.put("status", nextStatus);
+                        final int finalEp = epNum;
+                        final String finalStatus = nextStatus;
+                        api.updateSavedItem(mediaSavedId, patch, new ApiClient.Callback<Models.MediaItem>() {
+                            @Override
+                            public void onSuccess(Models.MediaItem updated) {
+                                mediaSavedWatched = finalEp;
+                                mediaSavedStatus = finalStatus;
+                                Toast.makeText(PlayerActivity.this,
+                                        "movie".equals(mediaType) ? "已自动打卡：标为已观看" : "已自动打卡：看到第 " + finalEp + " 集",
+                                        Toast.LENGTH_SHORT).show();
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                            }
+                        });
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
     }
 
     private void cycleDecoderMode() {
@@ -585,7 +783,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             renderersFactory.setMediaCodecSelector(SOFTWARE_PREFERRED_SELECTOR);
         }
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(8000, 25000, 1500, 3000)
+                .setBufferDurationsMs(4000, 15000, 800, 1500)
                 .build();
         player = new ExoPlayer.Builder(this, renderersFactory)
                 .setLoadControl(loadControl)
@@ -625,9 +823,28 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     startEpisodeWithEngine(ep, resumePos, "exo_hw");
                     return;
                 }
+                if (allSources != null && allSources.size() > 1) {
+                    failedSourceIndices.add(currentSourceIndex);
+                    for (int offset = 1; offset < allSources.size(); offset++) {
+                        int cand = (currentSourceIndex + offset) % allSources.size();
+                        if (!failedSourceIndices.contains(cand)) {
+                            String prevLabel = ep != null ? ep.label : "";
+                            long resumePos = Math.max(pendingSeekMs, getCurrentPlaybackPositionMs());
+                            currentSourceIndex = cand;
+                            playSource = allSources.get(cand);
+                            int safeEp = Models.PlaySourceResult.findMatchingEpisodeIndex(
+                                    playSource.episodes, prevLabel, currentEpIndex);
+                            Toast.makeText(PlayerActivity.this,
+                                    "当前线路失败，自动切换至：" + playSource.sourceName,
+                                    Toast.LENGTH_SHORT).show();
+                            playEpisode(safeEp, resumePos);
+                            return;
+                        }
+                    }
+                }
                 tvState.setText("播放出错：" + error.getMessage());
                 showHudBrief(false);
-                Toast.makeText(PlayerActivity.this, "当前播放源失败，按 0 键切解码或 上/下 键换选集", Toast.LENGTH_LONG).show();
+                Toast.makeText(PlayerActivity.this, "所有可用线路均失败，按 0 键切解码或上/下键手动换源", Toast.LENGTH_LONG).show();
             }
         });
     }
@@ -664,20 +881,29 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private void playEpisode(int epIndex, long seekMs) {
         currentEpIndex = epIndex;
+        drawerChunkIndex = Math.max(0, epIndex / EP_CHUNK_SIZE);
         pendingSeekMs = seekMs;
         lastSyncAtMs = System.currentTimeMillis();
         int introSec = getEffectiveSkipSeconds(true);
         introSkippedThisEp = seekMs > 5000L && (introSec <= 0 || seekMs >= introSec * 1000L);
         outroTriggeredThisEp = false;
         hevcWarnedThisEp = false;
+        adToastShownThisEp = false;
+        scrobbledThisEp = false;
         triedSystemFallbackToExo = false;
         triedExoSwFallbackToHw = false;
+        if (playSource.episodes != null && epIndex >= 0 && epIndex < playSource.episodes.size()) {
+            int epNum = Models.PlaySourceResult.extractEpisodeNumber(playSource.episodes.get(epIndex).label);
+            if (epNum <= 0) epNum = epIndex + 1;
+            watchedEpsSet.add(epNum);
+        }
         updateActivityResult();
         syncProgressToServer(true, seekMs);
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
         String engine = resolveEffectiveEngine(ep.url);
         startEpisodeWithEngine(ep, seekMs, engine);
         buildDrawer();
+        loadDanmakuForCurrentEpisode();
     }
 
     private void startEpisodeWithEngine(Models.PlayEpisode ep, long seekMs, String engine) {
@@ -710,7 +936,22 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private void playUrlWithExo(Models.PlayEpisode ep, long seekMs, String flavor) {
         ensureExoPlayer(flavor);
-        DataSource.Factory dsFactory = new OkHttp3DataSource.Factory(api.getPlayHttpClient());
+        OkHttp3DataSource.Factory dsFactory = new OkHttp3DataSource.Factory(api.getPlayHttpClient())
+                .setCleanM3u8Ads(isAdFilterEnabled(), new OkHttp3DataSource.OnAdsRemovedListener() {
+                    @Override
+                    public void onAdsRemoved(final int removedCount) {
+                        if (adToastShownThisEp || removedCount <= 0) return;
+                        adToastShownThisEp = true;
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(PlayerActivity.this,
+                                        "已本地净化 " + removedCount + " 个广告片段",
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    }
+                });
         Uri uri = Uri.parse(ep.url);
         MediaItem exoItem = MediaItem.fromUri(uri);
         MediaSource mediaSource;
@@ -872,14 +1113,61 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         updateDecoderButtonLabel();
         updateSpeedButtonLabel();
         updateSkipButtonsLabel();
+        updateEnhancedButtonsLabel();
         drawerEpList.removeAllViews();
+        if (drawerChunkBar != null) drawerChunkBar.removeAllViews();
+        int totalEps = playSource.episodes.size();
         int dp8 = Math.round(8 * getResources().getDisplayMetrics().density);
         int dp4 = Math.round(4 * getResources().getDisplayMetrics().density);
-        for (int i = 0; i < playSource.episodes.size(); i++) {
+
+        int sliceStart = 0;
+        int sliceEnd = totalEps;
+        if (totalEps > EP_CHUNK_SIZE && drawerChunkScroll != null && drawerChunkBar != null) {
+            int chunkCount = (totalEps + EP_CHUNK_SIZE - 1) / EP_CHUNK_SIZE;
+            if (drawerChunkIndex < 0 || drawerChunkIndex >= chunkCount) {
+                drawerChunkIndex = Math.min(chunkCount - 1, Math.max(0, currentEpIndex / EP_CHUNK_SIZE));
+            }
+            sliceStart = drawerChunkIndex * EP_CHUNK_SIZE;
+            sliceEnd = Math.min(totalEps, sliceStart + EP_CHUNK_SIZE);
+            drawerChunkScroll.setVisibility(View.VISIBLE);
+            for (int ci = 0; ci < chunkCount; ci++) {
+                final int chunkIdx = ci;
+                int cs = ci * EP_CHUNK_SIZE + 1;
+                int ce = Math.min(totalEps, (ci + 1) * EP_CHUNK_SIZE);
+                Button cb = new Button(this);
+                cb.setText(cs + "-" + ce);
+                cb.setTextSize(11.5f);
+                cb.setTextColor(getResources().getColor(R.color.tv_text));
+                cb.setBackgroundResource(R.drawable.bg_chip);
+                cb.setSelected(ci == drawerChunkIndex);
+                cb.setFocusable(true);
+                cb.setPadding(dp8, 0, dp8, 0);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, Math.round(28 * getResources().getDisplayMetrics().density));
+                clp.setMargins(0, 0, dp4, 0);
+                cb.setLayoutParams(clp);
+                cb.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        drawerChunkIndex = chunkIdx;
+                        buildDrawer();
+                    }
+                });
+                drawerChunkBar.addView(cb);
+            }
+        } else if (drawerChunkScroll != null) {
+            drawerChunkScroll.setVisibility(View.GONE);
+        }
+
+        for (int i = sliceStart; i < sliceEnd; i++) {
             final int idx = i;
             Models.PlayEpisode ep = playSource.episodes.get(i);
+            int epNum = Models.PlaySourceResult.extractEpisodeNumber(ep.label);
+            if (epNum <= 0) epNum = i + 1;
+            boolean watched = watchedEpsSet.contains(epNum);
             Button b = new Button(this);
-            b.setText(ep.label + (i == currentEpIndex ? "  (当前)" : ""));
+            String prefix = (watched && i != currentEpIndex) ? "✓ " : "";
+            b.setText(prefix + ep.label + (i == currentEpIndex ? "  (当前)" : ""));
             b.setTextSize(13f);
             b.setTextColor(getResources().getColor(R.color.tv_text));
             b.setBackgroundResource(R.drawable.bg_chip);
@@ -1034,6 +1322,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         res.putExtra(EXTRA_RESULT_EP_INDEX, currentEpIndex);
         res.putExtra(EXTRA_RESULT_EP_LABEL, playSource.episodes.get(currentEpIndex).label);
         res.putExtra(EXTRA_RESULT_POSITION_MS, Math.max(pendingSeekMs, getCurrentPlaybackPositionMs()));
+        res.putIntegerArrayListExtra(EXTRA_RESULT_WATCHED_EPS, new ArrayList<>(watchedEpsSet));
         setResult(RESULT_OK, res);
     }
 
@@ -1058,12 +1347,30 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         long durMs = forceImmediate && explicitPosMs >= 0L ? 0L : getCurrentDurationMs();
         Models.PlayProgress p = new Models.PlayProgress();
         p.key = progressKey;
+        p.title = mediaTitle == null ? "" : mediaTitle;
+        p.mediaType = mediaType == null || mediaType.isEmpty() ? "anime" : mediaType;
+        p.cover = mediaCover == null ? "" : mediaCover;
         p.source = playSource.source;
+        p.sourceName = playSource.sourceName == null ? "" : playSource.sourceName;
         p.sourceTitle = mediaTitle;
+        p.sourceId = mediaSourceId == null ? "" : mediaSourceId;
+        p.bgmId = mediaBgmId;
+        p.tmdbId = mediaTmdbId;
+        p.tmdbType = mediaTmdbType == null ? "" : mediaTmdbType;
+        p.total = mediaTotal;
         p.epIndex = currentEpIndex;
         p.epLabel = ep.label;
         p.position = Math.max(0L, posMs) / 1000.0;
         p.duration = durMs > 0L ? durMs / 1000.0 : 0.0;
+        p.watchedEps = new ArrayList<>(watchedEpsSet);
+        String introKey = showSkipPrefKey(true);
+        if (!introKey.isEmpty() && vodPrefs.contains(introKey)) {
+            p.skipIntro = Math.max(0, vodPrefs.getInt(introKey, 0));
+        }
+        String outroKey = showSkipPrefKey(false);
+        if (!outroKey.isEmpty() && vodPrefs.contains(outroKey)) {
+            p.skipOutro = Math.max(0, vodPrefs.getInt(outroKey, 0));
+        }
         api.savePlayProgress(p);
     }
 
@@ -1097,7 +1404,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             }
             if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_MENU) {
                 episodeDrawer.setVisibility(View.VISIBLE);
-                View target = drawerEpList.getChildAt(Math.min(currentEpIndex, Math.max(0, drawerEpList.getChildCount() - 1)));
+                int localIdx = Math.max(0, currentEpIndex - drawerChunkIndex * EP_CHUNK_SIZE);
+                View target = drawerEpList.getChildAt(Math.min(localIdx, Math.max(0, drawerEpList.getChildCount() - 1)));
                 if (target != null) target.requestFocus();
                 return true;
             }
@@ -1162,6 +1470,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         super.onDestroy();
         handler.removeCallbacks(tickTask);
         handler.removeCallbacks(hideHudTask);
+        if (danmakuOverlay != null) danmakuOverlay.stopLoop();
         releaseExoPlayer();
         releaseSystemPlayer();
     }

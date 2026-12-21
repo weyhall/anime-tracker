@@ -52,4 +52,19 @@ public class IptvParserTest {
         Assert.assertEquals("少儿", list.get(1).group);
         Assert.assertEquals("金鹰卡通", list.get(1).name);
     }
+
+    @Test
+    public void parsesEpgUrlTvgIdAndNormalizesKeys() {
+        String m3u = "#EXTM3U url-tvg=\"https://epg.example.com/epg.xml\"\n"
+                + "#EXTINF:-1 tvg-id=\"CCTV1\" tvg-logo=\"https://example.com/c1.png\" group-title=\"央视\",CCTV-1 综合 HD\n"
+                + "https://live.example.com/cctv1.m3u8\n";
+
+        IptvParser.ParseResult result = IptvParser.parseWithMeta(m3u);
+        Assert.assertEquals("https://epg.example.com/epg.xml", result.epgUrl);
+        Assert.assertEquals(1, result.channels.size());
+        Assert.assertEquals("CCTV1", result.channels.get(0).tvgId);
+
+        Assert.assertEquals("cctv1", IptvModels.normalizeEpgKey("CCTV-1 HD"));
+        Assert.assertEquals("cctv1综合", IptvModels.normalizeEpgKey("CCTV-1 综合 HD"));
+    }
 }

@@ -168,6 +168,22 @@
                 android:visibility="gone" />
 
             <Button
+                android:id="@+id/btnChangeKeyword"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginRight="8dp"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="12dp"
+                android:paddingTop="0dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="0dp"
+                android:text="换词搜源"
+                android:textColor="@color/tv_text"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <Button
                 android:id="@+id/btnRefreshSources"
                 android:layout_width="wrap_content"
                 android:layout_height="30dp"
@@ -193,6 +209,21 @@
 
             <LinearLayout
                 android:id="@+id/sourceTabsContainer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <HorizontalScrollView
+            android:id="@+id/episodeChunksScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/episodeChunksContainer"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal" />

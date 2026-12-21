@@ -40,6 +40,7 @@ public final class IptvModels {
         public String name = "";
         public String group = "默认频道";
         public String logo = "";
+        public String tvgId = "";
         public List<String> urls = new ArrayList<>();
         public String userAgent = "";
         public String referer = "";
@@ -49,5 +50,68 @@ public final class IptvModels {
             String n = name == null ? "" : name.trim().toLowerCase();
             return g + "|" + n;
         }
+    }
+
+    public static class EpgProgram implements Serializable {
+        public String title = "";
+        public long startSec = 0L;
+        public long stopSec = 0L;
+
+        public int progressPercent(long nowSec) {
+            long span = stopSec - startSec;
+            if (span <= 0) return 0;
+            long pct = Math.round(((double) (nowSec - startSec) / (double) span) * 100.0);
+            return (int) Math.max(0L, Math.min(100L, pct));
+        }
+
+        public static String formatTimeHM(long unixSec) {
+            if (unixSec <= 0) return "";
+            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US);
+            return sdf.format(new java.util.Date(unixSec * 1000L));
+        }
+    }
+
+    public static class EpgNowNext {
+        public final EpgProgram current;
+        public final EpgProgram next;
+
+        public EpgNowNext(EpgProgram current, EpgProgram next) {
+            this.current = current;
+            this.next = next;
+        }
+    }
+
+    public static String normalizeEpgKey(String name) {
+        if (name == null) return "";
+        String s = name.toLowerCase(java.util.Locale.US)
+                .replaceAll("[\\s\\-_·・()（）\\[\\]【】+]+", "")
+                .replaceAll("(?i)hd$", "")
+                .trim();
+        return s;
+    }
+
+    public static EpgNowNext lookupEpg(java.util.Map<String, List<EpgProgram>> epgMap, IptvChannel ch) {
+        if (epgMap == null || epgMap.isEmpty() || ch == null) return null;
+        List<EpgProgram> list = null;
+        String k1 = normalizeEpgKey(ch.tvgId);
+        if (!k1.isEmpty() && epgMap.containsKey(k1)) {
+            list = epgMap.get(k1);
+        }
+        if (list == null || list.isEmpty()) {
+            String k2 = normalizeEpgKey(ch.name);
+            if (!k2.isEmpty() && epgMap.containsKey(k2)) {
+                list = epgMap.get(k2);
+            }
+        }
+        if (list == null || list.isEmpty()) return null;
+        long now = System.currentTimeMillis() / 1000L;
+        for (int i = 0; i < list.size(); i++) {
+            EpgProgram p = list.get(i);
+            if (p != null && p.startSec <= now && now < p.stopSec) {
+                EpgProgram next = (i + 1 < list.size()) ? list.get(i + 1) : null;
+                return new EpgNowNext(p, next);
+            }
+        }
+        return null;
     }
 }

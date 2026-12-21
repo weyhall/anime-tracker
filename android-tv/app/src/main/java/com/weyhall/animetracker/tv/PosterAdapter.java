@@ -17,13 +17,22 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.CardVH> {
         void onItemClick(Models.MediaItem item);
     }
 
+    public interface OnItemLongClickListener {
+        void onItemLongClick(Models.MediaItem item);
+    }
+
     private final List<Models.MediaItem> items = new ArrayList<>();
     private final ImageLoader imageLoader;
     private final OnItemClickListener listener;
+    private OnItemLongClickListener longClickListener = null;
 
     public PosterAdapter(ImageLoader imageLoader, OnItemClickListener listener) {
         this.imageLoader = imageLoader;
         this.listener = listener;
+    }
+
+    public void setOnItemLongClickListener(OnItemLongClickListener listener) {
+        this.longClickListener = listener;
     }
 
     public void submitList(List<Models.MediaItem> next) {
@@ -111,6 +120,17 @@ public class PosterAdapter extends RecyclerView.Adapter<PosterAdapter.CardVH> {
             @Override
             public void onClick(View v) {
                 if (listener != null) listener.onItemClick(item);
+            }
+        });
+
+        h.itemView.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (longClickListener != null) {
+                    longClickListener.onItemLongClick(item);
+                    return true;
+                }
+                return false;
             }
         });
     }

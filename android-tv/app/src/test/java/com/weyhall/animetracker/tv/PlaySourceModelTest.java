@@ -150,4 +150,48 @@ public class PlaySourceModelTest {
         Assert.assertEquals("c1", merged.get(0).id);
         Assert.assertEquals("l2", merged.get(1).id);
     }
+
+    @Test
+    public void picksLargestM3u8GroupOverSingleEpisodeTrailerGroup() throws Exception {
+        org.json.JSONArray trailerGroup = new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("label", "预告").put("url", "https://cdn.example.com/trailer.m3u8"));
+        org.json.JSONArray fullGroup = new org.json.JSONArray();
+        for (int i = 1; i <= 24; i++) {
+            fullGroup.put(new org.json.JSONObject()
+                    .put("label", "第" + i + "集")
+                    .put("url", "https://cdn.example.com/ep" + i + ".m3u8"));
+        }
+        org.json.JSONObject srcJson = new org.json.JSONObject()
+                .put("source", "jinying")
+                .put("sourceName", "金鹰资源")
+                .put("title", "测试番剧")
+                .put("groups", new org.json.JSONArray().put(trailerGroup).put(fullGroup));
+
+        Models.PlaySourceResult parsed = Models.PlaySourceResult.fromJson(srcJson);
+        Assert.assertEquals(24, parsed.episodes.size());
+        Assert.assertEquals("第1集", parsed.episodes.get(0).label);
+        Assert.assertEquals("第24集", parsed.episodes.get(23).label);
+    }
+
+    @Test
+    public void buildsSearchCandidateFallbackChain() {
+        List<String> candidates = Models.PlaySourceResult.buildSearchCandidates(
+                "葬送的芙莉莲 第二季（中配版）",
+                "葬送のフリーレン",
+                false,
+                ""
+        );
+        Assert.assertTrue(candidates.size() >= 2);
+        Assert.assertEquals("葬送的芙莉莲", candidates.get(0));
+        Assert.assertTrue(candidates.contains("葬送のフリーレン"));
+
+        List<String> customFirst = Models.PlaySourceResult.buildSearchCandidates(
+                "某个超长副标题：第二部",
+                "",
+                false,
+                "自定义片名"
+        );
+        Assert.assertEquals("自定义片名", customFirst.get(0));
+        Assert.assertTrue(customFirst.contains("某个超长副标题"));
+    }
 }

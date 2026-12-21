@@ -60,6 +60,8 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private TextView tvChannelTitle;
     private TextView tvDecoderBadge;
     private TextView tvLineBadge;
+    private TextView tvEpgNow;
+    private android.widget.ProgressBar pbEpg;
     private TextView tvStatusText;
     private View drawer;
     private Button btnDrawerDecoder;
@@ -67,6 +69,7 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private LinearLayout drawerChannels;
 
     private ArrayList<IptvModels.IptvChannel> channels = new ArrayList<>();
+    private Map<String, List<IptvModels.EpgProgram>> epgMap = new HashMap<>();
     private int currentChannelIdx = 0;
     private int currentUrlIdx = 0;
     private int failedUrlsInChannel = 0;
@@ -145,6 +148,8 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
         tvChannelTitle = findViewById(R.id.iptvChannelTitle);
         tvDecoderBadge = findViewById(R.id.iptvDecoderBadge);
         tvLineBadge = findViewById(R.id.iptvLineBadge);
+        tvEpgNow = findViewById(R.id.iptvEpgNowText);
+        pbEpg = findViewById(R.id.iptvEpgProgress);
         tvStatusText = findViewById(R.id.iptvStatusText);
         drawer = findViewById(R.id.iptvChannelDrawer);
         btnDrawerDecoder = findViewById(R.id.iptvDrawerDecoderBtn);
@@ -159,7 +164,56 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
         });
 
         updateDecoderButtonLabel();
+        loadEpgAsync();
         playChannel(currentChannelIdx, 0);
+    }
+
+    private void loadEpgAsync() {
+        if (!api.isLoggedInHint()) return;
+        String epgUrl = iptvStore.getEpgUrl();
+        if (epgUrl == null || epgUrl.isEmpty()) {
+            IptvModels.IptvSource active = iptvStore.getActiveSource();
+            if (active != null) epgUrl = iptvStore.getPlaylistEpgUrl(active.id);
+        }
+        if (epgUrl == null || epgUrl.isEmpty()) return;
+        api.fetchIptvEpg(epgUrl, new ApiClient.Callback<Map<String, List<IptvModels.EpgProgram>>>() {
+            @Override
+            public void onSuccess(Map<String, List<IptvModels.EpgProgram>> result) {
+                if (result != null && !result.isEmpty()) {
+                    epgMap = result;
+                    if (currentChannelIdx >= 0 && currentChannelIdx < channels.size()) {
+                        updateEpgHud(channels.get(currentChannelIdx));
+                    }
+                    if (drawer.getVisibility() == View.VISIBLE) renderDrawer();
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        });
+    }
+
+    private void updateEpgHud(IptvModels.IptvChannel ch) {
+        if (tvEpgNow == null || pbEpg == null) return;
+        IptvModels.EpgNowNext info = IptvModels.lookupEpg(epgMap, ch);
+        if (info == null || info.current == null) {
+            tvEpgNow.setVisibility(View.GONE);
+            pbEpg.setVisibility(View.GONE);
+            return;
+        }
+        long nowSec = System.currentTimeMillis() / 1000L;
+        StringBuilder sb = new StringBuilder();
+        sb.append("正在播：").append(info.current.title)
+                .append(" (").append(IptvModels.EpgProgram.formatTimeHM(info.current.startSec))
+                .append("-").append(IptvModels.EpgProgram.formatTimeHM(info.current.stopSec)).append(")");
+        if (info.next != null && info.next.title != null && !info.next.title.isEmpty()) {
+            sb.append("   |   即将播：").append(info.next.title);
+        }
+        tvEpgNow.setText(sb.toString());
+        tvEpgNow.setVisibility(View.VISIBLE);
+        pbEpg.setProgress(info.current.progressPercent(nowSec));
+        pbEpg.setVisibility(View.VISIBLE);
     }
 
     private String resolveEffectiveEngine(String streamUrl) {
@@ -289,6 +343,7 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private void playChannel(int idx, int urlIdx) {
         currentChannelIdx = ((idx % channels.size()) + channels.size()) % channels.size();
         failedUrlsInChannel = 0;
+        iptvStore.recordRecentChannel(channels.get(currentChannelIdx));
         playLine(urlIdx);
     }
 
@@ -318,6 +373,7 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
         tvChannelTitle.setText((fav ? "★ " : "") + (currentChannelIdx + 1) + ". " + ch.name + "  (" + ch.group + ")");
         tvDecoderBadge.setText(engineShortLabel(engine));
         tvLineBadge.setText("线路 " + (currentUrlIdx + 1) + "/" + totalLines);
+        updateEpgHud(ch);
         tvStatusText.setText("正在连接直播流...");
         showHudBrief(false);
 
@@ -559,7 +615,10 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
             if (!"全部".equals(selectedDrawerGroup) && !selectedDrawerGroup.equals(c.group)) continue;
             Button cb = new Button(this);
             String star = iptvStore.isFavorite(c) ? "★ " : "";
-            cb.setText(star + (i + 1) + ". " + c.name);
+            IptvModels.EpgNowNext epg = IptvModels.lookupEpg(epgMap, c);
+            String epgSuffix = (epg != null && epg.current != null && !epg.current.title.isEmpty())
+                    ? " · " + epg.current.title : "";
+            cb.setText(star + (i + 1) + ". " + c.name + epgSuffix);
             cb.setTextSize(13f);
             cb.setSingleLine(true);
             cb.setTextColor(getResources().getColor(R.color.tv_text));
