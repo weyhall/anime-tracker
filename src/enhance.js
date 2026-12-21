@@ -560,20 +560,35 @@ function generatePairCode() {
 
 async function kvPutShort(env, key, valueObj, ttlSec) {
   const raw = JSON.stringify(valueObj);
-  if (env?.ANIME_KV) {
-    await env.ANIME_KV.put(key, raw, { expirationTtl: ttlSec });
-    return;
-  }
+  // Prefer strongly consistent D1 over KV so QR pairing & TV push never hit KV's 60s edge read cache.
   if (env?.DB) {
     await env.DB.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)")
       .bind(key, raw)
       .run();
     return;
   }
+  if (env?.ANIME_KV) {
+    await env.ANIME_KV.put(key, raw, { expirationTtl: ttlSec });
+    return;
+  }
   throw new Error("未绑定存储服务");
 }
 
 async function kvGetShort(env, key) {
+  if (env?.DB) {
+    const row = await env.DB.prepare("SELECT value FROM app_config WHERE key = ?").bind(key).first();
+    if (!row?.value) return null;
+    try {
+      const val = JSON.parse(row.value);
+      if (val?.exp && Date.now() > val.exp) {
+        await env.DB.prepare("DELETE FROM app_config WHERE key = ?").bind(key).run().catch(() => {});
+        return null;
+      }
+      return val;
+    } catch {
+      return null;
+    }
+  }
   if (env?.ANIME_KV) {
     const val = await env.ANIME_KV.get(key, "json");
     if (val && typeof val === "object") {
@@ -582,27 +597,16 @@ async function kvGetShort(env, key) {
     }
     return null;
   }
-  if (env?.DB) {
-    const row = await env.DB.prepare("SELECT value FROM app_config WHERE key = ?").bind(key).first();
-    if (!row?.value) return null;
-    try {
-      const val = JSON.parse(row.value);
-      if (val?.exp && Date.now() > val.exp) return null;
-      return val;
-    } catch {
-      return null;
-    }
-  }
   return null;
 }
 
 async function kvDelShort(env, key) {
-  if (env?.ANIME_KV) {
-    await env.ANIME_KV.delete(key).catch(() => {});
-    return;
-  }
   if (env?.DB) {
     await env.DB.prepare("DELETE FROM app_config WHERE key = ?").bind(key).run().catch(() => {});
+    return;
+  }
+  if (env?.ANIME_KV) {
+    await env.ANIME_KV.delete(key).catch(() => {});
   }
 }
 

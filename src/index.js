@@ -484,7 +484,10 @@ async function handleRequest(request, env, ctx) {
     if (pathname === "/api/auth/device-code" && method === "POST") {
       try {
         const pair = await createDevicePairCode(env, url.origin);
-        return jsonResponse(pair, 200, { "Cache-Control": "no-store" });
+        return jsonResponse(pair, 200, {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          Pragma: "no-cache",
+        });
       } catch (err) {
         return jsonResponse({ error: err?.message || "生成配对码失败" }, 500);
       }
@@ -502,10 +505,17 @@ async function handleRequest(request, env, ctx) {
         return jsonResponse(
           { status: "approved", user: { uid: poll.user.uid, username: poll.user.username, role: poll.user.role } },
           200,
-          { "Set-Cookie": buildSessionCookie(sessionToken, request), "Cache-Control": "no-store" }
+          {
+            "Set-Cookie": buildSessionCookie(sessionToken, request),
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            Pragma: "no-cache",
+          }
         );
       }
-      return jsonResponse({ status: poll.status || "pending" }, 200, { "Cache-Control": "no-store" });
+      return jsonResponse({ status: poll.status || "pending" }, 200, {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        Pragma: "no-cache",
+      });
     }
 
     if (pathname === "/api/logout" && method === "POST") {
@@ -1304,7 +1314,10 @@ async function handleRequest(request, env, ctx) {
       if (pathname === "/api/tv/push" && method === "GET") {
         const sinceId = (url.searchParams.get("sinceId") || "").trim();
         const push = await consumeTvPushPayload(env, user.uid, sinceId);
-        return jsonResponse({ push: push || null }, 200, { "Cache-Control": "no-store" });
+        return jsonResponse({ push: push || null }, 200, {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          Pragma: "no-cache",
+        });
       }
 
       if (pathname === "/api/iptv/epg" && method === "GET") {
