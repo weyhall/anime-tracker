@@ -352,6 +352,30 @@ public final class Models {
             return Integer.compare(la, lb);
         }
 
+        public static List<PlayEpisode> selectBestEpisodeGroup(List<List<PlayEpisode>> groups) {
+            List<PlayEpisode> bestM3u8 = new ArrayList<>();
+            List<PlayEpisode> bestAny = new ArrayList<>();
+            if (groups != null) {
+                for (List<PlayEpisode> parsed : groups) {
+                    if (parsed == null || parsed.isEmpty()) continue;
+                    int m3u8Count = 0;
+                    for (PlayEpisode ep : parsed) {
+                        if (ep != null && ep.url != null
+                                && ep.url.toLowerCase(java.util.Locale.US).contains(".m3u8")) {
+                            m3u8Count++;
+                        }
+                    }
+                    if (m3u8Count > 0 && parsed.size() > bestM3u8.size()) {
+                        bestM3u8 = parsed;
+                    }
+                    if (parsed.size() > bestAny.size()) {
+                        bestAny = parsed;
+                    }
+                }
+            }
+            return !bestM3u8.isEmpty() ? bestM3u8 : bestAny;
+        }
+
         public static PlaySourceResult fromJson(JSONObject o) {
             PlaySourceResult r = new PlaySourceResult();
             r.source = o.optString("source", "");
@@ -363,14 +387,12 @@ public final class Models {
             r.globalCdn = o.optBoolean("globalCdn", false);
             r.score = o.optInt("score", 0);
             JSONArray groups = o.optJSONArray("groups");
-            List<PlayEpisode> bestM3u8 = new ArrayList<>();
-            List<PlayEpisode> bestAny = new ArrayList<>();
+            List<List<PlayEpisode>> candidateGroups = new ArrayList<>();
             if (groups != null) {
                 for (int i = 0; i < groups.length(); i++) {
                     JSONArray arr = groups.optJSONArray(i);
                     if (arr == null || arr.length() == 0) continue;
                     List<PlayEpisode> parsed = new ArrayList<>();
-                    int m3u8Count = 0;
                     for (int j = 0; j < arr.length(); j++) {
                         JSONObject epObj = arr.optJSONObject(j);
                         if (epObj == null) continue;
@@ -379,20 +401,14 @@ public final class Models {
                         PlayEpisode ep = new PlayEpisode();
                         ep.label = epObj.optString("label", "第" + (j + 1) + "集");
                         ep.url = url;
-                        if (url.toLowerCase(java.util.Locale.US).contains(".m3u8")) m3u8Count++;
                         parsed.add(ep);
                     }
                     if (!parsed.isEmpty()) {
-                        if (m3u8Count > 0 && parsed.size() > bestM3u8.size()) {
-                            bestM3u8 = parsed;
-                        }
-                        if (parsed.size() > bestAny.size()) {
-                            bestAny = parsed;
-                        }
+                        candidateGroups.add(parsed);
                     }
                 }
             }
-            r.episodes = !bestM3u8.isEmpty() ? bestM3u8 : bestAny;
+            r.episodes = selectBestEpisodeGroup(candidateGroups);
             return r;
         }
 

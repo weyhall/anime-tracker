@@ -152,25 +152,37 @@ public class PlaySourceModelTest {
     }
 
     @Test
-    public void picksLargestM3u8GroupOverSingleEpisodeTrailerGroup() throws Exception {
-        org.json.JSONArray trailerGroup = new org.json.JSONArray()
-                .put(new org.json.JSONObject().put("label", "预告").put("url", "https://cdn.example.com/trailer.m3u8"));
-        org.json.JSONArray fullGroup = new org.json.JSONArray();
-        for (int i = 1; i <= 24; i++) {
-            fullGroup.put(new org.json.JSONObject()
-                    .put("label", "第" + i + "集")
-                    .put("url", "https://cdn.example.com/ep" + i + ".m3u8"));
-        }
-        org.json.JSONObject srcJson = new org.json.JSONObject()
-                .put("source", "jinying")
-                .put("sourceName", "金鹰资源")
-                .put("title", "测试番剧")
-                .put("groups", new org.json.JSONArray().put(trailerGroup).put(fullGroup));
+    public void picksLargestM3u8GroupOverSingleEpisodeTrailerGroup() {
+        Models.PlayEpisode trailer = new Models.PlayEpisode();
+        trailer.label = "预告";
+        trailer.url = "https://cdn.example.com/trailer.m3u8";
+        List<Models.PlayEpisode> trailerGroup = Collections.singletonList(trailer);
 
-        Models.PlaySourceResult parsed = Models.PlaySourceResult.fromJson(srcJson);
-        Assert.assertEquals(24, parsed.episodes.size());
-        Assert.assertEquals("第1集", parsed.episodes.get(0).label);
-        Assert.assertEquals("第24集", parsed.episodes.get(23).label);
+        List<Models.PlayEpisode> fullGroup = new java.util.ArrayList<>();
+        for (int i = 1; i <= 24; i++) {
+            Models.PlayEpisode ep = new Models.PlayEpisode();
+            ep.label = "第" + i + "集";
+            ep.url = "https://cdn.example.com/ep" + i + ".m3u8";
+            fullGroup.add(ep);
+        }
+
+        List<Models.PlayEpisode> nonM3u8Group = new java.util.ArrayList<>();
+        for (int i = 1; i <= 30; i++) {
+            Models.PlayEpisode ep = new Models.PlayEpisode();
+            ep.label = "第" + i + "集";
+            ep.url = "https://cdn.example.com/share/" + i;
+            nonM3u8Group.add(ep);
+        }
+
+        List<Models.PlayEpisode> picked = Models.PlaySourceResult.selectBestEpisodeGroup(
+                Arrays.asList(trailerGroup, nonM3u8Group, fullGroup));
+        Assert.assertEquals(24, picked.size());
+        Assert.assertEquals("第1集", picked.get(0).label);
+        Assert.assertEquals("第24集", picked.get(23).label);
+
+        List<Models.PlayEpisode> fallback = Models.PlaySourceResult.selectBestEpisodeGroup(
+                Collections.singletonList(nonM3u8Group));
+        Assert.assertEquals(30, fallback.size());
     }
 
     @Test
