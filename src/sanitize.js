@@ -427,8 +427,8 @@ export function sanitizeProgressRecord(raw) {
     position: clampNum(raw.position, 0, 86400),
     duration: clampNum(raw.duration, 0, 86400),
     watchedEps,
-    skipIntro: sanitizeInt(raw.skipIntro, 0, 0, 600),
-    skipOutro: sanitizeInt(raw.skipOutro, 0, 0, 600),
+    ...(raw.skipIntro !== undefined ? { skipIntro: sanitizeInt(raw.skipIntro, 0, 0, 600) } : {}),
+    ...(raw.skipOutro !== undefined ? { skipOutro: sanitizeInt(raw.skipOutro, 0, 0, 600) } : {}),
     updatedAt: new Date().toISOString(),
   };
 }

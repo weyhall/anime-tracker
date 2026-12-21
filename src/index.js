@@ -47,6 +47,7 @@ import {
   consumeInviteAtomic,
   countAnimeItems,
   deleteAnimeItem,
+  deletePlayProgressRecord,
   deleteUserAndData,
   getAuthenticatedUser,
   getMaxUserItems,
@@ -144,7 +145,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261220-20";
+const ASSET_VER = "20261221-21";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1253,7 +1254,7 @@ async function handleRequest(request, env, ctx) {
               "User-Agent": "Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) YunzhongTV/2.0",
               Accept: "application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*",
             },
-            signal: AbortSignal.timeout(12000),
+            signal: AbortSignal.timeout(6500),
           });
           if (!res.ok) return jsonResponse({ error: `上游播放列表异常 (${res.status})` }, 502);
           const rawText = await res.text();
@@ -1265,6 +1266,7 @@ async function handleRequest(request, env, ctx) {
               "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
               "Cache-Control": "private, max-age=120",
               "X-Ad-Segments-Removed": String(cleaned.removedSegments || 0),
+              "Access-Control-Expose-Headers": "X-Ad-Segments-Removed",
               ...SECURITY_HEADERS,
             },
           });
@@ -1454,33 +1456,36 @@ async function handleRequest(request, env, ctx) {
 
       if (pathname === "/api/iptv/sources" && method === "PUT") {
         const body = await parseJsonBody(request);
-        if (!body || !Array.isArray(body.sources)) {
+        if (!body || (!Array.isArray(body.sources) && typeof body.epgUrl !== "string")) {
           return jsonResponse({ error: "无效的直播源列表" }, 400);
         }
-        const validated = [];
-        for (const item of body.sources.slice(0, 30)) {
-          if (!item || typeof item !== "object") continue;
-          const urlCheck = validateExternalHttpUrl(item.url);
-          if (!urlCheck.ok) {
-            return jsonResponse({ error: `无效的直播源地址 (${String(item.url || "")})：${urlCheck.error}` }, 400);
-          }
-          validated.push({
-            id: typeof item.id === "string" ? item.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) : "",
-            name: sanitizeText(item.name || "自定义直播源", 40) || "自定义直播源",
-            url: urlCheck.url,
-            enabled: item.enabled !== false,
-            createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
-          });
-        }
         const cur = await readUserIptvSources(env, user.uid);
-        let merged = validated;
-        if (body.merge === true) {
-          const seen = new Set(cur.sources.map((s) => s.url.toLowerCase()));
-          merged = [...cur.sources];
-          for (const s of validated) {
-            if (!seen.has(s.url.toLowerCase())) {
-              seen.add(s.url.toLowerCase());
-              merged.push(s);
+        let merged = cur.sources;
+        if (Array.isArray(body.sources)) {
+          const validated = [];
+          for (const item of body.sources.slice(0, 30)) {
+            if (!item || typeof item !== "object") continue;
+            const urlCheck = validateExternalHttpUrl(item.url);
+            if (!urlCheck.ok) {
+              return jsonResponse({ error: `无效的直播源地址 (${String(item.url || "")})：${urlCheck.error}` }, 400);
+            }
+            validated.push({
+              id: typeof item.id === "string" ? item.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) : "",
+              name: sanitizeText(item.name || "自定义直播源", 40) || "自定义直播源",
+              url: urlCheck.url,
+              enabled: item.enabled !== false,
+              createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+            });
+          }
+          merged = validated;
+          if (body.merge === true) {
+            const seen = new Set(cur.sources.map((s) => s.url.toLowerCase()));
+            merged = [...cur.sources];
+            for (const s of validated) {
+              if (!seen.has(s.url.toLowerCase())) {
+                seen.add(s.url.toLowerCase());
+                merged.push(s);
+              }
             }
           }
         }
@@ -2319,6 +2324,21 @@ async function handleRequest(request, env, ctx) {
         try {
           const saved = await upsertPlayProgressRecord(env, user, rec);
           return jsonResponse({ ok: true, record: saved || rec }, 200, { "Cache-Control": "no-store" });
+        } catch (err) {
+          return jsonResponse({ error: err.message }, 500);
+        }
+      }
+
+      if (pathname === "/api/play/progress" && method === "DELETE") {
+        let key = (url.searchParams.get("key") || "").trim();
+        if (!key) {
+          const body = await parseJsonBody(request).catch(() => null);
+          key = String(body?.key || "").trim();
+        }
+        if (!key) return jsonResponse({ error: "缺少必填参数 key" }, 400);
+        try {
+          await deletePlayProgressRecord(env, user, key);
+          return jsonResponse({ ok: true, key }, 200, { "Cache-Control": "no-store" });
         } catch (err) {
           return jsonResponse({ error: err.message }, 500);
         }

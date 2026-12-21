@@ -1052,8 +1052,8 @@ export async function upsertPlayProgressRecord(env, user, rec) {
       tmdbType: rec.tmdbType || prev.tmdbType || "",
       total: rec.total > 0 ? rec.total : (Number(prev.total) || 0),
       watchedEps: mergedWatched,
-      skipIntro: rec.skipIntro !== undefined && rec.skipIntro > 0 ? rec.skipIntro : (Number(prev.skipIntro) || 0),
-      skipOutro: rec.skipOutro !== undefined && rec.skipOutro > 0 ? rec.skipOutro : (Number(prev.skipOutro) || 0),
+      skipIntro: rec.skipIntro !== undefined ? rec.skipIntro : (Number(prev.skipIntro) || 0),
+      skipOutro: rec.skipOutro !== undefined ? rec.skipOutro : (Number(prev.skipOutro) || 0),
       updatedAt: rec.updatedAt || new Date().toISOString(),
     };
   };
@@ -1088,6 +1088,23 @@ export async function upsertPlayProgressRecord(env, user, rec) {
   }
   await writePlayProgress(env, user, map);
   return merged;
+}
+
+export async function deletePlayProgressRecord(env, user, key) {
+  const cleanKey = String(key || "").trim().slice(0, 160);
+  if (!cleanKey) return false;
+  if (env && env.DB) {
+    await env.DB.prepare("DELETE FROM play_progress WHERE uid = ? AND key = ?")
+      .bind(user.uid, cleanKey)
+      .run();
+    return true;
+  }
+  const map = await readPlayProgress(env, user);
+  if (Object.prototype.hasOwnProperty.call(map, cleanKey)) {
+    delete map[cleanKey];
+    await writePlayProgress(env, user, map);
+  }
+  return true;
 }
 
 /* ---------------- User Integrations & Tokens ---------------- */

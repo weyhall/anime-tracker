@@ -118,6 +118,10 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <span>白鸟社动漫源</span>
               <span id="bnsMenuBadge" class="bns-menu-badge">未登录</span>
             </button>
+            <button type="button" id="openPairPageBtn" class="dropdown-item">
+              <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+              <span>电视扫码配对</span>
+            </button>
             <button type="button" id="installAppBtn" class="dropdown-item hidden">
               <svg class="ico" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
               <span>安装到桌面 App</span>
@@ -169,6 +173,17 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <button type="button" class="subview-tab active" data-subview="mine" id="mineSubTabLabel">我的追番 (0)</button>
       </div>
     </nav>
+
+    <!-- 继续观看（跨设备云端续播，含海报与进度条） -->
+    <section id="continueWatchingSection" class="continue-section hidden" aria-label="继续观看">
+      <div class="continue-head">
+        <div class="continue-title-wrap">
+          <h2>继续观看</h2>
+          <span id="continueWatchingCount" class="continue-count"></span>
+        </div>
+      </div>
+      <div id="continueWatchingRail" class="continue-rail"></div>
+    </section>
 
     <!-- 最新动漫 / 电影 / 电视剧榜单视图 -->
     <div id="discoverView" class="hidden">
@@ -253,6 +268,10 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
             <input id="iptvSrcUrlInput" type="url" placeholder="粘贴 M3U / M3U8 / #genre# TXT 订阅链接（https://... 或 http://...）" maxlength="1000" required />
             <button type="submit" id="iptvAddSrcBtn" class="primary">保存并云同步</button>
           </form>
+          <form id="iptvEpgForm" class="iptv-epg-form">
+            <input id="iptvEpgUrlInput" type="url" placeholder="XMLTV EPG 节目单链接（可选，如 https://.../epg.xml，跨端同步到 iOS / Apple TV）" maxlength="1000" />
+            <button type="submit" id="iptvSaveEpgBtn">保存 EPG</button>
+          </form>
           <div id="iptvSourcesList" class="iptv-src-pills"></div>
         </div>
 
@@ -262,8 +281,10 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <div class="iptv-now-info">
                 <h3 id="iptvNowTitle">请先从右侧选择频道</h3>
                 <span id="iptvNowGroup" class="iptv-now-group"></span>
+                <div id="iptvEpgNowBar" class="iptv-epg-now hidden"></div>
               </div>
               <div class="iptv-stage-actions">
+                <button type="button" id="iptvFavChannelBtn" class="hidden" title="收藏/取消收藏当前频道">☆ 收藏</button>
                 <button type="button" id="iptvReloadStreamBtn" class="hidden">重新加载</button>
                 <button type="button" id="iptvCopyStreamBtn" class="hidden">复制流地址</button>
               </div>
@@ -405,6 +426,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <span id="dplayerFsSub" class="dplayer-fs-sub"></span>
             </div>
             <div id="dplayerSeekHud" class="dplayer-seek-hud hidden" aria-hidden="true"></div>
+            <div id="dplayerSpeedBadge" class="dplayer-speed-badge hidden" aria-hidden="true">⏩ 2.0x 快进中</div>
             <div id="dplayerStageToast" class="dplayer-stage-toast hidden" aria-hidden="true"></div>
             <button type="button" id="dplayerFsBtn" class="dplayer-fs-btn" aria-label="全屏播放">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -432,6 +454,8 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <div class="dplayer-tool-group">
                 <button type="button" id="dplayerPrevBtn" class="dplayer-tool-btn" title="上一集">上一集</button>
                 <button type="button" id="dplayerNextBtn" class="dplayer-tool-btn" title="下一集 (N)">下一集</button>
+                <button type="button" id="dplayerBack10Btn" class="dplayer-tool-btn" title="快退 10 秒 (← / J)">↺ 10s</button>
+                <button type="button" id="dplayerFwd10Btn" class="dplayer-tool-btn" title="快进 10 秒 (→ / L)">10s ↻</button>
                 <div id="dplayerSpeedGroup" class="dplayer-speed-group" aria-label="播放倍速">
                   <button type="button" class="dplayer-speed-btn" data-rate="0.75">0.75x</button>
                   <button type="button" class="dplayer-speed-btn active" data-rate="1">1x</button>
@@ -444,7 +468,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <div class="dplayer-tool-group">
                 <button type="button" id="dplayerBnsLoginBtn" class="dplayer-tool-btn hidden" title="登录白鸟社账号以播放白鸟社动漫源">白鸟社登录</button>
                 <a id="dplayerBnsWebLink" class="dplayer-tool-btn hidden" href="https://bainiaoshe.com/#/anime" target="_blank" rel="noopener noreferrer" title="在白鸟社网页版查看或播放">白鸟社 ↗</a>
-                <button type="button" id="dplayerAdFilterBtn" class="dplayer-tool-btn active" title="服务端自动剔除 M3U8 插播广告切片">去广告</button>
+                <button type="button" id="dplayerAdFilterBtn" class="dplayer-tool-btn active" title="优先本地极速净化 M3U8 广告切片，失败自动回退服务端">去广告</button>
                 <button type="button" id="dplayerDanmakuBtn" class="dplayer-tool-btn" title="开启/关闭弹幕">弹幕</button>
                 <button type="button" id="dplayerSkipBtn" class="dplayer-tool-btn" title="设置自动跳过片头/片尾">跳过片头/尾</button>
                 <button type="button" id="dplayerRefreshSrcBtn" class="dplayer-tool-btn" title="重新搜索最新片源">刷新源</button>
@@ -495,8 +519,16 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                   线路
                   <em id="dplayerSrcCount" class="dplayer-label-sub"></em>
                 </span>
-                <button type="button" id="dplayerSourcesToggleBtn" class="dplayer-sources-toggle hidden">展开全部 ▾</button>
+                <div class="dplayer-sources-head-actions">
+                  <button type="button" id="dplayerKeywordBtn" class="dplayer-sources-toggle" title="用更简短的片名或别名重新搜源">换词搜源</button>
+                  <button type="button" id="dplayerSourcesToggleBtn" class="dplayer-sources-toggle hidden">展开全部 ▾</button>
+                </div>
               </div>
+              <form id="dplayerCustomKwForm" class="dplayer-kw-form hidden">
+                <input id="dplayerCustomKwInput" type="text" maxlength="100" placeholder="输入简化片名或别名重新搜源…" autocomplete="off" />
+                <button type="submit" class="primary">搜源</button>
+                <button type="button" id="dplayerCustomKwCancel" class="ghost-btn">取消</button>
+              </form>
               <div id="dplayerSources" class="dplayer-sources"></div>
             </div>
 
@@ -505,7 +537,10 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                 选集
                 <em id="dplayerEpCount" class="dplayer-label-sub"></em>
               </span>
-              <div id="dplayerEps" class="dplayer-eps"></div>
+              <div class="dplayer-eps-wrap">
+                <div id="dplayerEpChunks" class="dplayer-ep-chunks hidden"></div>
+                <div id="dplayerEps" class="dplayer-eps"></div>
+              </div>
             </div>
 
             <div id="dplayerEpSynopsis" class="dplayer-ep-synopsis hidden">
