@@ -69,18 +69,149 @@ private func makeMetadataItem(identifier: AVMetadataIdentifier, value: String) -
     return (item.copy() as? AVMetadataItem) ?? item
 }
 
+// MARK: - On-Device M3U8 Resource Loader (Zero Worker Hop)
+
+final class LocalM3u8ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, ObservableObject {
+    let queue = DispatchQueue(label: "com.weyhall.yunzhong.tvos.m3u8loader")
+    private let session: URLSession
+    private let lock = NSLock()
+    private var inFlight: [ObjectIdentifier: URLSessionDataTask] = [:]
+
+    private static let userAgent = "Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) YunzhongTV-tvOS/2.1"
+
+    override init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 4.0
+        cfg.timeoutIntervalForResource = 8.0
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        self.session = URLSession(configuration: cfg)
+        super.init()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let tasks = Array(inFlight.values)
+        inFlight.removeAll()
+        lock.unlock()
+        for task in tasks { task.cancel() }
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        guard let reqUrl = loadingRequest.request.url,
+              reqUrl.absoluteString.lowercased().hasPrefix(LocalM3u8Cleaner.defaultPrefix),
+              let realUrl = LocalM3u8Cleaner.originalURL(for: reqUrl) else {
+            return false
+        }
+
+        var req = URLRequest(url: realUrl)
+        req.timeoutInterval = 4.0
+        req.cachePolicy = .returnCacheDataElseLoad
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*", forHTTPHeaderField: "Accept")
+
+        let key = ObjectIdentifier(loadingRequest)
+        let task = session.dataTask(with: req) { [weak self] data, response, error in
+            self?.lock.lock()
+            self?.inFlight.removeValue(forKey: key)
+            self?.lock.unlock()
+
+            if let error = error {
+                if (error as NSError).code != NSURLErrorCancelled {
+                    loadingRequest.finishLoading(with: error)
+                }
+                return
+            }
+
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let rawData = data else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 502
+                loadingRequest.finishLoading(with: NSError(domain: "LocalM3u8ResourceLoader", code: status, userInfo: [NSLocalizedDescriptionKey: "上游播放列表异常 (\(status))"]))
+                return
+            }
+
+            let baseUrl = http.url ?? realUrl
+            let outData: Data
+            if let text = String(data: rawData, encoding: .utf8),
+               text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+                let cleaned = LocalM3u8Cleaner.clean(rawText: text, baseUrl: baseUrl)
+                outData = cleaned.text.data(using: .utf8) ?? rawData
+            } else {
+                outData = rawData
+            }
+
+            if let contentInfo = loadingRequest.contentInformationRequest {
+                contentInfo.contentType = "com.apple.mpegurl"
+                contentInfo.isByteRangeAccessSupported = false
+                contentInfo.contentLength = Int64(outData.count)
+            }
+            if let resp = HTTPURLResponse(
+                url: reqUrl,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+                    "Content-Length": "\(outData.count)"
+                ]
+            ) {
+                loadingRequest.response = resp
+            }
+            if let dataReq = loadingRequest.dataRequest {
+                let start = max(0, Int(dataReq.requestedOffset))
+                if start < outData.count {
+                    let end = dataReq.requestsAllDataToEndOfResource
+                        ? outData.count
+                        : min(outData.count, start + max(0, dataReq.requestedLength))
+                    dataReq.respond(with: outData.subdata(in: start..<end))
+                }
+            }
+            loadingRequest.finishLoading()
+        }
+
+        lock.lock()
+        inFlight[key] = task
+        lock.unlock()
+        task.resume()
+        return true
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest
+    ) {
+        let key = ObjectIdentifier(loadingRequest)
+        lock.lock()
+        let task = inFlight.removeValue(forKey: key)
+        lock.unlock()
+        task?.cancel()
+    }
+}
+
 private func makeStreamPlayerItem(
     urlString: String,
     title: String = "",
     subtitle: String = "",
-    summary: String = ""
+    summary: String = "",
+    m3u8Loader: LocalM3u8ResourceLoader? = nil,
+    useLocalAdClean: Bool = false
 ) -> AVPlayerItem? {
     guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
     let headers: [String: String] = [
-        "User-Agent": "Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) YunzhongTV-tvOS/2.0"
+        "User-Agent": "Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) YunzhongTV-tvOS/2.1"
     ]
-    let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+    let asset: AVURLAsset
+    if useLocalAdClean, let loader = m3u8Loader, let customUrl = LocalM3u8Cleaner.customURL(for: url) {
+        asset = AVURLAsset(url: customUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+    } else {
+        asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+    }
     let item = AVPlayerItem(asset: asset)
+    item.preferredForwardBufferDuration = 2.0
+    item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
     var metadata: [AVMetadataItem] = []
     if !title.isEmpty {
         metadata.append(makeMetadataItem(identifier: .commonIdentifierTitle, value: title))
@@ -122,6 +253,7 @@ struct VodPlayerView: View {
     @EnvironmentObject private var store: AppStore
 
     @State private var player = AVPlayer()
+    @StateObject private var m3u8Loader = LocalM3u8ResourceLoader()
     @State private var sourceIdx: Int
     @State private var epIdx: Int
     @State private var currentPos: Double = 0
@@ -531,21 +663,16 @@ struct VodPlayerView: View {
         }
 
         let isM3u8 = ep.url.lowercased().contains(".m3u8")
-        let shouldClean = !forceRawUrl && store.enableAdFilter && store.isLoggedIn && isM3u8
-        let targetUrlString: String
-        if shouldClean, let cleanedUrl = ApiClient.shared.cleanM3u8URL(for: ep.url) {
-            targetUrlString = cleanedUrl.absoluteString
-            usedCleanUrlForCurrent = true
-        } else {
-            targetUrlString = ep.url
-            usedCleanUrlForCurrent = false
-        }
+        let shouldLocalClean = !forceRawUrl && store.enableAdFilter && isM3u8
+        usedCleanUrlForCurrent = shouldLocalClean
 
         guard let item = makeStreamPlayerItem(
-            urlString: targetUrlString,
+            urlString: ep.url,
             title: mediaItem.title,
             subtitle: "\(sr.displayName) · \(ep.label)",
-            summary: mediaItem.summary
+            summary: mediaItem.summary,
+            m3u8Loader: m3u8Loader,
+            useLocalAdClean: shouldLocalClean
         ) else {
             showBanner("播放地址无效")
             return
@@ -580,11 +707,15 @@ struct VodPlayerView: View {
                 DispatchQueue.main.async {
                     if pendingSeekSec > 0 {
                         let cm = CMTime(seconds: pendingSeekSec, preferredTimescale: 600)
+                        let tol = CMTime(seconds: 1.5, preferredTimescale: 600)
                         pendingSeekSec = 0
-                        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
-                    }
-                    if abs(playbackRate - 1.0) > 0.01 {
-                        player.rate = playbackRate
+                        player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { _ in
+                            DispatchQueue.main.async {
+                                player.playImmediately(atRate: playbackRate)
+                            }
+                        }
+                    } else {
+                        player.playImmediately(atRate: playbackRate)
                     }
                     let res = formatResolutionLabel(observed.presentationSize)
                     if !res.isEmpty { resolutionText = res }
@@ -782,7 +913,9 @@ struct VodPlayerView: View {
         currentPos = pos
         syncProgress(force: true)
         NotificationCenter.default.post(name: .yunzhongPlaybackProgressUpdated, object: nil)
+        m3u8Loader.cancelAll()
         player.pause()
+        player.replaceCurrentItem(with: nil)
         onFinish(sourceIdx, epIdx, currentPos, currentDur)
     }
 
@@ -957,6 +1090,7 @@ struct IptvPlayerView: View {
         .onDisappear {
             statusObs?.invalidate()
             player.pause()
+            player.replaceCurrentItem(with: nil)
         }
         .onExitCommand {
             player.pause()
@@ -1016,7 +1150,7 @@ struct IptvPlayerView: View {
         }
         configureTvAudioSession()
         player.preventsDisplaySleepDuringVideoPlayback = true
-        item.preferredForwardBufferDuration = 3.0
+        item.preferredForwardBufferDuration = 1.5
         statusObs = item.observe(\.status, options: [.new]) { observed, _ in
             if observed.status == .failed {
                 DispatchQueue.main.async {

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.PictureInPictureParams;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -80,6 +81,7 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
     private boolean isWebModalOpen = false;
     private boolean isVideoPlaying = false;
     private boolean splashDismissed = false;
+    private String pendingLaunchUrl = null;
 
     private OnBackPressedCallback backCallback;
 
@@ -119,9 +121,49 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
         setupWebView();
         setupControls();
         applyTheme(true);
+        handleIncomingIntent(getIntent());
         loadServerPage();
 
         mainHandler.postDelayed(this::dismissSplashIfNeeded, 3500L);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (handleIncomingIntent(intent) && webView != null && pendingLaunchUrl != null) {
+            String target = pendingLaunchUrl;
+            pendingLaunchUrl = null;
+            webView.loadUrl(target);
+        }
+    }
+
+    private boolean handleIncomingIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return false;
+        Uri uri = intent.getData();
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        if ("yunzhongtv".equals(scheme)) {
+            String code = uri.getQueryParameter("code");
+            String pairUrl = AppConfig.buildPairUrl(AppConfig.getServerUrl(this), code != null ? code : uri.toString());
+            if (!pairUrl.isEmpty()) {
+                pendingLaunchUrl = pairUrl;
+                return true;
+            }
+            return false;
+        }
+        if (("https".equals(scheme) || "http".equals(scheme)) && path.startsWith("/pair")) {
+            if (isSameAppHost(uri)) {
+                pendingLaunchUrl = uri.toString();
+                return true;
+            }
+            String pairUrl = AppConfig.buildPairUrl(AppConfig.getServerUrl(this), uri.toString());
+            if (!pairUrl.isEmpty()) {
+                pendingLaunchUrl = pairUrl;
+                return true;
+            }
+        }
+        return false;
     }
 
     private void setupInsets() {
@@ -192,7 +234,7 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
         String ua = ws.getUserAgentString();
-        ws.setUserAgentString((ua == null ? "" : ua) + " YunzhongTV-Android/1.0");
+        ws.setUserAgentString((ua == null ? "" : ua) + " YunzhongTV-Android/2.0");
 
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.addJavascriptInterface(bridge, WebBridge.JS_INTERFACE_NAME);
@@ -287,6 +329,7 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
                 fullscreenContainer.setVisibility(View.VISIBLE);
                 contentContainer.setVisibility(View.GONE);
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                 setSystemBarsHidden(true);
                 ViewCompat.requestApplyInsets(rootContainer);
                 updateBackCallbackState();
@@ -302,7 +345,12 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
                 WebView.HitTestResult hit = view.getHitTestResult();
                 String extra = hit != null ? hit.getExtra() : null;
                 if (extra != null && (extra.startsWith("http://") || extra.startsWith("https://"))) {
-                    openInCustomTab(Uri.parse(extra));
+                    Uri target = Uri.parse(extra);
+                    if (isSameAppHost(target)) {
+                        view.loadUrl(extra);
+                    } else {
+                        openInCustomTab(target);
+                    }
                     return false;
                 }
                 return false;
@@ -399,6 +447,7 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
         }
         contentContainer.setVisibility(View.VISIBLE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         setSystemBarsHidden(false);
         ViewCompat.requestApplyInsets(rootContainer);
         updateBackCallbackState();
@@ -429,6 +478,12 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
 
     private void loadServerPage() {
         errorOverlay.setVisibility(View.GONE);
+        if (pendingLaunchUrl != null && !pendingLaunchUrl.isEmpty()) {
+            String target = pendingLaunchUrl;
+            pendingLaunchUrl = null;
+            webView.loadUrl(target);
+            return;
+        }
         webView.loadUrl(AppConfig.getServerUrl(this));
     }
 
@@ -482,6 +537,7 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
         Button btnSave = view.findViewById(R.id.btnSaveServer);
         Button btnReset = view.findViewById(R.id.btnResetServer);
         SwitchMaterial switchHaptics = view.findViewById(R.id.switchHaptics);
+        Button btnPairTv = view.findViewById(R.id.btnPairTv);
         Button btnReload = view.findViewById(R.id.btnReloadPage);
         Button btnClearCache = view.findViewById(R.id.btnClearCache);
 
@@ -509,6 +565,11 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
             Toast.makeText(MainActivity.this, "已恢复默认地址", Toast.LENGTH_SHORT).show();
         });
 
+        btnPairTv.setOnClickListener(v -> {
+            sheet.dismiss();
+            showPairTvDialog();
+        });
+
         btnReload.setOnClickListener(v -> {
             sheet.dismiss();
             if (webView.getUrl() != null) webView.reload();
@@ -525,12 +586,35 @@ public class MainActivity extends AppCompatActivity implements WebBridge.Listene
         sheet.show();
     }
 
+    private void showPairTvDialog() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("请输入电视端 6 位配对码（如 ABC-123）");
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        input.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle("授权电视端登录")
+                .setMessage("输入电视屏幕上的 6 位配对码，使用当前手机登录态一键授权")
+                .setView(input)
+                .setPositiveButton("前往授权", (d, w) -> {
+                    String pairUrl = AppConfig.buildPairUrl(AppConfig.getServerUrl(this), input.getText().toString());
+                    if (pairUrl.isEmpty()) {
+                        Toast.makeText(this, "配对码格式不正确（应为 6 位字母或数字）", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    errorOverlay.setVisibility(View.GONE);
+                    webView.loadUrl(pairUrl);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private String getVersionName() {
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-            return pi.versionName == null ? "1.0.0" : pi.versionName;
+            return pi.versionName == null ? "2.0.0" : pi.versionName;
         } catch (PackageManager.NameNotFoundException e) {
-            return "1.0.0";
+            return "2.0.0";
         }
     }
 

@@ -981,3 +981,251 @@ struct CloudIptvPayload {
     var activeId: String = ""
     var epgUrl: String = ""
 }
+
+// MARK: - On-Device M3U8 Ad Cleaner (Zero Worker Hop)
+
+enum LocalM3u8Cleaner {
+    static let defaultPrefix = "yzclean-"
+
+    static func customURL(for rawUrl: URL, prefix: String = defaultPrefix) -> URL? {
+        let abs = rawUrl.absoluteString
+        let lower = abs.lowercased()
+        if lower.hasPrefix(prefix) { return rawUrl }
+        guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else { return nil }
+        return URL(string: prefix + abs)
+    }
+
+    static func originalURL(for customUrl: URL, prefix: String = defaultPrefix) -> URL? {
+        let abs = customUrl.absoluteString
+        if abs.lowercased().hasPrefix(prefix) {
+            let tail = String(abs.dropFirst(prefix.count))
+            return URL(string: tail)
+        }
+        return customUrl
+    }
+
+    private static func resolveRef(_ rawRef: String, baseUrl: URL) -> String {
+        let trimmed = rawRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        return URL(string: trimmed, relativeTo: baseUrl)?.absoluteURL.absoluteString ?? trimmed
+    }
+
+    private static func rewriteTagUri(_ line: String, baseUrl: URL) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"", options: [.caseInsensitive]) else {
+            return line
+        }
+        let ns = line as NSString
+        let matches = regex.matches(in: line, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return line }
+        var out = line
+        for m in matches.reversed() {
+            guard m.numberOfRanges >= 2,
+                  let fullRange = Range(m.range, in: out),
+                  let uriRange = Range(m.range(at: 1), in: out) else { continue }
+            let rawUri = String(out[uriRange])
+            let absUri = resolveRef(rawUri, baseUrl: baseUrl)
+            out.replaceSubrange(fullRange, with: "URI=\"\(absUri)\"")
+        }
+        return out
+    }
+
+    private static func parseExtinfDuration(_ line: String) -> Double {
+        let tail = line.dropFirst("#EXTINF:".count)
+        let numPart = tail.prefix(while: { $0.isNumber || $0 == "." })
+        return Double(numPart) ?? 0
+    }
+
+    private static func hostAndPrefix(_ absUrl: String) -> (host: String, prefix: String) {
+        guard let u = URL(string: absUrl), let host = u.host?.lowercased(), !host.isEmpty else {
+            return ("", "")
+        }
+        let parts = u.path.split(separator: "/").filter { !$0.isEmpty }
+        let prefix = parts.count >= 2 ? parts.prefix(2).joined(separator: "/") : String(parts.first ?? "")
+        return (host, "\(host)/\(prefix.lowercased())")
+    }
+
+    private static func matchesAdPath(_ absUrl: String) -> Bool {
+        let pattern = "/(ad|ads|advert|guanggao|preroll|midroll|popad|insert)\\b|(?:^|[_/-])(advert|guanggao|preroll|midroll)(?:[_/.-]|$)"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return false
+        }
+        let range = NSRange(absUrl.startIndex..., in: absUrl)
+        return regex.firstMatch(in: absUrl, options: [], range: range) != nil
+    }
+
+    private struct SegmentEntry {
+        let tags: [String]
+        let url: String
+        let duration: Double
+        let host: String
+        let hostPrefix: String
+    }
+
+    private struct DiscontinuityBlock {
+        var entries: [SegmentEntry] = []
+        var duration: Double = 0
+        var hasAdPath: Bool = false
+    }
+
+    static func clean(
+        rawText: String,
+        baseUrl: URL,
+        customSchemePrefix: String = defaultPrefix
+    ) -> (text: String, removedSegments: Int, isMaster: Bool) {
+        let normalized = rawText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        let isMaster = lines.contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("#EXT-X-STREAM-INF") }
+
+        if isMaster {
+            var out: [String] = []
+            var expectVariant = false
+            for rawLine in lines {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.isEmpty {
+                    out.append("")
+                    continue
+                }
+                if line.hasPrefix("#EXT-X-STREAM-INF") {
+                    expectVariant = true
+                    out.append(line)
+                    continue
+                }
+                if line.hasPrefix("#") {
+                    out.append(line.contains("URI=\"") ? rewriteTagUri(line, baseUrl: baseUrl) : line)
+                    continue
+                }
+                let abs = resolveRef(line, baseUrl: baseUrl)
+                if expectVariant {
+                    expectVariant = false
+                    if let absUrl = URL(string: abs), let custom = customURL(for: absUrl, prefix: customSchemePrefix) {
+                        out.append(custom.absoluteString)
+                    } else {
+                        out.append(abs)
+                    }
+                } else {
+                    out.append(abs)
+                }
+            }
+            return (out.joined(separator: "\n"), 0, true)
+        }
+
+        var headerLines: [String] = []
+        var blocks: [DiscontinuityBlock] = []
+        var curBlock = DiscontinuityBlock()
+        var pendingTags: [String] = []
+        var pendingDur: Double = 0
+        var inSegments = false
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line == "#EXT-X-ENDLIST" { continue }
+
+            if line == "#EXT-X-DISCONTINUITY" {
+                if !curBlock.entries.isEmpty {
+                    blocks.append(curBlock)
+                    curBlock = DiscontinuityBlock()
+                }
+                inSegments = true
+                continue
+            }
+
+            if line.hasPrefix("#EXTINF:") {
+                inSegments = true
+                pendingDur = parseExtinfDuration(line)
+                pendingTags.append(line)
+                continue
+            }
+
+            if line.hasPrefix("#") {
+                let processed = line.contains("URI=\"") ? rewriteTagUri(line, baseUrl: baseUrl) : line
+                if !inSegments {
+                    if processed.hasPrefix("#EXT-X-KEY") ||
+                       processed.hasPrefix("#EXT-X-MAP") ||
+                       processed.hasPrefix("#EXT-X-BYTERANGE") {
+                        inSegments = true
+                        pendingTags.append(processed)
+                    } else {
+                        headerLines.append(processed)
+                    }
+                } else {
+                    pendingTags.append(processed)
+                }
+                continue
+            }
+
+            inSegments = true
+            let absUrl = resolveRef(line, baseUrl: baseUrl)
+            let hp = hostAndPrefix(absUrl)
+            let isAd = matchesAdPath(absUrl)
+            if isAd { curBlock.hasAdPath = true }
+            curBlock.entries.append(SegmentEntry(
+                tags: pendingTags,
+                url: absUrl,
+                duration: pendingDur,
+                host: hp.host,
+                hostPrefix: hp.prefix
+            ))
+            curBlock.duration += pendingDur
+            pendingTags = []
+            pendingDur = 0
+        }
+
+        if !curBlock.entries.isEmpty {
+            blocks.append(curBlock)
+        }
+        guard !blocks.isEmpty else {
+            return (normalized, 0, false)
+        }
+
+        var hostDur: [String: Double] = [:]
+        var prefixDur: [String: Double] = [:]
+        var totalDur: Double = 0
+        for blk in blocks {
+            totalDur += blk.duration
+            for seg in blk.entries {
+                if !seg.host.isEmpty { hostDur[seg.host, default: 0] += seg.duration }
+                if !seg.hostPrefix.isEmpty { prefixDur[seg.hostPrefix, default: 0] += seg.duration }
+            }
+        }
+        let dominantHost = hostDur.max(by: { $0.value < $1.value })?.key ?? ""
+        let dominantPrefix = prefixDur.max(by: { $0.value < $1.value })?.key ?? ""
+
+        var keptBlocks: [DiscontinuityBlock] = []
+        var removedCount = 0
+
+        if blocks.count > 1 {
+            for blk in blocks {
+                let firstHost = blk.entries.first?.host ?? ""
+                let firstPrefix = blk.entries.first?.hostPrefix ?? ""
+                let isShort = blk.duration <= 45.0 && (totalDur <= 0 || blk.duration < totalDur * 0.25)
+                let foreignHost = !dominantHost.isEmpty && !firstHost.isEmpty && firstHost != dominantHost
+                let foreignPrefix = !dominantPrefix.isEmpty && !firstPrefix.isEmpty && firstPrefix != dominantPrefix
+                if blk.hasAdPath || (isShort && (foreignHost || foreignPrefix)) {
+                    removedCount += blk.entries.count
+                    continue
+                }
+                keptBlocks.append(blk)
+            }
+        } else {
+            keptBlocks = blocks
+        }
+
+        if keptBlocks.isEmpty {
+            keptBlocks = blocks
+            removedCount = 0
+        }
+
+        var out = headerLines
+        for (idx, blk) in keptBlocks.enumerated() {
+            if idx > 0 { out.append("#EXT-X-DISCONTINUITY") }
+            for seg in blk.entries {
+                out.append(contentsOf: seg.tags)
+                out.append(seg.url)
+            }
+        }
+        out.append("#EXT-X-ENDLIST")
+        return (out.joined(separator: "\n"), removedCount, false)
+    }
+}

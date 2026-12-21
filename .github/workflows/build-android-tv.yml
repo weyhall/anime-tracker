@@ -100,6 +100,9 @@ jobs:
           name: "云中TV Android 5.0+ TV 版 v${{ env.APP_VERSION }}"
           body: |
             专为 Android 5.0+ (API 21, `armeabi-v7a` / `arm64-v8a`) 电视及机顶盒打造的原生客户端 (v${{ env.APP_VERSION }})：
+            - **v2.0.1 扫码登录防缓存与同步优化**：
+              - 对 `/api/auth/`、`/api/tv/push`、`/api/play/progress`、`/api/anime`、`/api/iptv/sources`、`/api/session` 等动态接口强制使用 `CacheControl.FORCE_NETWORK`，防止 OkHttp 本地缓存返回旧登录态或旧进度
+              - 优化扫码登录授权成功过渡提示（配合服务端强一致 D1 配对存储与 `admin` 会话版本号 `sv` 修复）
             - **v2.0.0 全面对齐 tvOS 版核心功能**：
               - **继续观看海报架与自动补全**：左侧导航顶部新增「继续观看」入口，点击直接续播、长按可移除；缺失海报自动从已存片单与本地缓存匹配，并异步补全后回写云端进度
               - **手机扫码免密登录**：账号与设置新增「手机扫码登录」，内置 ZXing 生成配对二维码与配对码，手机确认后电视端自动完成登录并同步云端片单与直播源

@@ -206,6 +206,21 @@ struct HomeView: View {
                             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(AppTheme.surface))
                         }
                         .buttonStyle(.card)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                let targetKey = prog.key
+                                Task {
+                                    let ok = await ApiClient.shared.deletePlayProgress(key: targetKey)
+                                    if ok {
+                                        withAnimation {
+                                            continueItems.removeAll { $0.key == targetKey }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label("移除继续观看", systemImage: "trash")
+                            }
+                        }
                     }
                 }
                 .padding(.vertical, 8)
@@ -311,6 +326,9 @@ struct HomeView: View {
                         if updated.tmdbId == 0 && resolved.tmdbId > 0 { updated.tmdbId = resolved.tmdbId }
                         if updated.sourceId.isEmpty && !resolved.sourceId.isEmpty { updated.sourceId = resolved.sourceId }
                         continueItems[idx] = updated
+                        if store.isLoggedIn && !updated.cover.isEmpty {
+                            await ApiClient.shared.savePlayProgress(updated)
+                        }
                     }
                 }
             }

@@ -1762,7 +1762,7 @@ public class MainActivity extends Activity {
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
         btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
         btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-        String verStr = "2.0.0";
+        String verStr = "2.0.1";
         try {
             verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
@@ -2085,6 +2085,8 @@ public class MainActivity extends Activity {
                                         if (dismissed[0]) return;
                                         if (user != null) {
                                             stopTimers.run();
+                                            tvStatus.setTextColor(getResources().getColor(R.color.tv_green));
+                                            tvStatus.setText("授权成功，正在同步账号...");
                                             Toast.makeText(MainActivity.this, "扫码登录成功：" + user.username, Toast.LENGTH_SHORT).show();
                                             updateUserLabel();
                                             api.fetchIptvSources(new ApiClient.Callback<IptvStore.CloudIptvPayload>() {

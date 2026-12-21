@@ -257,8 +257,9 @@ final class ApiClient {
 
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("YunzhongTV-iOS/3.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("YunzhongTV-iOS/3.1", forHTTPHeaderField: "User-Agent")
         if let body = body {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -704,6 +705,14 @@ final class ApiClient {
             body["tmdbType"] = progress.tmdbType
         }
         _ = try? await executeJSON(method: "PUT", path: "/api/play/progress", body: body)
+    }
+
+    @discardableResult
+    func deletePlayProgress(key: String) async -> Bool {
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty, isLoggedInHint else { return false }
+        let ok = (try? await executeJSON(method: "DELETE", path: "/api/play/progress?key=\(urlEncode(k))")) != nil
+        return ok
     }
 
     // MARK: - Danmaku / Episodes / Stream Probe / TV Pairing & Push

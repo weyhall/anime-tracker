@@ -41,4 +41,20 @@ public class AppConfigTest {
         Assert.assertNull(BridgeMessage.parse("not-json"));
         Assert.assertNull(BridgeMessage.parse("{\"value\":\"only\"}"));
     }
+
+    @Test
+    public void normalizesPairCodesAndBuildsPairUrls() {
+        Assert.assertEquals("AB3-K9P", AppConfig.normalizePairCode("ab3k9p"));
+        Assert.assertEquals("AB3-K9P", AppConfig.normalizePairCode(" AB3-K9P "));
+        Assert.assertEquals("AB3-K9P", AppConfig.normalizePairCode("https://tv.1007.us.ci/pair?code=AB3-K9P"));
+        Assert.assertEquals("AB3-K9P", AppConfig.normalizePairCode("yunzhongtv://pair?code=ab3-k9p"));
+        Assert.assertEquals("", AppConfig.normalizePairCode("12345"));
+        Assert.assertEquals("", AppConfig.normalizePairCode("https://example.com"));
+
+        Assert.assertEquals(
+                "https://tv.1007.us.ci/pair?code=AB3-K9P",
+                AppConfig.buildPairUrl("https://tv.1007.us.ci/", "ab3k9p")
+        );
+        Assert.assertEquals("", AppConfig.buildPairUrl("https://tv.1007.us.ci/", "bad"));
+    }
 }

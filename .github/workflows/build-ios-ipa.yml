@@ -108,6 +108,10 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 17.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.1.1 全端同步升级
+            - **继续观看管理与海报云端回写**：首页「继续观看」卡片新增 **长按菜单移除**（调用 `DELETE /api/play/progress` 实时删除云端记录）；自动补全缺失海报后同步回写云端，全端共享封面
+            - **API 请求禁止本地缓存**：`ApiClient` 统一使用 `.reloadIgnoringLocalCacheData` 并更新 `User-Agent` 至 `YunzhongTV-iOS/3.1`，配合服务端强一致 D1 扫码配对与会话版本号修复，确保扫码授权、推送与进度同步零延迟
+
             ### v3.1.0 全面架构优化（横竖屏双保险、左滑退出、返回修复与内存优化）
             - **彻底修复返回按钮与左滑退出失效**：新增直连 `keyWindow.rootViewController` 的 `PlayerPresentationManager` 单例管理器，绕开 SwiftUI `UIViewControllerRepresentable` 生命周期卡死；点播与直播播放器左上角返回键扩大为 `44×44` HIG 标准触控区，同时新增 **左边缘右滑退出播放/直播** 手势与松手提示
             - **横竖屏自动旋转双保险（即使系统开启竖屏锁定也能秒横屏）**：

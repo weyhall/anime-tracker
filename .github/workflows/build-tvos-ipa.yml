@@ -113,6 +113,12 @@ jobs:
           body: |
             云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
 
+            ### v2.1.0 极速起播与全端同步升级
+            - **端侧 `LocalM3u8Cleaner` 零中转去广告**：移植 iOS 端 `AVAssetResourceLoader` 本地 M3U8 清洗器，播放列表直连上游并在本地剔除插播广告切片（省去 Cloudflare Worker 二次往返），保留失败自动回退直连机制
+            - **起播缓冲调优与退出秒释资源**：点播 `preferredForwardBufferDuration` 调优至 `2.0s`、直播降至 `1.5s`，续播使用关键帧友好容差 Seek 后 `playImmediately` 立即起播；退出点播与直播立即取消任务并释放 `AVPlayerItem`
+            - **继续观看长按移除与海报云端回写**：首页「继续观看」卡片长按菜单新增「移除继续观看」，补全缺失海报后同步回写云端，全端共享
+            - **API 请求禁止本地缓存**：`ApiClient` 统一使用 `.reloadIgnoringLocalCacheData` 并升级 `User-Agent` 至 `YunzhongTV-tvOS/2.1`，保障扫码授权、推送与进度同步实时一致
+
             ### v2.0.1 修复与优化
             - **修复「继续观看」黑框无海报**：自动从片单/首页/电影/今日放送交叉补全缺失封面并支持本地持久化缓存 + 异步反查海报；播放结束自动通知首页刷新「继续观看」与「我的在追」
             - **修复部分番剧/影视显示「无资源 / 暂无播放源」**：新增多级智能洗词与 `/api/play/search` JSON 自动回退搜源，修复 `PlaySourceResult.fromDict` 误选 1 集预告组的问题，详情页新增「换词重试」与自定义关键词搜索弹窗

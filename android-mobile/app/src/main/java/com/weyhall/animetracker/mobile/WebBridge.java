@@ -155,7 +155,10 @@ public final class WebBridge {
               var lastVideoPlaying = null;
               function syncVideoState() {
                 var v = document.getElementById('dplayerVideo');
-                var playing = !!(v && !v.paused && !v.ended && v.readyState >= 2);
+                var iv = document.getElementById('iptvVideo');
+                var active = (v && !v.paused && !v.ended && v.readyState >= 2)
+                  || (iv && !iv.paused && !iv.ended && iv.readyState >= 2);
+                var playing = !!active;
                 if (playing !== lastVideoPlaying) {
                   lastVideoPlaying = playing;
                   post({ type: 'video', playing: playing });
@@ -163,7 +166,7 @@ public final class WebBridge {
               }
               ['play', 'playing', 'pause', 'ended', 'emptied'].forEach(function(evName) {
                 document.addEventListener(evName, function(ev) {
-                  if (ev && ev.target && ev.target.id === 'dplayerVideo') {
+                  if (ev && ev.target && (ev.target.id === 'dplayerVideo' || ev.target.id === 'iptvVideo')) {
                     syncVideoState();
                   }
                 }, true);

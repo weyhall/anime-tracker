@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import okhttp3.CacheControl;
 import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -153,6 +154,14 @@ public class ApiClient {
                 rb.delete();
             }
         } else {
+            if (path != null && (path.startsWith("/api/auth/")
+                    || path.startsWith("/api/tv/push")
+                    || path.startsWith("/api/play/progress")
+                    || path.startsWith("/api/anime")
+                    || path.startsWith("/api/iptv/sources")
+                    || path.startsWith("/api/session"))) {
+                rb.cacheControl(CacheControl.FORCE_NETWORK);
+            }
             rb.get();
         }
         Response res = apiHttpClient.newCall(rb.build()).execute();
