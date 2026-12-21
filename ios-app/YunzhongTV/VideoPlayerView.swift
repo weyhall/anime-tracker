@@ -419,11 +419,14 @@ struct VodPlayerView: View {
             let useSoftLandscape = !isHardwareLandscape && orientationState.softLandscapeActive
             let effectiveLandscape = isHardwareLandscape || useSoftLandscape
             let canvasSize = useSoftLandscape ? CGSize(width: geo.size.height, height: geo.size.width) : geo.size
-            let leadingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.top) : 16
-            let trailingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.bottom) : 16
+            let winInsets = OrientationManager.activeKeyWindow(in: OrientationManager.activeWindowScene())?.safeAreaInsets ?? .zero
+            let leadingSafePad: CGFloat = useSoftLandscape ? max(20, winInsets.top) : max(16, winInsets.left)
+            let trailingSafePad: CGFloat = useSoftLandscape ? max(20, winInsets.bottom) : max(16, winInsets.right)
+            let topSafePad: CGFloat = useSoftLandscape ? 12 : max(12, winInsets.top)
+            let bottomSafePad: CGFloat = useSoftLandscape ? 16 : max(16, winInsets.bottom)
 
             ZStack {
-                Color.black.ignoresSafeArea()
+                Color.black
 
                 ZStack {
                     Color.black
@@ -590,7 +593,9 @@ struct VodPlayerView: View {
                         controlsOverlay(
                             isCurrentlyLandscape: effectiveLandscape,
                             leadingPad: leadingSafePad,
-                            trailingPad: trailingSafePad
+                            trailingPad: trailingSafePad,
+                            topPad: topSafePad,
+                            bottomPad: bottomSafePad
                         )
                         .transition(.opacity)
                     }
@@ -602,9 +607,10 @@ struct VodPlayerView: View {
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
                 .animation(.easeInOut(duration: 0.22), value: useSoftLandscape)
             }
-            .ignoresSafeArea(edges: useSoftLandscape ? .all : [])
+            .frame(width: geo.size.width, height: geo.size.height)
         }
-        .statusBarHidden(!showControls)
+        .ignoresSafeArea()
+        .statusBarHidden(true)
         .onAppear {
             didFinalize = false
             attachObservers()
@@ -640,7 +646,13 @@ struct VodPlayerView: View {
 
     // MARK: - Controls Overlay
 
-    private func controlsOverlay(isCurrentlyLandscape: Bool, leadingPad: CGFloat = 16, trailingPad: CGFloat = 16) -> some View {
+    private func controlsOverlay(
+        isCurrentlyLandscape: Bool,
+        leadingPad: CGFloat = 16,
+        trailingPad: CGFloat = 16,
+        topPad: CGFloat = 12,
+        bottomPad: CGFloat = 16
+    ) -> some View {
         VStack(spacing: 0) {
             // Top bar
             HStack(spacing: 12) {
@@ -715,7 +727,7 @@ struct VodPlayerView: View {
             }
             .padding(.leading, leadingPad)
             .padding(.trailing, trailingPad)
-            .padding(.top, 12)
+            .padding(.top, topPad)
             .padding(.bottom, 18)
             .background(
                 LinearGradient(colors: [.black.opacity(0.78), .clear], startPoint: .top, endPoint: .bottom)
@@ -907,7 +919,7 @@ struct VodPlayerView: View {
             .padding(.leading, leadingPad)
             .padding(.trailing, trailingPad)
             .padding(.top, 20)
-            .padding(.bottom, 16)
+            .padding(.bottom, bottomPad)
             .background(
                 LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
             )
@@ -1714,11 +1726,14 @@ struct IptvPlayerView: View {
             let useSoftLandscape = !isHardwareLandscape && orientationState.softLandscapeActive
             let effectiveLandscape = isHardwareLandscape || useSoftLandscape
             let canvasSize = useSoftLandscape ? CGSize(width: geo.size.height, height: geo.size.width) : geo.size
-            let leadingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.top) : 16
-            let trailingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.bottom) : 16
+            let winInsets = OrientationManager.activeKeyWindow(in: OrientationManager.activeWindowScene())?.safeAreaInsets ?? .zero
+            let leadingSafePad: CGFloat = useSoftLandscape ? max(20, winInsets.top) : max(16, winInsets.left)
+            let trailingSafePad: CGFloat = useSoftLandscape ? max(20, winInsets.bottom) : max(16, winInsets.right)
+            let topSafePad: CGFloat = useSoftLandscape ? 12 : max(12, winInsets.top)
+            let bottomSafePad: CGFloat = useSoftLandscape ? 16 : max(16, winInsets.bottom)
 
             ZStack {
-                Color.black.ignoresSafeArea()
+                Color.black
 
                 ZStack {
                     Color.black
@@ -1818,7 +1833,8 @@ struct IptvPlayerView: View {
                         }
                         .padding(.leading, leadingSafePad)
                         .padding(.trailing, trailingSafePad)
-                        .padding(.vertical, 12)
+                        .padding(.top, topSafePad)
+                        .padding(.bottom, 12)
                         .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
 
                         Spacer()
@@ -1859,7 +1875,8 @@ struct IptvPlayerView: View {
                         }
                         .padding(.leading, leadingSafePad)
                         .padding(.trailing, trailingSafePad)
-                        .padding(.vertical, 16)
+                        .padding(.top, 16)
+                        .padding(.bottom, bottomSafePad)
                         .background(LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
                     }
                 }
@@ -1870,14 +1887,15 @@ struct IptvPlayerView: View {
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
                 .animation(.easeInOut(duration: 0.22), value: useSoftLandscape)
             }
-            .ignoresSafeArea(edges: useSoftLandscape ? .all : [])
+            .frame(width: geo.size.width, height: geo.size.height)
             .onAppear {
                 attachTimeControlObserver()
                 playCurrentChannel()
                 scheduleAutoHide()
             }
         }
-        .statusBarHidden(!showControls)
+        .ignoresSafeArea()
+        .statusBarHidden(true)
         .onDisappear {
             hideControlsTask?.cancel()
             statusObs?.invalidate()

@@ -198,8 +198,22 @@ final class OrientationHostingController<Content: View>: UIHostingController<Con
         true
     }
 
+    override var prefersStatusBarHidden: Bool {
+        true
+    }
+
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation {
+        .fade
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        setNeedsStatusBarAppearanceUpdate()
         let isLandscapeMask = !OrientationManager.mask.contains(.portrait)
         if isLandscapeMask,
            let orient = view.window?.windowScene?.interfaceOrientation,
@@ -260,6 +274,7 @@ final class PlayerPresentationManager {
         activeHostVC = hostVC
 
         presenter.present(hostVC, animated: true) {
+            hostVC.setNeedsStatusBarAppearanceUpdate()
             if initialLandscape,
                let orient = hostVC.view.window?.windowScene?.interfaceOrientation,
                orient.isPortrait {
