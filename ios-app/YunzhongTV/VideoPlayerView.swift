@@ -318,6 +318,7 @@ struct VodPlayerView: View {
     @StateObject private var pipHolder = PiPControllerHolder()
     @StateObject private var volumeController = SystemVolumeController()
     @StateObject private var m3u8Loader = LocalM3u8ResourceLoader()
+    @ObservedObject private var orientationState = OrientationState.shared
     @GestureState private var isHoldingFastForward: Bool = false
 
     @State private var sourceIdx: Int
@@ -369,7 +370,7 @@ struct VodPlayerView: View {
     @State private var dragStartVolume: Float = 0.5
     @State private var dragMode: DragMode = .none
 
-    private enum DragMode { case none, seek, brightness, volume }
+    private enum DragMode { case none, seek, brightness, volume, exitSwipe }
     private let speedOptions: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
     init(
@@ -414,80 +415,101 @@ struct VodPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let isHardwareLandscape = geo.size.width > geo.size.height
+            let useSoftLandscape = !isHardwareLandscape && orientationState.softLandscapeActive
+            let effectiveLandscape = isHardwareLandscape || useSoftLandscape
+            let canvasSize = useSoftLandscape ? CGSize(width: geo.size.height, height: geo.size.width) : geo.size
+            let leadingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.top) : 16
+            let trailingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.bottom) : 16
+
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                HiddenSystemVolumeView(controller: volumeController)
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
+                ZStack {
+                    Color.black
 
-                PlayerLayerView(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
-                    .ignoresSafeArea()
+                    HiddenSystemVolumeView(controller: volumeController)
+                        .frame(width: 1, height: 1)
+                        .opacity(0.01)
+                        .allowsHitTesting(false)
 
-                DanmakuOverlayView(
-                    player: player,
-                    comments: danmakuComments,
-                    enabled: store.danmakuEnabled,
-                    opacity: store.danmakuOpacity,
-                    isPlaying: isPlaying
-                )
-                .ignoresSafeArea()
+                    PlayerLayerView(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
 
-                // Gesture capture layer:
-                // - Single tap: toggle controls
-                // - Double tap: toggle play/pause
-                // - True long-press (>= 0.45s without moving): temporary 2.0x fast-forward until release
-                // - Horizontal drag: seek; Vertical drag (left): brightness; Vertical drag (right): volume
-                let longPressHold = LongPressGesture(minimumDuration: 0.45, maximumDistance: 15)
-                    .sequenced(before: DragGesture(minimumDistance: 0))
-                    .updating($isHoldingFastForward) { value, state, _ in
-                        if case .second(true, _) = value {
-                            state = true
-                        }
-                    }
-
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        guard !isLocked else { return }
-                        togglePlayPause()
-                        Haptics.light()
-                    }
-                    .onTapGesture(count: 1) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControls.toggle()
-                        }
-                        if showControls { scheduleAutoHide() }
-                    }
-                    .simultaneousGesture(longPressHold)
-                    .gesture(
-                        DragGesture(minimumDistance: 16)
-                            .onChanged { value in
-                                guard !isLocked && !isTempFastForward else { return }
-                                handleDragChanged(value: value, size: geo.size)
-                            }
-                            .onEnded { value in
-                                guard !isLocked else { return }
-                                handleDragEnded(value: value, size: geo.size)
-                            }
+                    DanmakuOverlayView(
+                        player: player,
+                        comments: danmakuComments,
+                        enabled: store.danmakuEnabled,
+                        opacity: store.danmakuOpacity,
+                        isPlaying: isPlaying
                     )
-                    .onChange(of: isHoldingFastForward) { _, holding in
-                        if holding {
-                            guard !isLocked && isPlaying && dragMode == .none else { return }
-                            if !isTempFastForward {
-                                isTempFastForward = true
-                                player.rate = 2.0
-                                Haptics.light()
+
+                    // Gesture capture layer:
+                    // - Single tap: toggle controls
+                    // - Double tap: toggle play/pause (+ HUD feedback)
+                    // - True long-press (>= 0.45s without moving): temporary 2.0x fast-forward until release
+                    // - Left-edge swipe right: exit player
+                    // - Horizontal drag: seek; Vertical drag (left): brightness; Vertical drag (right): volume
+                    let longPressHold = LongPressGesture(minimumDuration: 0.45, maximumDistance: 15)
+                        .sequenced(before: DragGesture(minimumDistance: 0))
+                        .updating($isHoldingFastForward) { value, state, _ in
+                            if case .second(true, _) = value {
+                                state = true
                             }
-                        } else if isTempFastForward {
-                            isTempFastForward = false
-                            if isPlaying { player.rate = playbackRate }
                         }
-                    }
-                    .onChange(of: geo.size) { _, nextSize in
-                        isLandscape = nextSize.width > nextSize.height
-                    }
+
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) {
+                            guard !isLocked else { return }
+                            togglePlayPause()
+                            gestureHudIcon = isPlaying ? "play.fill" : "pause.fill"
+                            gestureHudText = isPlaying ? "继续播放" : "已暂停"
+                            Haptics.light()
+                            seekHudTask?.cancel()
+                            seekHudTask = Task {
+                                try? await Task.sleep(nanoseconds: 650_000_000)
+                                if !Task.isCancelled && dragMode == .none {
+                                    gestureHudText = nil
+                                }
+                            }
+                        }
+                        .onTapGesture(count: 1) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showControls.toggle()
+                            }
+                            if showControls { scheduleAutoHide() }
+                        }
+                        .simultaneousGesture(longPressHold)
+                        .gesture(
+                            DragGesture(minimumDistance: 14)
+                                .onChanged { value in
+                                    guard !isLocked && !isTempFastForward else { return }
+                                    handleDragChanged(value: value, size: canvasSize)
+                                }
+                                .onEnded { value in
+                                    guard !isLocked else { return }
+                                    handleDragEnded(value: value, size: canvasSize)
+                                }
+                        )
+                        .onChange(of: isHoldingFastForward) { _, holding in
+                            if holding {
+                                guard !isLocked && isPlaying && dragMode == .none else { return }
+                                if !isTempFastForward {
+                                    isTempFastForward = true
+                                    player.rate = 2.0
+                                    Haptics.light()
+                                }
+                            } else if isTempFastForward {
+                                isTempFastForward = false
+                                if isPlaying { player.rate = playbackRate }
+                            }
+                        }
+                        .onChange(of: isHardwareLandscape) { _, hwLand in
+                            isLandscape = hwLand
+                            if hwLand && orientationState.softLandscapeActive {
+                                orientationState.softLandscapeActive = false
+                            }
+                        }
 
                 // Buffering spinner (hidden while unlocked controls overlay shows inline spinner on center play button)
                 if isBuffering && (!showControls || isLocked) {
@@ -565,11 +587,22 @@ struct VodPlayerView: View {
                             Spacer()
                         }
                     } else {
-                        controlsOverlay(isCurrentlyLandscape: geo.size.width > geo.size.height)
-                            .transition(.opacity)
+                        controlsOverlay(
+                            isCurrentlyLandscape: effectiveLandscape,
+                            leadingPad: leadingSafePad,
+                            trailingPad: trailingSafePad
+                        )
+                        .transition(.opacity)
                     }
                 }
+                }
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .clipped()
+                .rotationEffect(useSoftLandscape ? .degrees(90) : .zero)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                .animation(.easeInOut(duration: 0.22), value: useSoftLandscape)
             }
+            .ignoresSafeArea(edges: useSoftLandscape ? .all : [])
         }
         .statusBarHidden(!showControls)
         .onAppear {
@@ -607,7 +640,7 @@ struct VodPlayerView: View {
 
     // MARK: - Controls Overlay
 
-    private func controlsOverlay(isCurrentlyLandscape: Bool) -> some View {
+    private func controlsOverlay(isCurrentlyLandscape: Bool, leadingPad: CGFloat = 16, trailingPad: CGFloat = 16) -> some View {
         VStack(spacing: 0) {
             // Top bar
             HStack(spacing: 12) {
@@ -617,8 +650,9 @@ struct VodPlayerView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Color.white.opacity(0.14)))
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color.white.opacity(0.16)))
+                        .contentShape(Circle())
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -679,7 +713,8 @@ struct VodPlayerView: View {
                         .frame(width: 34, height: 34)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, leadingPad)
+            .padding(.trailing, trailingPad)
             .padding(.top, 12)
             .padding(.bottom, 18)
             .background(
@@ -855,7 +890,7 @@ struct VodPlayerView: View {
                             OrientationManager.switchToPortrait()
                             showBanner("切换至竖屏")
                         } else {
-                            OrientationManager.enterLandscape()
+                            OrientationManager.enterLandscape(allowSoftFallback: true)
                             showBanner("切换至横屏")
                         }
                         Haptics.selection()
@@ -864,11 +899,13 @@ struct VodPlayerView: View {
                         Image(systemName: isCurrentlyLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
                             .font(.system(size: 16))
                             .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Rectangle())
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, leadingPad)
+            .padding(.trailing, trailingPad)
             .padding(.top, 20)
             .padding(.bottom, 16)
             .background(
@@ -1064,7 +1101,9 @@ struct VodPlayerView: View {
         if dragMode == .none {
             let dx = abs(value.translation.width)
             let dy = abs(value.translation.height)
-            if dx > dy {
+            if value.startLocation.x < 34 && value.translation.width > 12 && dx > dy * 1.3 {
+                dragMode = .exitSwipe
+            } else if dx > dy {
                 dragMode = .seek
                 dragStartPos = currentPos
             } else if value.startLocation.x < size.width * 0.45 {
@@ -1076,6 +1115,9 @@ struct VodPlayerView: View {
             }
         }
         switch dragMode {
+        case .exitSwipe:
+            gestureHudIcon = "chevron.left.circle.fill"
+            gestureHudText = value.translation.width >= 85 ? "松手退出播放" : "右滑退出播放"
         case .seek:
             let ratio = Double(value.translation.width / max(1, size.width))
             let delta = ratio * min(180.0, max(60.0, currentDur * 0.25))
@@ -1100,6 +1142,15 @@ struct VodPlayerView: View {
     }
 
     private func handleDragEnded(value: DragGesture.Value, size: CGSize) {
+        if dragMode == .exitSwipe {
+            dragMode = .none
+            gestureHudText = nil
+            if value.translation.width >= 85 {
+                Haptics.light()
+                closePlayer()
+            }
+            return
+        }
         if dragMode == .seek {
             let ratio = Double(value.translation.width / max(1, size.width))
             let delta = ratio * min(180.0, max(60.0, currentDur * 0.25))
@@ -1574,11 +1625,17 @@ struct VodPlayerView: View {
     private func finalizePlaybackIfNeeded() {
         guard !didFinalize else { return }
         didFinalize = true
+        hideControlsTask?.cancel()
+        bannerTask?.cancel()
+        startupWatchdogTask?.cancel()
+        seekHudTask?.cancel()
+        m3u8Loader.cancelAll()
         let pos = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentPos
         currentPos = pos
         syncProgress(force: true)
         NotificationCenter.default.post(name: .yunzhongPlaybackProgressUpdated, object: nil)
         player.pause()
+        player.replaceCurrentItem(with: nil)
         onFinish(sourceIdx, epIdx, currentPos, currentDur)
     }
 
@@ -1625,6 +1682,8 @@ struct IptvPlayerView: View {
 
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PiPControllerHolder()
+    @ObservedObject private var orientationState = OrientationState.shared
+    @State private var exitSwipeHint: String? = nil
     @State private var channelIdx: Int
     @State private var lineIdx: Int = 0
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
@@ -1651,20 +1710,48 @@ struct IptvPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let isHardwareLandscape = geo.size.width > geo.size.height
+            let useSoftLandscape = !isHardwareLandscape && orientationState.softLandscapeActive
+            let effectiveLandscape = isHardwareLandscape || useSoftLandscape
+            let canvasSize = useSoftLandscape ? CGSize(width: geo.size.height, height: geo.size.width) : geo.size
+            let leadingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.top) : 16
+            let trailingSafePad: CGFloat = useSoftLandscape ? max(16, geo.safeAreaInsets.bottom) : 16
+
             ZStack {
                 Color.black.ignoresSafeArea()
-                PlayerLayerView(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
-                    .ignoresSafeArea()
 
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
-                        if showControls { scheduleAutoHide() }
-                    }
-                    .onChange(of: geo.size) { _, nextSize in
-                        isLandscape = nextSize.width > nextSize.height
-                    }
+                ZStack {
+                    Color.black
+                    PlayerLayerView(player: player, videoGravity: videoGravity, pipHolder: pipHolder)
+
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+                            if showControls { scheduleAutoHide() }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 16)
+                                .onChanged { value in
+                                    if value.startLocation.x < 34 && value.translation.width > 12 && abs(value.translation.width) > abs(value.translation.height) * 1.3 {
+                                        exitSwipeHint = value.translation.width >= 85 ? "松手退出直播" : "右滑退出直播"
+                                    }
+                                }
+                                .onEnded { value in
+                                    let shouldExit = value.startLocation.x < 34 && value.translation.width >= 85
+                                    exitSwipeHint = nil
+                                    if shouldExit {
+                                        Haptics.light()
+                                        closeIptvPlayer()
+                                    }
+                                }
+                        )
+                        .onChange(of: isHardwareLandscape) { _, hwLand in
+                            isLandscape = hwLand
+                            if hwLand && orientationState.softLandscapeActive {
+                                orientationState.softLandscapeActive = false
+                            }
+                        }
 
                 if isBuffering {
                     ProgressView()
@@ -1673,7 +1760,7 @@ struct IptvPlayerView: View {
                         .allowsHitTesting(false)
                 }
 
-                if let banner = statusBanner {
+                if let banner = exitSwipeHint ?? statusBanner {
                     VStack {
                         Text(banner)
                             .font(.system(size: 13, weight: .semibold))
@@ -1691,19 +1778,14 @@ struct IptvPlayerView: View {
                     VStack {
                         HStack(spacing: 12) {
                             Button {
-                                hideControlsTask?.cancel()
-                                player.pause()
-                                if let onClose = onClose {
-                                    onClose()
-                                } else {
-                                    dismiss()
-                                }
+                                closeIptvPlayer()
                             } label: {
                                 Image(systemName: "chevron.left")
                                     .font(.system(size: 18, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 36, height: 36)
-                                    .background(Circle().fill(Color.white.opacity(0.14)))
+                                    .frame(width: 44, height: 44)
+                                    .background(Circle().fill(Color.white.opacity(0.16)))
+                                    .contentShape(Circle())
                             }
 
                             if let ch = activeChannel {
@@ -1734,7 +1816,8 @@ struct IptvPlayerView: View {
                             }
                             AirPlayButton().frame(width: 34, height: 34)
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.leading, leadingSafePad)
+                        .padding(.trailing, trailingSafePad)
                         .padding(.vertical, 12)
                         .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
 
@@ -1757,29 +1840,37 @@ struct IptvPlayerView: View {
                             }
                             Spacer()
                             Button("频道") { showChannelsSheet = true }.buttonStyle(MobilePillButtonStyle())
-                            let isCurrentlyLandscape = geo.size.width > geo.size.height
                             Button {
-                                if isCurrentlyLandscape {
+                                if effectiveLandscape {
                                     OrientationManager.switchToPortrait()
                                     showBanner("切换至竖屏")
                                 } else {
-                                    OrientationManager.enterLandscape()
+                                    OrientationManager.enterLandscape(allowSoftFallback: true)
                                     showBanner("切换至横屏")
                                 }
                                 Haptics.selection()
                                 scheduleAutoHide()
                             } label: {
-                                Image(systemName: isCurrentlyLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                                Image(systemName: effectiveLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
                                     .foregroundStyle(.white)
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 38, height: 38)
+                                    .contentShape(Rectangle())
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.leading, leadingSafePad)
+                        .padding(.trailing, trailingSafePad)
                         .padding(.vertical, 16)
                         .background(LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
                     }
                 }
+                }
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .clipped()
+                .rotationEffect(useSoftLandscape ? .degrees(90) : .zero)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                .animation(.easeInOut(duration: 0.22), value: useSoftLandscape)
             }
+            .ignoresSafeArea(edges: useSoftLandscape ? .all : [])
             .onAppear {
                 attachTimeControlObserver()
                 playCurrentChannel()
@@ -1793,6 +1884,7 @@ struct IptvPlayerView: View {
             timeControlObs?.invalidate()
             timeControlObs = nil
             player.pause()
+            player.replaceCurrentItem(with: nil)
             UIApplication.shared.isIdleTimerDisabled = false
             setPlaybackAudioSession(active: false)
             if onClose == nil {
@@ -1911,6 +2003,22 @@ struct IptvPlayerView: View {
         lineIdx = (lineIdx + 1) % ch.urls.count
         showBanner("切换至线路 \(lineIdx + 1)/\(ch.urls.count)")
         playCurrentChannel()
+    }
+
+    private func closeIptvPlayer() {
+        hideControlsTask?.cancel()
+        statusObs?.invalidate()
+        timeControlObs?.invalidate()
+        timeControlObs = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        UIApplication.shared.isIdleTimerDisabled = false
+        setPlaybackAudioSession(active: false)
+        if let onClose = onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     private func showBanner(_ text: String) {

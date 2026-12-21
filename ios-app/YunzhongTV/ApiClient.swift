@@ -930,7 +930,9 @@ final class ImageLoader {
                         let (data, response) = try await self.imageSession.data(for: req)
                         if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                            let img = UIImage(data: data) {
-                            let decoded = await img.byPreparingForDisplay() ?? img
+                            let decoded = await img.byPreparingThumbnail(ofSize: CGSize(width: 360, height: 540))
+                                ?? await img.byPreparingForDisplay()
+                                ?? img
                             let cost = Int(decoded.size.width * decoded.size.height * 4)
                             self.cache.setObject(decoded, forKey: key, cost: cost)
                             return decoded

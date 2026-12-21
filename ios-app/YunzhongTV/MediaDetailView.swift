@@ -22,7 +22,6 @@ struct MediaDetailView: View {
     @State private var isSearchingSources: Bool = false
     @State private var streamTask: Task<Void, Never>? = nil
     @State private var probeTasks: [Task<Void, Never>] = []
-    @State private var activePlayerLaunch: VodLaunchPayload? = nil
     @State private var statusMessage: String? = nil
     @State private var hasLoadedInitial: Bool = false
     @State private var expandSummary: Bool = false
@@ -84,44 +83,6 @@ struct MediaDetailView: View {
                     Image(systemName: "tv.and.mediabox")
                 }
                 .disabled(!store.isLoggedIn)
-            }
-        }
-        .orientationFullScreenCover(item: $activePlayerLaunch, initialLandscape: true) { payload, closeCover in
-            VodPlayerView(
-                mediaItem: item,
-                sources: sources,
-                initialSourceIndex: payload.sourceIndex,
-                initialEpisodeIndex: payload.episodeIndex,
-                initialPosition: payload.startPosition,
-                onClose: closeCover
-            ) { finalSourceIdx, finalEpIdx, finalPos, finalDur in
-                selectedSourceIdx = finalSourceIdx
-                if sources.indices.contains(finalSourceIdx) {
-                    userLockedSource = true
-                    lockedSourceKey = sources[finalSourceIdx].uniqueKey
-                    let sr = sources[finalSourceIdx]
-                    let epLabel = sr.episodes.indices.contains(finalEpIdx) ? sr.episodes[finalEpIdx].label : ""
-                    resumeProgress = PlayProgress(
-                        key: item.progressKey,
-                        title: item.title,
-                        mediaType: item.mediaType,
-                        cover: item.cover,
-                        source: sr.source,
-                        sourceName: sr.displayName,
-                        sourceTitle: sr.title,
-                        sourceId: item.sourceId,
-                        bgmId: item.bgmId,
-                        tmdbId: item.tmdbId,
-                        tmdbType: item.tmdbType,
-                        total: item.total,
-                        epIndex: finalEpIdx,
-                        epLabel: epLabel,
-                        position: finalPos,
-                        duration: finalDur,
-                        watchedEps: Array(store.watchedEpisodes(for: item.progressKey)).sorted()
-                    )
-                    syncEpisodeChunkToResume()
-                }
             }
         }
         .task {
@@ -435,8 +396,7 @@ struct MediaDetailView: View {
                                 let meta = episodeMetaMap[epNum]
                                 Button {
                                     let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
-                                    prepareForPlaybackLaunch()
-                                    activePlayerLaunch = VodLaunchPayload(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
+                                    launchVodPlayer(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
                                 } label: {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 3) {
@@ -476,8 +436,7 @@ struct MediaDetailView: View {
                                 Button {
                                     Haptics.selection()
                                     let startPos = (resumeProgress?.source == sr.source && isResumeEp) ? (resumeProgress?.position ?? 0) : 0
-                                    prepareForPlaybackLaunch()
-                                    activePlayerLaunch = VodLaunchPayload(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
+                                    launchVodPlayer(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
                                 } label: {
                                     HStack(spacing: 4) {
                                         Text(ep.label).lineLimit(1)
@@ -734,6 +693,50 @@ struct MediaDetailView: View {
         probeTasks.removeAll()
     }
 
+    private func launchVodPlayer(sourceIndex: Int, episodeIndex: Int, startPosition: Double) {
+        prepareForPlaybackLaunch()
+        let currentItem = item
+        let currentSources = sources
+        PlayerPresentationManager.shared.present(initialLandscape: true, store: store) { closePlayer in
+            VodPlayerView(
+                mediaItem: currentItem,
+                sources: currentSources,
+                initialSourceIndex: sourceIndex,
+                initialEpisodeIndex: episodeIndex,
+                initialPosition: startPosition,
+                onClose: closePlayer
+            ) { finalSourceIdx, finalEpIdx, finalPos, finalDur in
+                selectedSourceIdx = finalSourceIdx
+                if sources.indices.contains(finalSourceIdx) {
+                    userLockedSource = true
+                    lockedSourceKey = sources[finalSourceIdx].uniqueKey
+                    let sr = sources[finalSourceIdx]
+                    let epLabel = sr.episodes.indices.contains(finalEpIdx) ? sr.episodes[finalEpIdx].label : ""
+                    resumeProgress = PlayProgress(
+                        key: item.progressKey,
+                        title: item.title,
+                        mediaType: item.mediaType,
+                        cover: item.cover,
+                        source: sr.source,
+                        sourceName: sr.displayName,
+                        sourceTitle: sr.title,
+                        sourceId: item.sourceId,
+                        bgmId: item.bgmId,
+                        tmdbId: item.tmdbId,
+                        tmdbType: item.tmdbType,
+                        total: item.total,
+                        epIndex: finalEpIdx,
+                        epLabel: epLabel,
+                        position: finalPos,
+                        duration: finalDur,
+                        watchedEps: Array(store.watchedEpisodes(for: item.progressKey)).sorted()
+                    )
+                    syncEpisodeChunkToResume()
+                }
+            }
+        }
+    }
+
     private func startPrimaryPlayback() {
         guard let sr = activeSource, !sr.episodes.isEmpty else { return }
         var epIdx = 0
@@ -742,8 +745,7 @@ struct MediaDetailView: View {
             epIdx = PlaySourceResult.findMatchingEpisodeIndex(eps: sr.episodes, targetLabel: rp.epLabel, fallbackIdx: rp.epIndex)
             if rp.source == sr.source && rp.position > 5 { startPos = rp.position }
         }
-        prepareForPlaybackLaunch()
-        activePlayerLaunch = VodLaunchPayload(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
+        launchVodPlayer(sourceIndex: selectedSourceIdx, episodeIndex: epIdx, startPosition: startPos)
     }
 
     private func cycleCollectOrStatus() async {

@@ -2,54 +2,88 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+// MARK: - Orientation State (Shared Software-Landscape Fallback Flag)
+
+@MainActor
+final class OrientationState: ObservableObject {
+    static let shared = OrientationState()
+    /// Automatically turns true ONLY when the OS refuses hardware landscape rotation
+    /// (e.g. Control Center Portrait Orientation Lock on iPhone or iOS scene quirk).
+    /// Immediately resets to false the moment hardware landscape activates or user exits.
+    @Published var softLandscapeActive: Bool = false
+}
+
+// MARK: - Recursive Orientation Manager
+
 enum OrientationManager {
     static var mask: UIInterfaceOrientationMask = UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
     static var preferredPresentationOrientation: UIInterfaceOrientation = .portrait
+    private static var fallbackCheckWorkItem: DispatchWorkItem?
 
-    private static func activeWindowScene() -> UIWindowScene? {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first(where: { $0.activationState == .foregroundActive })
-            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    static func activeWindowScene() -> UIWindowScene? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
     }
 
-    private static func notifyAllViewControllers(from root: UIViewController?) {
+    static func activeKeyWindow(in scene: UIWindowScene?) -> UIWindow? {
+        guard let scene = scene else { return nil }
+        return scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first
+    }
+
+    private static func notifyAllViewControllers(from root: UIViewController?, visited: inout Set<ObjectIdentifier>) {
         guard let vc = root else { return }
+        let id = ObjectIdentifier(vc)
+        guard !visited.contains(id) else { return }
+        visited.insert(id)
+
         vc.setNeedsUpdateOfSupportedInterfaceOrientations()
+        for child in vc.children {
+            notifyAllViewControllers(from: child, visited: &visited)
+        }
         if let tab = vc as? UITabBarController, let vcs = tab.viewControllers {
-            for child in vcs { notifyAllViewControllers(from: child) }
-        } else if let nav = vc as? UINavigationController {
-            for child in nav.viewControllers { notifyAllViewControllers(from: child) }
-        } else {
-            for child in vc.children { notifyAllViewControllers(from: child) }
+            for child in vcs {
+                notifyAllViewControllers(from: child, visited: &visited)
+            }
+        }
+        if let nav = vc as? UINavigationController {
+            for child in nav.viewControllers {
+                notifyAllViewControllers(from: child, visited: &visited)
+            }
         }
         if let presented = vc.presentedViewController {
-            notifyAllViewControllers(from: presented)
+            notifyAllViewControllers(from: presented, visited: &visited)
+        }
+    }
+
+    static func refreshAllOrientationMasks(in windowScene: UIWindowScene?) {
+        guard let windowScene = windowScene else { return }
+        var visited = Set<ObjectIdentifier>()
+        for win in windowScene.windows {
+            notifyAllViewControllers(from: win.rootViewController, visited: &visited)
         }
     }
 
     static func prepareForLandscapePresentation() {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            mask = [.landscapeLeft, .landscapeRight]
-            preferredPresentationOrientation = .landscapeRight
-        } else {
-            mask = .all
-            preferredPresentationOrientation = .landscapeRight
-        }
-        if let windowScene = activeWindowScene() {
-            for win in windowScene.windows {
-                notifyAllViewControllers(from: win.rootViewController)
-            }
-        }
+        fallbackCheckWorkItem?.cancel()
+        fallbackCheckWorkItem = nil
+        mask = [.landscapeLeft, .landscapeRight]
+        preferredPresentationOrientation = .landscapeRight
+        refreshAllOrientationMasks(in: activeWindowScene())
     }
 
     static func setOrientation(
         _ newMask: UIInterfaceOrientationMask,
         preferred: UIInterfaceOrientationMask? = nil,
+        allowSoftFallback: Bool = false,
         retryOnFailure: Bool = true
     ) {
+        fallbackCheckWorkItem?.cancel()
+        fallbackCheckWorkItem = nil
+
         mask = newMask
         let target = preferred ?? newMask
+        let wantsLandscape = !target.contains(.portrait) && (target.contains(.landscapeLeft) || target.contains(.landscapeRight))
+
         if target.contains(.landscapeRight) && !target.contains(.portrait) {
             preferredPresentationOrientation = .landscapeRight
         } else if target.contains(.landscapeLeft) && !target.contains(.portrait) {
@@ -58,55 +92,96 @@ enum OrientationManager {
             preferredPresentationOrientation = .portrait
         }
 
-        guard let windowScene = activeWindowScene() else { return }
-        for win in windowScene.windows {
-            notifyAllViewControllers(from: win.rootViewController)
+        if !wantsLandscape {
+            Task { @MainActor in
+                OrientationState.shared.softLandscapeActive = false
+            }
         }
-        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
-            if retryOnFailure {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    setOrientation(newMask, preferred: preferred, retryOnFailure: false)
+
+        guard let windowScene = activeWindowScene() else {
+            if wantsLandscape && allowSoftFallback {
+                Task { @MainActor in
+                    OrientationState.shared.softLandscapeActive = true
                 }
             }
+            return
+        }
+
+        refreshAllOrientationMasks(in: windowScene)
+
+        DispatchQueue.main.async {
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in
+                if retryOnFailure {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        setOrientation(newMask, preferred: preferred, allowSoftFallback: allowSoftFallback, retryOnFailure: false)
+                    }
+                } else if wantsLandscape && allowSoftFallback {
+                    if !windowScene.interfaceOrientation.isLandscape {
+                        Task { @MainActor in
+                            OrientationState.shared.softLandscapeActive = true
+                        }
+                    }
+                }
+            }
+        }
+
+        if wantsLandscape {
+            let work = DispatchWorkItem {
+                if windowScene.interfaceOrientation.isLandscape {
+                    Task { @MainActor in
+                        OrientationState.shared.softLandscapeActive = false
+                    }
+                } else if retryOnFailure {
+                    setOrientation(newMask, preferred: preferred, allowSoftFallback: allowSoftFallback, retryOnFailure: false)
+                } else if allowSoftFallback {
+                    Task { @MainActor in
+                        OrientationState.shared.softLandscapeActive = true
+                    }
+                }
+            }
+            fallbackCheckWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
         }
     }
 
     static func lockPortraitIfPhone() {
+        fallbackCheckWorkItem?.cancel()
+        fallbackCheckWorkItem = nil
+        Task { @MainActor in
+            OrientationState.shared.softLandscapeActive = false
+        }
         if UIDevice.current.userInterfaceIdiom == .phone {
-            setOrientation(.portrait, preferred: .portrait)
+            setOrientation(.portrait, preferred: .portrait, allowSoftFallback: false)
         } else {
-            setOrientation(.all)
+            setOrientation(.all, preferred: .all, allowSoftFallback: false)
         }
     }
 
-    static func enterLandscape() {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            setOrientation([.landscapeLeft, .landscapeRight], preferred: .landscapeRight)
-        } else {
-            setOrientation([.landscapeLeft, .landscapeRight], preferred: .landscapeRight)
-        }
+    static func enterLandscape(allowSoftFallback: Bool = true) {
+        setOrientation([.landscapeLeft, .landscapeRight], preferred: .landscapeRight, allowSoftFallback: allowSoftFallback)
     }
 
     static func switchToPortrait() {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            setOrientation(.portrait, preferred: .portrait)
-        } else {
-            setOrientation(.portrait, preferred: .portrait)
+        fallbackCheckWorkItem?.cancel()
+        fallbackCheckWorkItem = nil
+        Task { @MainActor in
+            OrientationState.shared.softLandscapeActive = false
         }
+        setOrientation(.portrait, preferred: .portrait, allowSoftFallback: false)
     }
 
     static func allowLandscape() {
-        setOrientation([.landscapeLeft, .landscapeRight, .portrait])
+        setOrientation([.landscapeLeft, .landscapeRight, .portrait], allowSoftFallback: false)
     }
 
     static func forceLandscape() {
-        enterLandscape()
+        enterLandscape(allowSoftFallback: true)
     }
 }
 
-final class OrientationHostingController<Content: View>: UIHostingController<Content> {
-    var allowedMask: UIInterfaceOrientationMask = OrientationManager.mask
+// MARK: - Orientation-Aware UIHostingController
 
+final class OrientationHostingController<Content: View>: UIHostingController<Content> {
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         OrientationManager.mask
     }
@@ -129,140 +204,95 @@ final class OrientationHostingController<Content: View>: UIHostingController<Con
         if isLandscapeMask,
            let orient = view.window?.windowScene?.interfaceOrientation,
            orient.isPortrait {
-            OrientationManager.enterLandscape()
+            OrientationManager.enterLandscape(allowSoftFallback: true)
         }
     }
 }
 
-private struct OrientationPresenterBridge<Item: Identifiable>: UIViewControllerRepresentable {
-    @Binding var item: Item?
-    let initialLandscape: Bool
-    let contentBuilder: (Item, @escaping () -> Void) -> AnyView
+// MARK: - Direct UIKit Player Presenter (Zero SwiftUI Bridge Deadlock)
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
+@MainActor
+final class PlayerPresentationManager {
+    static let shared = PlayerPresentationManager()
+    private weak var activeHostVC: UIViewController?
 
-    func makeUIViewController(context: Context) -> UIViewController {
-        let vc = UIViewController()
-        vc.view.backgroundColor = .clear
-        vc.view.isUserInteractionEnabled = false
-        return vc
-    }
+    private init() {}
 
-    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
-        context.coordinator.parent = self
-        if let activeItem = item {
-            if let existing = context.coordinator.presentedHostVC,
-               context.coordinator.presentedItemID == AnyHashable(activeItem.id) {
-                existing.rootView = contentBuilder(activeItem) {
-                    DispatchQueue.main.async {
-                        self.item = nil
-                    }
-                }
+    func present<Content: View>(
+        initialLandscape: Bool = true,
+        store: AppStore,
+        @ViewBuilder content: (@escaping () -> Void) -> Content
+    ) {
+        if let existing = activeHostVC {
+            if existing.presentingViewController != nil && !existing.isBeingDismissed {
                 return
             }
-            guard context.coordinator.presentedHostVC == nil else { return }
-            let capturedID = AnyHashable(activeItem.id)
-            context.coordinator.presentedItemID = capturedID
+            activeHostVC = nil
+        }
 
-            if initialLandscape {
-                OrientationManager.prepareForLandscapePresentation()
-            }
-            let closeAction: () -> Void = {
-                DispatchQueue.main.async {
-                    self.item = nil
-                }
-            }
-            let hostVC = OrientationHostingController(rootView: contentBuilder(activeItem, closeAction))
-            hostVC.modalPresentationStyle = .fullScreen
-            hostVC.modalPresentationCapturesStatusBarAppearance = true
-            hostVC.view.backgroundColor = .black
-            context.coordinator.presentedHostVC = hostVC
+        guard let scene = OrientationManager.activeWindowScene(),
+              let window = OrientationManager.activeKeyWindow(in: scene),
+              var presenter = window.rootViewController else {
+            return
+        }
+        while let next = presenter.presentedViewController {
+            presenter = next
+        }
 
-            DispatchQueue.main.async {
-                guard self.item?.id == activeItem.id,
-                      let presenter = Self.topMostPresenter(from: uiViewController) else {
-                    if context.coordinator.presentedHostVC === hostVC {
-                        context.coordinator.presentedHostVC = nil
-                        context.coordinator.presentedItemID = nil
-                    }
-                    return
-                }
-                if presenter.presentedViewController == nil {
-                    presenter.present(hostVC, animated: true) {
-                        if self.initialLandscape,
-                           let orient = hostVC.view.window?.windowScene?.interfaceOrientation,
-                           orient.isPortrait {
-                            OrientationManager.enterLandscape()
-                        }
-                    }
-                }
+        OrientationState.shared.softLandscapeActive = false
+        if initialLandscape {
+            OrientationManager.prepareForLandscapePresentation()
+        }
+
+        let closeAction: () -> Void = {
+            PlayerPresentationManager.shared.dismiss()
+        }
+
+        let rootView = content(closeAction)
+            .environmentObject(store)
+            .preferredColorScheme(.dark)
+            .tint(AppTheme.accent)
+
+        let hostVC = OrientationHostingController(rootView: rootView)
+        hostVC.modalPresentationStyle = .fullScreen
+        hostVC.modalPresentationCapturesStatusBarAppearance = true
+        hostVC.view.backgroundColor = .black
+        activeHostVC = hostVC
+
+        presenter.present(hostVC, animated: true) {
+            if initialLandscape,
+               let orient = hostVC.view.window?.windowScene?.interfaceOrientation,
+               orient.isPortrait {
+                OrientationManager.enterLandscape(allowSoftFallback: true)
             }
-        } else if let hostVC = context.coordinator.presentedHostVC {
-            context.coordinator.presentedHostVC = nil
-            context.coordinator.presentedItemID = nil
-            hostVC.dismiss(animated: true) {
+        }
+    }
+
+    func dismiss(completion: (() -> Void)? = nil) {
+        OrientationState.shared.softLandscapeActive = false
+        let vc = activeHostVC
+        activeHostVC = nil
+
+        if let vc = vc {
+            vc.dismiss(animated: true) {
                 OrientationManager.lockPortraitIfPhone()
+                completion?()
             }
-        }
-    }
-
-    private static func topMostPresenter(from base: UIViewController) -> UIViewController? {
-        var cur: UIViewController? = base
-        while let next = cur?.presentedViewController {
-            cur = next
-        }
-        return cur
-    }
-
-    final class Coordinator {
-        var parent: OrientationPresenterBridge<Item>
-        var presentedHostVC: OrientationHostingController<AnyView>? = nil
-        var presentedItemID: AnyHashable? = nil
-
-        init(parent: OrientationPresenterBridge<Item>) {
-            self.parent = parent
+        } else if let scene = OrientationManager.activeWindowScene(),
+                  let window = OrientationManager.activeKeyWindow(in: scene),
+                  let top = window.rootViewController?.presentedViewController {
+            top.dismiss(animated: true) {
+                OrientationManager.lockPortraitIfPhone()
+                completion?()
+            }
+        } else {
+            OrientationManager.lockPortraitIfPhone()
+            completion?()
         }
     }
 }
 
-struct OrientationFullScreenCover<Item: Identifiable, CoverContent: View>: ViewModifier {
-    @EnvironmentObject private var store: AppStore
-    @Binding var item: Item?
-    let initialLandscape: Bool
-    @ViewBuilder let coverContent: (Item, @escaping () -> Void) -> CoverContent
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                OrientationPresenterBridge(
-                    item: $item,
-                    initialLandscape: initialLandscape,
-                    contentBuilder: { activeItem, closeCover in
-                        AnyView(
-                            coverContent(activeItem, closeCover)
-                                .environmentObject(store)
-                                .preferredColorScheme(.dark)
-                                .tint(AppTheme.accent)
-                        )
-                    }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-            )
-    }
-}
-
-extension View {
-    func orientationFullScreenCover<Item: Identifiable, Content: View>(
-        item: Binding<Item?>,
-        initialLandscape: Bool = true,
-        @ViewBuilder content: @escaping (Item, @escaping () -> Void) -> Content
-    ) -> some View {
-        modifier(OrientationFullScreenCover(item: item, initialLandscape: initialLandscape, coverContent: content))
-    }
-}
+// MARK: - Audio Session & Clean AppDelegate
 
 func setPlaybackAudioSession(active: Bool) {
     let session = AVAudioSession.sharedInstance()
@@ -287,6 +317,11 @@ final class IosAppDelegate: NSObject, UIApplicationDelegate {
         // Default to .ambient so launching the app never interrupts user's background music.
         try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [])
         registerQuickActions(application)
+        if let shortcut = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcut.type)
+            }
+        }
         return true
     }
 
@@ -299,17 +334,11 @@ final class IosAppDelegate: NSObject, UIApplicationDelegate {
 
     func application(
         _ application: UIApplication,
-        configurationForConnecting connectingSceneSession: UISceneSession,
-        options: UIScene.ConnectionOptions
-    ) -> UISceneConfiguration {
-        if let shortcut = options.shortcutItem {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcut.type)
-            }
-        }
-        let cfg = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
-        cfg.delegateClass = IosSceneDelegate.self
-        return cfg
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcutItem.type)
+        completionHandler(true)
     }
 
     private func registerQuickActions(_ application: UIApplication) {
@@ -339,16 +368,5 @@ final class IosAppDelegate: NSObject, UIApplicationDelegate {
                 icon: UIApplicationShortcutIcon(systemImageName: "bookmark.fill")
             )
         ]
-    }
-}
-
-final class IosSceneDelegate: NSObject, UIWindowSceneDelegate {
-    func windowScene(
-        _ windowScene: UIWindowScene,
-        performActionFor shortcutItem: UIApplicationShortcutItem,
-        completionHandler: @escaping (Bool) -> Void
-    ) {
-        NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcutItem.type)
-        completionHandler(true)
     }
 }

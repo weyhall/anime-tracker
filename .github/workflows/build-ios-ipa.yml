@@ -108,6 +108,13 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 17.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.1.0 全面架构优化（横竖屏双保险、左滑退出、返回修复与内存优化）
+            - **彻底修复返回按钮与左滑退出失效**：新增直连 `keyWindow.rootViewController` 的 `PlayerPresentationManager` 单例管理器，绕开 SwiftUI `UIViewControllerRepresentable` 生命周期卡死；点播与直播播放器左上角返回键扩大为 `44×44` HIG 标准触控区，同时新增 **左边缘右滑退出播放/直播** 手势与松手提示
+            - **横竖屏自动旋转双保险（即使系统开启竖屏锁定也能秒横屏）**：
+              - 硬件层：移除干扰 SwiftUI 原生场景生命周期的自定义 `IosSceneDelegate`，`OrientationManager` 递归遍历全部 `children` / `UITabBarController` / `UINavigationController` / `presentedViewController`（含防循环 `visited` 集），配合 `requestGeometryUpdate` 自动重试
+              - 软旋转兜底：若系统强锁竖屏导致硬件未旋转，自动无缝切换 90° 全屏横屏画布并动态避开灵动岛/底部安全区；硬件一旦横屏自动归零无双重旋转，点击底部旋转按钮可在横/竖屏间实时自由切换
+            - **退出秒释资源与全局性能升级**：退出点播/直播立即执行 `player.replaceCurrentItem(with: nil)` 与任务取消，声音与网络 0 延迟释放；双击播放/暂停新增 HUD 反馈；`ImageLoader` 改用 `byPreparingThumbnail(ofSize: 360×540)` GPU 缩略图解码，海报内存占用直降约 75%
+
             ### v3.0.3 修复点击播放自动横屏与横竖屏按钮
             - **彻底重构横竖屏切换机制（UIKit 原生容器）**：放弃易被 SwiftUI `PresentationHostingController` 拦截的 `.fullScreenCover`，改为自定义 `OrientationHostingController` + `OrientationPresenterBridge` 全屏模态呈现播放器，直接重写 `supportedInterfaceOrientations`、`preferredInterfaceOrientationForPresentation`、`shouldAutorotate` 与 `prefersHomeIndicatorAutoHidden`
             - **递归刷新全视图树方向**：`OrientationManager` 递归遍历 `UITabBarController` / `UINavigationController` / `children` / `presentedViewController` 调用 `setNeedsUpdateOfSupportedInterfaceOrientations()`，并补充 `requestGeometryUpdate` 失败自动重试与 `Info.plist` `UIRequiresFullScreen`

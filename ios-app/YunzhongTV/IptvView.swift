@@ -14,7 +14,6 @@ struct IptvView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String? = nil
     @State private var showManagerSheet = false
-    @State private var launchPayload: IptvLaunchPayload? = nil
     @State private var hasLoadedOnce: Bool = false
 
     private var groups: [String] {
@@ -98,7 +97,10 @@ struct IptvView: View {
                                 let epg = store.currentAndNextProgram(for: ch.name)
                                 Button {
                                     Haptics.selection()
-                                    launchPayload = IptvLaunchPayload(channels: filteredChannels, index: idx)
+                                    let snapshot = filteredChannels
+                                    PlayerPresentationManager.shared.present(initialLandscape: true, store: store) { closePlayer in
+                                        IptvPlayerView(channels: snapshot, initialIndex: idx, onClose: closePlayer)
+                                    }
                                 } label: {
                                     HStack(spacing: 12) {
                                         IptvLogoView(logoUrl: ch.logo)
@@ -173,9 +175,6 @@ struct IptvView: View {
                     selectedGroup = "全部"
                     Task { await loadActivePlaylist(forceRefresh: true, showSpinner: true) }
                 }
-            }
-            .orientationFullScreenCover(item: $launchPayload, initialLandscape: true) { payload, closeCover in
-                IptvPlayerView(channels: payload.channels, initialIndex: payload.index, onClose: closeCover)
             }
         }
         .task {
