@@ -104,13 +104,13 @@ struct QrScannerSheet: View {
             .navigationTitle("扫一扫登录电视")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button(torchOn ? "关灯" : "手电") {
                         torchOn.toggle()
                     }
                     .disabled(!cameraAuthorized || !store.isLoggedIn)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
             }

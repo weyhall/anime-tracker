@@ -318,7 +318,7 @@ struct ChangePasswordSheet: View {
             .navigationTitle("修改登录密码")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("取消") { dismiss() }
                 }
             }

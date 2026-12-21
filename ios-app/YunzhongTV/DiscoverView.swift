@@ -93,7 +93,7 @@ struct DiscoverHubView: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
-                    .onChange(of: channel) { _, next in
+                    .onChange(of: channel) { next in
                         Haptics.selection()
                         if next != .calendar {
                             activeCollection = next.subCollections.first?.key ?? ""
@@ -164,7 +164,7 @@ struct DiscoverHubView: View {
             .background(AppTheme.bgGradient.ignoresSafeArea())
             .navigationTitle("发现")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         Haptics.selection()
                         store.showSearchSheet = true
@@ -342,7 +342,7 @@ struct MyLibraryView: View {
                             }
                             .pickerStyle(.segmented)
                             .padding(.horizontal, 16)
-                            .onChange(of: mediaType) { _, _ in
+                            .onChange(of: mediaType) { _ in
                                 Haptics.selection()
                                 statusFilter = "全部"
                                 allItems = []
@@ -449,7 +449,7 @@ struct SearchSheetView: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
-                    .onChange(of: channel) { _, _ in
+                    .onChange(of: channel) { _ in
                         if !query.trimmingCharacters(in: .whitespaces).isEmpty { triggerSearch() }
                     }
 
@@ -507,7 +507,7 @@ struct SearchSheetView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "输入番剧 / 电影 / 剧集名称")
             .onSubmit(of: .search) { triggerSearch() }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
             }

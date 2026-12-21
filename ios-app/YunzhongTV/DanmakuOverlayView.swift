@@ -35,7 +35,7 @@ struct DanmakuOverlayView: View {
                         let resolved = context.resolve(
                             Text(comment.text)
                                 .font(.system(size: fontSize, weight: .bold))
-                                .foregroundStyle(color)
+                                .foregroundColor(color)
                         )
 
                         if comment.mode == 4 || comment.mode == 5 {

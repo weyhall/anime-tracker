@@ -491,7 +491,7 @@ struct VodPlayerView: View {
                                     handleDragEnded(value: value, size: canvasSize)
                                 }
                         )
-                        .onChange(of: isHoldingFastForward) { _, holding in
+                        .onChange(of: isHoldingFastForward) { holding in
                             if holding {
                                 guard !isLocked && isPlaying && dragMode == .none else { return }
                                 if !isTempFastForward {
@@ -504,7 +504,7 @@ struct VodPlayerView: View {
                                 if isPlaying { player.rate = playbackRate }
                             }
                         }
-                        .onChange(of: isHardwareLandscape) { _, hwLand in
+                        .onChange(of: isHardwareLandscape) { hwLand in
                             isLandscape = hwLand
                             if hwLand && orientationState.softLandscapeActive {
                                 orientationState.softLandscapeActive = false
@@ -1000,7 +1000,7 @@ struct VodPlayerView: View {
             .navigationTitle("选集（\(activeSource?.displayName ?? "")）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { showEpisodesSheet = false }
                 }
             }
@@ -1040,7 +1040,7 @@ struct VodPlayerView: View {
             .navigationTitle("切换播放线路")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { showSourcesSheet = false }
                 }
             }
@@ -1087,7 +1087,7 @@ struct VodPlayerView: View {
             .navigationTitle("片头 / 片尾设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { showSkipSheet = false }
                 }
             }
@@ -1746,7 +1746,7 @@ struct IptvPlayerView: View {
                                     }
                                 }
                         )
-                        .onChange(of: isHardwareLandscape) { _, hwLand in
+                        .onChange(of: isHardwareLandscape) { hwLand in
                             isLandscape = hwLand
                             if hwLand && orientationState.softLandscapeActive {
                                 orientationState.softLandscapeActive = false
@@ -1925,7 +1925,7 @@ struct IptvPlayerView: View {
                 .navigationTitle("切换频道")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .navigationBarTrailing) {
                         Button("完成") { showChannelsSheet = false }
                     }
                 }

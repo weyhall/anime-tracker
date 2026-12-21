@@ -157,7 +157,7 @@ struct IptvView: View {
             .background(AppTheme.bgGradient.ignoresSafeArea())
             .navigationTitle("IPTV 直播")
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
                         showManagerSheet = true
                     } label: {
@@ -302,7 +302,7 @@ struct IptvSourceManagerSheet: View {
             .navigationTitle("管理直播源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
                 }
             }

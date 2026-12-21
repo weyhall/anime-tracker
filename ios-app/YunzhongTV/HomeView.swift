@@ -61,7 +61,7 @@ struct HomeView: View {
             .background(AppTheme.bgGradient.ignoresSafeArea())
             .navigationTitle("云中TV")
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
                         Haptics.selection()
                         store.showQrScannerSheet = true
@@ -84,7 +84,7 @@ struct HomeView: View {
             await loadHome(showSpinner: !hasLoadedOnce)
             hasLoadedOnce = true
         }
-        .onChange(of: store.isLoggedIn) { _, _ in
+        .onChange(of: store.isLoggedIn) { _ in
             Task { await loadHome(showSpinner: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .yunzhongPlaybackProgressUpdated)) { _ in

@@ -106,7 +106,11 @@ jobs:
           tag_name: ios-v${{ env.IOS_VERSION }}
           name: "云中TV iOS 原生版 v${{ env.IOS_VERSION }} (.ipa)"
           body: |
-            云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 17.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
+            云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 16.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
+
+            ### v3.1.2 向下兼容 iOS 16.0
+            - **最低系统版本降至 iOS 16.0**：调整 `IPHONEOS_DEPLOYMENT_TARGET` 至 `16.0`，全面兼容 **iOS 16.0–26.0**（iOS 16–18 使用 `.ultraThinMaterial` 磨砂玻璃，iOS 26 自动启用 Liquid Glass）
+            - **替换全部 iOS 17 专属 SwiftUI API**：统一将双参数 `.onChange(of:)` 替换为单参数版本，将 `.topBarLeading` / `.topBarTrailing` 替换为 `.navigationBarLeading` / `.navigationBarTrailing`，并将弹幕 `Canvas` 内 `Text.foregroundStyle` 替换为 `Text.foregroundColor`
 
             ### v3.1.1 全端同步升级
             - **继续观看管理与海报云端回写**：首页「继续观看」卡片新增 **长按菜单移除**（调用 `DELETE /api/play/progress` 实时删除云端记录）；自动补全缺失海报后同步回写云端，全端共享封面
@@ -151,7 +155,7 @@ jobs:
             - **首页聚合 / 发现 / 详情 / IPTV 全打通**：Hero 轮播 +「继续观看」进度条横栏、SSE 并发流式搜源 + 真实流画质探活（`4K/1080P/720P`）、Bangumi 单集中文标题、50 集/组分段、IPTV 频道快搜 / 台标 / XMLTV EPG 实时节目单
 
             ### 侧载安装方式
-            - **TrollStore（iOS 17.0 等支持版本）**：免签名直接永久安装使用
+            - **TrollStore（iOS 16.0–17.0 等支持版本）**：免签名直接永久安装使用
             - **AltStore / SideStore / Sideloadly / 爱思助手 / 轻松签**：导入 `yunzhong-tv-v${{ env.IOS_VERSION }}-ios-native.ipa` 并使用 Apple ID 或个人签名证书安装（Bundle ID：`com.weyhall.yunzhongtv`）
           files: dist/${{ env.IPA_NAME }}
           fail_on_unmatched_files: true
