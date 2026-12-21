@@ -565,10 +565,11 @@ export async function getAuthenticatedUser(request, env) {
   if (!session) return null;
   if (session.role === "admin") {
     const authCfg = await readAuthConfig(env);
-    if ((session.sv || 0) !== (authCfg.adminSessionVersion || 0)) {
+    const sv = authCfg.adminSessionVersion || 0;
+    if ((session.sv || 0) !== sv) {
       return null;
     }
-    return { uid: "admin", username: "admin", role: "admin" };
+    return { uid: "admin", username: "admin", role: "admin", sv };
   }
   if (!hasStorageBound(env)) return null;
   const record = await readUserByUsername(env, String(session.username || "").toLowerCase());

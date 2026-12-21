@@ -501,7 +501,24 @@ async function handleRequest(request, env, ctx) {
         if (!sessionSecret) {
           return jsonResponse({ error: "服务器未配置 ACCESS_PASSWORD" }, 500);
         }
-        const sessionToken = await createSessionToken(sessionSecret, poll.user);
+        let sessionSv = 0;
+        if (poll.user.role === "admin") {
+          const authCfg = await readAuthConfig(env);
+          const curSv = authCfg.adminSessionVersion || 0;
+          if (Math.max(0, Number(poll.user.sv) || 0) !== curSv) {
+            return jsonResponse({ status: "expired" }, 200, {
+              "Cache-Control": "no-store, no-cache, must-revalidate",
+              Pragma: "no-cache",
+            });
+          }
+          sessionSv = curSv;
+        }
+        const sessionToken = await createSessionToken(sessionSecret, {
+          uid: poll.user.uid,
+          username: poll.user.username,
+          role: poll.user.role,
+          sv: sessionSv,
+        });
         return jsonResponse(
           { status: "approved", user: { uid: poll.user.uid, username: poll.user.username, role: poll.user.role } },
           200,
