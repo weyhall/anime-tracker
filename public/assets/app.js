@@ -3359,6 +3359,35 @@
         .replace(/[\s\-_:：·・!！?？.,，。'"“”‘’()（）\[\]【】]/g, "");
     }
 
+    const CONTINUE_COVER_CACHE_LS = "anime_continue_cover_cache_v1";
+    const continueCoverTried = new Set();
+    let continueCoverCacheMem = null;
+
+    function readContinueCoverCache() {
+      if (continueCoverCacheMem) return continueCoverCacheMem;
+      try {
+        const raw = JSON.parse(localStorage.getItem(CONTINUE_COVER_CACHE_LS) || "{}");
+        continueCoverCacheMem = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+      } catch {
+        continueCoverCacheMem = {};
+      }
+      return continueCoverCacheMem;
+    }
+
+    function saveContinueCoverCacheEntry(recKey, normTitle, coverUrl) {
+      if (!coverUrl || !isSafeHttpUrl(coverUrl)) return;
+      const cache = readContinueCoverCache();
+      if (recKey) cache["k:" + recKey] = coverUrl;
+      if (normTitle) cache["t:" + normTitle] = coverUrl;
+      const keys = Object.keys(cache);
+      if (keys.length > 200) {
+        keys.slice(0, keys.length - 200).forEach((k) => delete cache[k]);
+      }
+      try {
+        localStorage.setItem(CONTINUE_COVER_CACHE_LS, JSON.stringify(cache));
+      } catch {}
+    }
+
     function enrichContinueCover(rec) {
       if (rec.cover && isSafeHttpUrl(rec.cover)) return rec.cover;
       const nt = normalizeContinueTitle(rec.title || "");
@@ -3381,7 +3410,135 @@
         const hitDisc = findInList(cached?.items);
         if (hitDisc) return hitDisc;
       }
+      const coverCache = readContinueCoverCache();
+      if (rec.key && coverCache["k:" + rec.key] && isSafeHttpUrl(coverCache["k:" + rec.key])) {
+        return coverCache["k:" + rec.key];
+      }
+      if (nt && coverCache["t:" + nt] && isSafeHttpUrl(coverCache["t:" + nt])) {
+        return coverCache["t:" + nt];
+      }
       return "";
+    }
+
+    async function lookupCoverForContinueEntry(rec) {
+      const mt = rec.mediaType || "anime";
+      if (rec.bgmId) {
+        try {
+          const det = await api(
+            "/api/discover/detail?kind=" + encodeURIComponent(mt) + "&id=" + encodeURIComponent(String(rec.bgmId))
+          );
+          if (det && det.cover && isSafeHttpUrl(det.cover)) {
+            return { cover: det.cover, bgmId: Number(rec.bgmId) };
+          }
+        } catch {}
+      } else if (rec.tmdbId) {
+        try {
+          const tType = rec.tmdbType === "movie" ? "movie" : "tv";
+          const det = await api(
+            "/api/discover/detail?kind=" + encodeURIComponent(mt || tType) + "&id=" + encodeURIComponent("tmdb:" + tType + ":" + rec.tmdbId)
+          );
+          if (det && det.cover && isSafeHttpUrl(det.cover)) {
+            return { cover: det.cover, tmdbId: Number(rec.tmdbId), tmdbType: tType };
+          }
+        } catch {}
+      }
+      const queries = [];
+      const rawTitle = String(rec.title || "").trim();
+      const shortKw = playSearchKeyword(rawTitle);
+      if (rawTitle) queries.push(rawTitle);
+      if (shortKw && shortKw !== rawTitle) queries.push(shortKw);
+      for (const q of queries) {
+        try {
+          const res = await api(
+            "/api/meta/search?q=" + encodeURIComponent(q) + "&mediaType=" + encodeURIComponent(mt) + "&source=auto"
+          );
+          const list = Array.isArray(res?.results) ? res.results : [];
+          const hit = list.find((r) => r && r.cover && isSafeHttpUrl(r.cover));
+          if (hit) {
+            return {
+              cover: hit.cover,
+              bgmId: Number(hit.bgmId) || null,
+              tmdbId: Number(hit.tmdbId) || null,
+              tmdbType: hit.tmdbType === "movie" || hit.tmdbType === "tv" ? hit.tmdbType : "",
+            };
+          }
+        } catch {}
+      }
+      return null;
+    }
+
+    let continueHydrateRunning = false;
+    async function hydrateMissingContinueCovers(entries) {
+      if (!currentUser || continueHydrateRunning || !Array.isArray(entries)) return;
+      const targets = entries
+        .filter((r) => r && r.key && !r.cover && !continueCoverTried.has(r.key))
+        .slice(0, 6);
+      if (targets.length === 0) return;
+      continueHydrateRunning = true;
+      targets.forEach((r) => continueCoverTried.add(r.key));
+      let updatedAny = false;
+      try {
+        await Promise.all(
+          targets.map(async (rec) => {
+            const hit = await lookupCoverForContinueEntry(rec);
+            if (!hit || !hit.cover) return;
+            const nt = normalizeContinueTitle(rec.title || "");
+            saveContinueCoverCacheEntry(rec.key, nt, hit.cover);
+            const remotePrev = remoteProgressCache[rec.key];
+            if (remotePrev && typeof remotePrev === "object") {
+              remotePrev.cover = hit.cover;
+              if (!remotePrev.bgmId && hit.bgmId) remotePrev.bgmId = hit.bgmId;
+              if (!remotePrev.tmdbId && hit.tmdbId) {
+                remotePrev.tmdbId = hit.tmdbId;
+                if (!remotePrev.tmdbType && hit.tmdbType) remotePrev.tmdbType = hit.tmdbType;
+              }
+            }
+            const localMap = readLocalProgress();
+            const localPrev = localMap[rec.key];
+            if (localPrev && typeof localPrev === "object") {
+              localPrev.cover = hit.cover;
+              if (!localPrev.bgmId && hit.bgmId) localPrev.bgmId = hit.bgmId;
+              if (!localPrev.tmdbId && hit.tmdbId) {
+                localPrev.tmdbId = hit.tmdbId;
+                if (!localPrev.tmdbType && hit.tmdbType) localPrev.tmdbType = hit.tmdbType;
+              }
+              writeLocalProgress(localMap);
+            }
+            updatedAny = true;
+            // 回写云端进度并完整保留原有字段，使 Web / iOS / tvOS 三端共享海报
+            const base = remotePrev && typeof remotePrev === "object" ? { ...rec, ...remotePrev } : { ...rec };
+            const payload = {
+              key: rec.key,
+              title: base.title || rec.title,
+              mediaType: base.mediaType || rec.mediaType || "anime",
+              cover: hit.cover,
+              source: base.source || "",
+              sourceName: base.sourceName || "",
+              sourceTitle: base.sourceTitle || "",
+              sourceId: base.sourceId || "",
+              epIndex: Number(base.epIndex) || 0,
+              epLabel: base.epLabel || "",
+              position: Number(base.position) || 0,
+              duration: Number(base.duration) || 0,
+              total: Number(base.total) || 0,
+              bgmId: Number(base.bgmId || hit.bgmId) || null,
+              tmdbId: Number(base.tmdbId || hit.tmdbId) || null,
+              tmdbType: base.tmdbType || hit.tmdbType || "",
+              watchedEps: Array.isArray(base.watchedEps) ? base.watchedEps : [],
+            };
+            api("/api/play/progress", { method: "PUT", body: JSON.stringify(payload) })
+              .then((res) => {
+                if (res && res.record) remoteProgressCache[rec.key] = res.record;
+              })
+              .catch(() => {});
+          })
+        );
+      } finally {
+        continueHydrateRunning = false;
+      }
+      if (updatedAny) {
+        renderContinueWatching();
+      }
     }
 
     function getContinueWatchingEntries() {
@@ -3483,7 +3640,7 @@
         } else {
           const fallback = document.createElement("span");
           fallback.className = "continue-poster-fallback";
-          fallback.textContent = (rec.title || "剧").slice(0, 1);
+          fallback.textContent = rec.title || "继续观看";
           poster.appendChild(fallback);
         }
 
@@ -3583,6 +3740,7 @@
         frag.appendChild(card);
       }
       rail.replaceChildren(frag);
+      hydrateMissingContinueCovers(list);
     }
 
     /** 合并本地（有秒数）与服务端（跨设备）记录 */
