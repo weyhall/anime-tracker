@@ -513,6 +513,13 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                 </div>
               </div>
             </div>
+            <div id="dplayerSeasonsRow" class="dplayer-row hidden">
+              <span class="dplayer-label">
+                季数
+                <em id="dplayerSeasonCount" class="dplayer-label-sub"></em>
+              </span>
+              <div id="dplayerSeasons" class="dplayer-seasons"></div>
+            </div>
             <div class="dplayer-row dplayer-sources-row">
               <div class="dplayer-sources-head">
                 <span class="dplayer-label">

@@ -239,11 +239,13 @@ struct CalendarPayload {
 
 struct SeriesRelation: Identifiable, Hashable {
     var id: String {
+        if isSeason && tmdbId > 0 { return "tmdb:\(tmdbType):\(tmdbId):s\(seasonNumber)" }
         if !sourceId.isEmpty { return "\(source):\(sourceId)" }
         if tmdbId > 0 { return "tmdb:\(tmdbType):\(tmdbId)" }
         if bgmId > 0 { return "bgm:\(bgmId)" }
         return "\(source):\(title):\(seasonNumber)"
     }
+    var isSeason: Bool = false
     var bgmId: Int64 = 0
     var tmdbId: Int64 = 0
     var tmdbType: String = ""
@@ -268,8 +270,8 @@ struct SeriesRelation: Identifiable, Hashable {
     var actors: String = ""
 
     static func fromDict(_ o: [String: Any]) -> SeriesRelation? {
-        if jsonBool(o, "isSeason") { return nil }
         var sr = SeriesRelation()
+        sr.isSeason = jsonBool(o, "isSeason")
         sr.bgmId = jsonInt64(o, "id")
         sr.tmdbId = jsonInt64(o, "tmdbId")
         sr.tmdbType = jsonString(o, "tmdbType")
@@ -434,6 +436,62 @@ enum PlaySearchKeywordHelper {
         }
 
         return Array(candidates.prefix(4))
+    }
+
+    static func chineseNumeral(_ n: Int) -> String {
+        guard n > 0 && n < 100 else { return "\(n)" }
+        let chars = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+        if n < 10 { return chars[n] }
+        if n == 10 { return "十" }
+        if n < 20 { return "十" + chars[n % 10] }
+        return chars[n / 10] + "十" + (n % 10 > 0 ? chars[n % 10] : "")
+    }
+
+    static func extractSeasonNumber(from title: String) -> Int {
+        let s = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return 0 }
+        if let regex = try? NSRegularExpression(pattern: "第\\s*([0-9]+|[零〇一二三四五六七八九十百两]+)\\s*(?:季|部|部分)", options: []),
+           let match = regex.firstMatch(in: s, options: [], range: NSRange(s.startIndex..., in: s)),
+           let r = Range(match.range(at: 1), in: s) {
+            let tok = String(s[r])
+            if let num = Int(tok) { return num }
+            let map: [Character: Int] = ["零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
+            var total = 0
+            var cur = 0
+            for ch in tok {
+                if let d = map[ch] { cur = d }
+                else if ch == "十" { total += (cur == 0 ? 1 : cur) * 10; cur = 0 }
+                else if ch == "百" { total += (cur == 0 ? 1 : cur) * 100; cur = 0 }
+                else { return 0 }
+            }
+            return total + cur
+        }
+        if let regex = try? NSRegularExpression(pattern: "(?:Season\\s*(\\d+)|S(\\d{1,2})\\b)", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: s, options: [], range: NSRange(s.startIndex..., in: s)) {
+            if match.range(at: 1).location != NSNotFound, let r = Range(match.range(at: 1), in: s), let n = Int(s[r]) {
+                return n
+            }
+            if match.range(at: 2).location != NSNotFound, let r = Range(match.range(at: 2), in: s), let n = Int(s[r]) {
+                return n
+            }
+        }
+        return 0
+    }
+
+    static func seasonDisplayLabel(seasonNumber: Int, fallbackTitle: String = "") -> String {
+        if seasonNumber == 0 {
+            let trimmed = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "特别篇" : trimmed
+        }
+        return "第 \(seasonNumber) 季"
+    }
+
+    static func seasonSearchKeyword(baseTitle: String, seasonNumber: Int, seasonTitle: String = "") -> String {
+        let base = primaryKeyword(title: baseTitle, mediaType: "tv")
+        if seasonNumber == 0 {
+            return "\(base) 特别篇"
+        }
+        return "\(base) 第\(chineseNumeral(seasonNumber))季"
     }
 }
 

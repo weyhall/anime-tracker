@@ -113,6 +113,10 @@ jobs:
           body: |
             云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
 
+            ### v2.2.0 多季剧集选季播放
+            - **详情页新增「选择季数」横排焦距栏**：浏览多季剧集时自动展示 `第 1 季 / 第 2 季 / 第 3 季 ... / 特别篇`（含各季集数），遥控器一键切换并精准搜源播放对应季数
+            - **智能续播定位季数与重名线路区分**：自动匹配上次观看季数；同源出现多季结果时自动标注季数
+
             ### v2.1.0 极速起播与全端同步升级
             - **端侧 `LocalM3u8Cleaner` 零中转去广告**：移植 iOS 端 `AVAssetResourceLoader` 本地 M3U8 清洗器，播放列表直连上游并在本地剔除插播广告切片（省去 Cloudflare Worker 二次往返），保留失败自动回退直连机制
             - **起播缓冲调优与退出秒释资源**：点播 `preferredForwardBufferDuration` 调优至 `2.0s`、直播降至 `1.5s`，续播使用关键帧友好容差 Seek 后 `playImmediately` 立即起播；退出点播与直播立即取消任务并释放 `AVPlayerItem`

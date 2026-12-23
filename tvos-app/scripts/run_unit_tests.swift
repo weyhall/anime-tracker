@@ -174,6 +174,23 @@ let masterCleanM3u8 = """
 let cleanedMaster = LocalM3u8Cleaner.clean(rawText: masterCleanM3u8, baseUrl: origUrl)
 expect(cleanedMaster.isMaster && cleanedMaster.text.contains("yzclean-https://cdn.main.example/vod/123/1080p/index.m3u8"), "LocalM3u8Cleaner rewrites master variant URLs")
 
+// 11. Multi-season SeriesRelation decoding & keyword helper
+let seasonDict: [String: Any] = [
+    "id": 3625,
+    "tmdbId": 1399,
+    "tmdbType": "tv",
+    "seasonNumber": 2,
+    "isSeason": true,
+    "source": "tmdb",
+    "title": "第 2 季",
+    "eps": 10
+]
+let decodedSeason = SeriesRelation.fromDict(seasonDict)
+expect(decodedSeason != nil && decodedSeason?.isSeason == true && decodedSeason?.id == "tmdb:tv:1399:s2", "SeriesRelation preserves isSeason with unique season id")
+expect(PlaySearchKeywordHelper.extractSeasonNumber(from: "权力的游戏第二季") == 2, "extractSeasonNumber parses Chinese season numeral")
+expect(PlaySearchKeywordHelper.extractSeasonNumber(from: "Game of Thrones Season 8") == 8, "extractSeasonNumber parses English Season N")
+expect(PlaySearchKeywordHelper.seasonSearchKeyword(baseTitle: "权力的游戏", seasonNumber: 3) == "权力的游戏 第三季", "seasonSearchKeyword builds Chinese season query")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)

@@ -82,6 +82,8 @@
     let rankingDirtyBypass = false;
     let detailReqSeq = 0;
     let detailSeriesSeq = 0;
+    let detailSeasonsList = [];
+    let activeSeasonNumber = null;
     let activeRankMode = "all";
     let activeRankType = "all";
     let activeStatus = "全部";
@@ -4677,7 +4679,9 @@
             "集 · " +
             (bnsStatus.connected ? "已登录" : "需登录");
         } else {
-          badge.textContent = (dup && r.year ? r.year + " · " : "") + count + "集";
+          const rSeason = extractSeasonNumberFromTitle(r.title);
+          const dupTag = dup ? (rSeason > 0 ? "第" + rSeason + "季 · " : (r.year ? r.year + " · " : "")) : "";
+          badge.textContent = dupTag + count + "集";
         }
         btn.appendChild(badge);
         const lat = Number(r.latency);
@@ -5719,11 +5723,132 @@
      * @param {string} title 片名
      * @param {object} opts { key, mediaType, cover, bgmId, tmdbId, tmdbType, sourceId, total, originalTitle, customKeyword, preferSource, epIndex, startAt, skipResume }
      */
+    function numberToCnSeason(n) {
+      const num = Math.round(Number(n) || 0);
+      if (num <= 0 || num >= 100) return String(num);
+      const chars = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+      if (num < 10) return chars[num];
+      if (num === 10) return "十";
+      if (num < 20) return "十" + chars[num % 10];
+      return chars[Math.floor(num / 10)] + "十" + (num % 10 > 0 ? chars[num % 10] : "");
+    }
+
+    function extractSeasonNumberFromTitle(raw) {
+      const s = String(raw || "");
+      const mCn = /第\s*([0-9]+|[零〇一二三四五六七八九十百两]+)\s*(?:季|部|部分)/.exec(s);
+      if (mCn) {
+        const token = mCn[1];
+        if (/^\d+$/.test(token)) return parseInt(token, 10) || 0;
+        const map = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+        let total = 0, cur = 0;
+        for (const ch of token) {
+          if (ch in map) cur = map[ch];
+          else if (ch === "十") { total += (cur || 1) * 10; cur = 0; }
+          else if (ch === "百") { total += (cur || 1) * 100; cur = 0; }
+          else return 0;
+        }
+        return total + cur;
+      }
+      const mEn = /(?:Season\s*(\d+)|S(\d{1,2})\b)/i.exec(s);
+      if (mEn) return parseInt(mEn[1] || mEn[2], 10) || 0;
+      return 0;
+    }
+
+    function stripSeasonSuffixForSearch(raw) {
+      return String(raw || "")
+        .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, " ")
+        .replace(/\s*第\s*[0-9一二三四五六七八九十百两]+\s*(?:部分|季度|季|期|部|篇|弹|章)\s*/g, " ")
+        .replace(/\s*(?:Part\s*\.?\s*\d+|Season\s*\d+|Cour\s*\d+|S\d{1,2})\s*/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    function buildSeasonSearchKeyword(baseTitle, seasonObj) {
+      const base = stripSeasonSuffixForSearch(baseTitle) || String(baseTitle || "").trim();
+      const sn = Number(seasonObj?.seasonNumber || 0);
+      if (sn === 0) return base + " 特别篇";
+      return base + " 第" + numberToCnSeason(sn) + "季";
+    }
+
+    function renderPlayerSeasonsBar() {
+      const row = document.getElementById("dplayerSeasonsRow");
+      const box = document.getElementById("dplayerSeasons");
+      const cntEl = document.getElementById("dplayerSeasonCount");
+      if (!row || !box) return;
+      if (!Array.isArray(detailSeasonsList) || detailSeasonsList.length <= 1) {
+        row.classList.add("hidden");
+        box.innerHTML = "";
+        if (cntEl) cntEl.textContent = "";
+        return;
+      }
+      row.classList.remove("hidden");
+      if (cntEl) cntEl.textContent = "共 " + detailSeasonsList.length + " 季";
+      box.innerHTML = "";
+      for (const s of detailSeasonsList) {
+        const sn = Number(s.seasonNumber || 0);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "dplayer-season-btn" + (activeSeasonNumber === sn ? " active" : "");
+        const label = sn === 0 ? (s.title || "特别篇") : ("第 " + sn + " 季");
+        btn.textContent = label;
+        if (Number(s.eps) > 0) {
+          const epSpan = document.createElement("span");
+          epSpan.className = "season-eps";
+          epSpan.textContent = Number(s.eps) + "集";
+          btn.appendChild(epSpan);
+        }
+        btn.addEventListener("click", () => selectAndPlaySeason(s));
+        box.appendChild(btn);
+      }
+    }
+
+    function selectAndPlaySeason(seasonObj) {
+      if (!seasonObj) return;
+      const meta = lastPlayLaunchMeta || currentDetailPlayMeta();
+      if (!meta || !meta.title) return;
+      const sn = Number(seasonObj.seasonNumber || 0);
+      activeSeasonNumber = sn;
+      renderPlayerSeasonsBar();
+      const kw = buildSeasonSearchKeyword(meta.title, seasonObj);
+      startPlayByTitle(meta.title, {
+        key: meta.key,
+        mediaType: meta.mediaType,
+        cover: meta.cover || "",
+        bgmId: meta.bgmId || null,
+        tmdbId: meta.tmdbId || null,
+        tmdbType: meta.tmdbType || "",
+        sourceId: meta.sourceId || "",
+        total: Number(seasonObj.eps) || meta.total || 0,
+        originalTitle: meta.originalTitle || "",
+        customKeyword: kw,
+        seasonNumber: sn,
+        skipResume: true,
+      });
+    }
+
     async function startPlayByTitle(title, opts = {}) {
       if (requireLogin("使用播放功能")) return;
       const key = opts.key || title || "";
       const mt = opts.mediaType || "anime";
-      const candidates = buildPlaySearchCandidates(title, { ...opts, mediaType: mt });
+      let effectiveCustomKw = opts.customKeyword || "";
+      if (opts.seasonNumber !== undefined && opts.seasonNumber !== null) {
+        activeSeasonNumber = Number(opts.seasonNumber);
+      } else if (Array.isArray(detailSeasonsList) && detailSeasonsList.length > 1 && !effectiveCustomKw) {
+        let picked = null;
+        const savedRec = typeof getLocalProgress === "function" ? getLocalProgress(key) : null;
+        const recSeason = extractSeasonNumberFromTitle(savedRec?.sourceTitle || "");
+        if (recSeason > 0) {
+          picked = detailSeasonsList.find((x) => Number(x.seasonNumber) === recSeason) || null;
+        }
+        if (!picked) {
+          picked = detailSeasonsList.find((x) => Number(x.seasonNumber) === 1) || detailSeasonsList[0];
+        }
+        if (picked) {
+          activeSeasonNumber = Number(picked.seasonNumber || 0);
+          effectiveCustomKw = buildSeasonSearchKeyword(title, picked);
+        }
+      }
+      const candidates = buildPlaySearchCandidates(title, { ...opts, customKeyword: effectiveCustomKw, mediaType: mt });
       const kw = candidates[0] || String(title || "").trim();
       if (!kw) {
         showToast("片名为空，无法搜索播放资源");
@@ -5740,8 +5865,9 @@
         sourceId: opts.sourceId || "",
         total: Number(opts.total) || 0,
         originalTitle: opts.originalTitle || "",
-        customKeyword: opts.customKeyword || "",
+        customKeyword: effectiveCustomKw,
       };
+      renderPlayerSeasonsBar();
 
       const isAnime = mt === "anime";
       const bnsLoginBtn = document.getElementById("dplayerBnsLoginBtn");
@@ -5789,7 +5915,11 @@
       document.getElementById("dplayerEpCount").textContent = "";
       setSynopsisEmpty("");
       document.getElementById("dplayerResume").classList.add("hidden");
-      setFsHead(title, "正在搜索播放资源…");
+      const activeSeasonLabel =
+        activeSeasonNumber !== null && Array.isArray(detailSeasonsList) && detailSeasonsList.length > 1
+          ? (activeSeasonNumber === 0 ? " · 特别篇" : " · 第 " + activeSeasonNumber + " 季")
+          : "";
+      setFsHead(title + activeSeasonLabel, "正在搜索播放资源…");
       setOverlay("正在搜索播放资源…", false, true);
 
       const seq = ++playSearchSeq;
@@ -6183,6 +6313,9 @@
       activeDetailMode = "saved";
       activeDetailId = id;
       activeDiscoverDetail = null;
+      detailSeasonsList = [];
+      activeSeasonNumber = null;
+      renderPlayerSeasonsBar();
       teardownPlayer();
       hideDetailPlayer();
       renderSavedDetail(item);
@@ -6223,6 +6356,9 @@
       activeDetailMode = "discover";
       activeDetailId = null;
       activeDiscoverDetail = { base: item, detail: null };
+      detailSeasonsList = [];
+      activeSeasonNumber = null;
+      renderPlayerSeasonsBar();
       teardownPlayer();
       hideDetailPlayer();
 
@@ -9932,6 +10068,18 @@
     function renderSeriesRelations(data) {
       const body = document.getElementById("detailSeriesBody");
       if (!body) return;
+      const rawRels = Array.isArray(data?.relations) ? data.relations : [];
+      const extractedSeasons = rawRels
+        .filter((x) => x && x.isSeason)
+        .sort((a, b) => {
+          const sa = Number(a.seasonNumber || 0);
+          const sb = Number(b.seasonNumber || 0);
+          if (sa === 0 && sb !== 0) return 1;
+          if (sb === 0 && sa !== 0) return -1;
+          return sa - sb;
+        });
+      detailSeasonsList = extractedSeasons;
+      renderPlayerSeasonsBar();
       if (!data.hasRelations) {
         const name = data.subjectTitle || data.subjectName || "";
         const nameHtml = name
@@ -10028,7 +10176,8 @@
           html += "</div>";
           if (item.isCurrent) html += '<span class="series-item-current-tag">当前</span>';
           if (item.indirect) html += '<span class="series-item-indirect-tag">间接</span>';
-          if (!item.isSeason && !item.isCurrent) html += '<span class="series-item-arrow" aria-hidden="true">›</span>';
+          if (item.isSeason) html += '<span class="series-item-arrow" aria-hidden="true">▶</span>';
+          else if (!item.isCurrent) html += '<span class="series-item-arrow" aria-hidden="true">›</span>';
           html += "</div>";
         }
         html += "</div>";
@@ -10038,7 +10187,11 @@
       body.querySelectorAll(".series-item").forEach((el) => {
         el.addEventListener("click", () => {
           const relItem = itemMap.get(el.dataset.relKey || "");
-          if (!relItem || relItem.isSeason || relItem.isCurrent) return;
+          if (!relItem || relItem.isCurrent) return;
+          if (relItem.isSeason) {
+            selectAndPlaySeason(relItem);
+            return;
+          }
           if (relItem.source === "vod") {
             openDiscoverByVodItem(relItem);
           } else if (relItem.source === "tmdb") {

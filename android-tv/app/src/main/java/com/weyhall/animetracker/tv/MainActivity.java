@@ -1762,7 +1762,7 @@ public class MainActivity extends Activity {
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
         btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
         btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-        String verStr = "2.0.1";
+        String verStr = "2.1.0";
         try {
             verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {

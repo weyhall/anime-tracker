@@ -315,8 +315,9 @@ public class ApiClient {
                     if (arr != null) {
                         for (int i = 0; i < arr.length(); i++) {
                             JSONObject o = arr.optJSONObject(i);
-                            if (o == null || o.optBoolean("isSeason", false)) continue;
+                            if (o == null) continue;
                             Models.SeriesRelation sr = new Models.SeriesRelation();
+                            sr.isSeason = o.optBoolean("isSeason", false);
                             sr.id = o.optLong("id", 0L);
                             sr.tmdbId = o.optLong("tmdbId", 0L);
                             sr.tmdbType = o.optString("tmdbType", "");

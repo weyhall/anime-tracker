@@ -472,6 +472,79 @@ public final class Models {
                 out.add(s);
             }
         }
+
+        public static String chineseNumeral(int n) {
+            if (n <= 0 || n >= 100) return String.valueOf(n);
+            String[] chars = new String[]{"", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+            if (n < 10) return chars[n];
+            if (n == 10) return "十";
+            if (n < 20) return "十" + chars[n % 10];
+            return chars[n / 10] + "十" + (n % 10 > 0 ? chars[n % 10] : "");
+        }
+
+        public static int extractSeasonNumber(String title) {
+            if (title == null) return 0;
+            String s = title.trim();
+            if (s.isEmpty()) return 0;
+            java.util.regex.Matcher mCn = java.util.regex.Pattern
+                    .compile("第\\s*([0-9]+|[零〇一二三四五六七八九十百两]+)\\s*(?:季|部|部分)")
+                    .matcher(s);
+            if (mCn.find()) {
+                String tok = mCn.group(1);
+                try {
+                    return Integer.parseInt(tok);
+                } catch (NumberFormatException ignored) {
+                    int total = 0;
+                    int cur = 0;
+                    for (int i = 0; i < tok.length(); i++) {
+                        char ch = tok.charAt(i);
+                        if (ch == '零' || ch == '〇') cur = 0;
+                        else if (ch == '一') cur = 1;
+                        else if (ch == '二' || ch == '两') cur = 2;
+                        else if (ch == '三') cur = 3;
+                        else if (ch == '四') cur = 4;
+                        else if (ch == '五') cur = 5;
+                        else if (ch == '六') cur = 6;
+                        else if (ch == '七') cur = 7;
+                        else if (ch == '八') cur = 8;
+                        else if (ch == '九') cur = 9;
+                        else if (ch == '十') {
+                            total += (cur == 0 ? 1 : cur) * 10;
+                            cur = 0;
+                        } else if (ch == '百') {
+                            total += (cur == 0 ? 1 : cur) * 100;
+                            cur = 0;
+                        } else {
+                            return 0;
+                        }
+                    }
+                    return total + cur;
+                }
+            }
+            java.util.regex.Matcher mEn = java.util.regex.Pattern
+                    .compile("(?i)(?:Season\\s*(\\d+)|S(\\d{1,2})\\b)")
+                    .matcher(s);
+            if (mEn.find()) {
+                String numStr = mEn.group(1) != null ? mEn.group(1) : mEn.group(2);
+                if (numStr != null) {
+                    try {
+                        return Integer.parseInt(numStr);
+                    } catch (NumberFormatException ignored) {
+                        return 0;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        public static String buildSeasonKeyword(String baseTitle, int seasonNumber, String seasonTitle) {
+            String base = cleanSearchKeyword(baseTitle, false);
+            if (base == null || base.isEmpty()) base = baseTitle == null ? "" : baseTitle.trim();
+            if (seasonNumber == 0) {
+                return base + " 特别篇";
+            }
+            return base + " 第" + chineseNumeral(seasonNumber) + "季";
+        }
     }
 
     public static class PlayProgress implements Serializable {

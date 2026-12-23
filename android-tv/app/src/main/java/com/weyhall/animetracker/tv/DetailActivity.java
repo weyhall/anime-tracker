@@ -33,6 +33,8 @@ public class DetailActivity extends Activity {
     private Models.MediaItem item;
     private Models.PlayProgress resumeProgress = null;
     private final List<Models.PlaySourceResult> playSources = new ArrayList<>();
+    private final List<Models.SeriesRelation> seasonItems = new ArrayList<>();
+    private Integer selectedSeasonNumber = null;
     private final java.util.Set<Integer> watchedEpsSet = new java.util.HashSet<>();
     private int selectedSourceIdx = 0;
     private int selectedChunkIndex = -1;
@@ -58,6 +60,9 @@ public class DetailActivity extends Activity {
     private Button btnStatus;
     private Button btnCollectWant;
     private Button btnCollectWatch;
+    private TextView tvSeasonsHeader;
+    private HorizontalScrollView seasonTabsScroll;
+    private LinearLayout seasonTabsContainer;
     private TextView tvSourcesHeader;
     private Button btnChangeKeyword;
     private Button btnRefreshSources;
@@ -93,6 +98,9 @@ public class DetailActivity extends Activity {
         btnStatus = findViewById(R.id.btnStatus);
         btnCollectWant = findViewById(R.id.btnCollectWant);
         btnCollectWatch = findViewById(R.id.btnCollectWatch);
+        tvSeasonsHeader = findViewById(R.id.tvSeasonsHeader);
+        seasonTabsScroll = findViewById(R.id.seasonTabsScroll);
+        seasonTabsContainer = findViewById(R.id.seasonTabsContainer);
         tvSourcesHeader = findViewById(R.id.tvSourcesHeader);
         btnChangeKeyword = findViewById(R.id.btnChangeKeyword);
         btnRefreshSources = findViewById(R.id.btnRefreshSources);
@@ -211,7 +219,16 @@ public class DetailActivity extends Activity {
         updatePlayButtonLabel();
     }
 
+    private String activeSeasonLabel() {
+        if (selectedSeasonNumber == null || seasonItems.size() <= 1) return "";
+        int sn = selectedSeasonNumber.intValue();
+        if (sn == 0) return "特别篇";
+        return "第 " + sn + " 季";
+    }
+
     private void updatePlayButtonLabel() {
+        String seasonTag = activeSeasonLabel();
+        String seasonPrefix = seasonTag.isEmpty() ? "" : (seasonTag + " · ");
         String srcSuffix = "";
         if (!playSources.isEmpty() && selectedSourceIdx >= 0 && selectedSourceIdx < playSources.size()) {
             Models.PlaySourceResult active = playSources.get(selectedSourceIdx);
@@ -220,9 +237,9 @@ public class DetailActivity extends Activity {
             }
         }
         if (resumeProgress != null && resumeProgress.epLabel != null && !resumeProgress.epLabel.isEmpty()) {
-            btnPlay.setText("继续：" + resumeProgress.epLabel + srcSuffix);
+            btnPlay.setText("继续：" + seasonPrefix + resumeProgress.epLabel + srcSuffix);
         } else {
-            btnPlay.setText("立即播放" + srcSuffix);
+            btnPlay.setText("立即播放" + (seasonTag.isEmpty() ? "" : " · " + seasonTag) + srcSuffix);
         }
     }
 
@@ -384,7 +401,58 @@ public class DetailActivity extends Activity {
         api.fetchSeries(item, new ApiClient.Callback<List<Models.SeriesRelation>>() {
             @Override
             public void onSuccess(List<Models.SeriesRelation> relations) {
-                renderSeries(relations);
+                seasonItems.clear();
+                List<Models.SeriesRelation> nonSeasons = new ArrayList<>();
+                if (relations != null) {
+                    for (Models.SeriesRelation sr : relations) {
+                        if (sr == null) continue;
+                        if (sr.isSeason) {
+                            seasonItems.add(sr);
+                        } else {
+                            nonSeasons.add(sr);
+                        }
+                    }
+                }
+                Collections.sort(seasonItems, new Comparator<Models.SeriesRelation>() {
+                    @Override
+                    public int compare(Models.SeriesRelation a, Models.SeriesRelation b) {
+                        if (a.seasonNumber == 0 && b.seasonNumber != 0) return 1;
+                        if (b.seasonNumber == 0 && a.seasonNumber != 0) return -1;
+                        return Integer.compare(a.seasonNumber, b.seasonNumber);
+                    }
+                });
+                if (seasonItems.size() > 1 && selectedSeasonNumber == null) {
+                    int resSeason = resumeProgress != null
+                            ? Models.PlaySourceResult.extractSeasonNumber(resumeProgress.sourceTitle)
+                            : 0;
+                    Models.SeriesRelation picked = null;
+                    if (resSeason > 0) {
+                        for (Models.SeriesRelation s : seasonItems) {
+                            if (s.seasonNumber == resSeason) {
+                                picked = s;
+                                break;
+                            }
+                        }
+                    }
+                    if (picked == null) {
+                        for (Models.SeriesRelation s : seasonItems) {
+                            if (s.seasonNumber == 1) {
+                                picked = s;
+                                break;
+                            }
+                        }
+                    }
+                    if (picked == null) picked = seasonItems.get(0);
+                    selectedSeasonNumber = picked.seasonNumber;
+                    if (!isNonVideo() && api.isLoggedInHint() && !userSelectedSource && customSearchKeyword.isEmpty()) {
+                        customSearchKeyword = Models.PlaySourceResult.buildSeasonKeyword(
+                                item.title, picked.seasonNumber, picked.title);
+                        loadPlaySourcesAndPlay(false, false, customSearchKeyword);
+                    }
+                }
+                renderSeasonTabs();
+                updatePlayButtonLabel();
+                renderSeries(nonSeasons);
             }
 
             @Override
@@ -978,6 +1046,57 @@ public class DetailActivity extends Activity {
         if (activeSearchCall != null) {
             try { activeSearchCall.cancel(); } catch (Exception ignored) {}
             activeSearchCall = null;
+        }
+    }
+
+    private void renderSeasonTabs() {
+        if (seasonTabsContainer == null || seasonTabsScroll == null || tvSeasonsHeader == null) return;
+        seasonTabsContainer.removeAllViews();
+        if (seasonItems.size() <= 1) {
+            tvSeasonsHeader.setVisibility(View.GONE);
+            seasonTabsScroll.setVisibility(View.GONE);
+            return;
+        }
+        tvSeasonsHeader.setText("选择季数（共 " + seasonItems.size() + " 季）");
+        tvSeasonsHeader.setVisibility(View.VISIBLE);
+        seasonTabsScroll.setVisibility(View.VISIBLE);
+        for (final Models.SeriesRelation s : seasonItems) {
+            Button btn = new Button(this);
+            String label = s.seasonNumber == 0
+                    ? (s.title != null && !s.title.isEmpty() ? s.title : "特别篇")
+                    : ("第 " + s.seasonNumber + " 季");
+            if (s.eps > 0) label = label + " · " + s.eps + "集";
+            btn.setText(label);
+            btn.setTextSize(12.5f);
+            btn.setTextColor(getResources().getColor(R.color.tv_text));
+            btn.setBackgroundResource(R.drawable.bg_chip);
+            btn.setSelected(selectedSeasonNumber != null && selectedSeasonNumber.intValue() == s.seasonNumber);
+            btn.setFocusable(true);
+            btn.setTag(Integer.valueOf(s.seasonNumber));
+            btn.setPadding(dp(12), dp(6), dp(12), dp(6));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
+            lp.setMargins(0, 0, dp(8), 0);
+            btn.setLayoutParams(lp);
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (selectedSeasonNumber != null && selectedSeasonNumber.intValue() == s.seasonNumber) {
+                        return;
+                    }
+                    selectedSeasonNumber = s.seasonNumber;
+                    for (int idx = 0; idx < seasonTabsContainer.getChildCount(); idx++) {
+                        View child = seasonTabsContainer.getChildAt(idx);
+                        Object tag = child.getTag();
+                        child.setSelected(tag instanceof Integer && ((Integer) tag).intValue() == s.seasonNumber);
+                    }
+                    customSearchKeyword = Models.PlaySourceResult.buildSeasonKeyword(
+                            item.title, s.seasonNumber, s.title);
+                    updatePlayButtonLabel();
+                    loadPlaySourcesAndPlay(false, false, customSearchKeyword);
+                }
+            });
+            seasonTabsContainer.addView(btn);
         }
     }
 

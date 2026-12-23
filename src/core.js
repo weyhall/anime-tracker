@@ -72,6 +72,16 @@ export function parseCnOrInt(raw) {
   return total + cur;
 }
 
+export function numberToCnSeason(n) {
+  const num = Math.round(Number(n) || 0);
+  if (num <= 0 || num >= 100) return String(num);
+  const chars = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+  if (num < 10) return chars[num];
+  if (num === 10) return "十";
+  if (num < 20) return "十" + chars[num % 10];
+  return chars[Math.floor(num / 10)] + "十" + (num % 10 > 0 ? chars[num % 10] : "");
+}
+
 export function extractVodSeriesInfo(rawTitle) {
   let clean = String(rawTitle || "")
     .replace(/\u3000/g, " ")
@@ -159,6 +169,16 @@ export function buildPlaySearchKeywords(rawKw) {
     out.push(s);
   };
 
+  const info = extractVodSeriesInfo(rawKw);
+  if (info.seasonNumber > 0 && info.seasonNumber < 500 && info.baseTitle) {
+    const cn = numberToCnSeason(info.seasonNumber);
+    add(info.baseTitle + "第" + cn + "季");
+    add(info.baseTitle + " 第" + cn + "季");
+    add(info.baseTitle + "第" + info.seasonNumber + "季");
+    add(info.baseTitle);
+    return out.slice(0, 4);
+  }
+
   const base = String(rawKw || "")
     .replace(/\u3000/g, " ")
     .replace(/[！!？?~～]+$/g, "")
@@ -218,14 +238,14 @@ export function scoreTitleMatch(target, candidate) {
     const cSeason = cInfo.seasonNumber || 0;
     if (tSeason > 0 && cSeason > 0) {
       if (tSeason === cSeason) {
-        score = Math.min(100, score + 5);
+        score = Math.min(100, score + 10);
       } else {
-        score = Math.max(1, score - 15);
+        score = Math.max(1, score - 45);
       }
     } else if (tSeason === 0 && cSeason >= 2) {
       score = Math.max(1, score - 15);
     } else if (tSeason >= 2 && cSeason === 0) {
-      score = Math.max(1, score - 12);
+      score = Math.max(1, score - 25);
     }
   }
   return score;
@@ -269,7 +289,7 @@ export function comparePlayResults(a, b) {
   return (a.latency || 99999) - (b.latency || 99999);
 }
 
-export async function searchOnePlaySource(source, keyword) {
+export async function searchOnePlaySource(source, keyword, scoreKeyword = keyword) {
   const sep = source.api.includes("?") ? "&" : "?";
   const target =
     source.api + sep + "ac=videolist&wd=" + encodeURIComponent(keyword) + "&pg=1";
@@ -295,19 +315,22 @@ export async function searchOnePlaySource(source, keyword) {
   }
   const latency = Math.max(1, Date.now() - startedAt);
   const list = Array.isArray(data?.list) ? data.list : [];
-  const out = [];
+  const matchKw = String(scoreKeyword || keyword || "").trim() || keyword;
+  const reqSeason = extractVodSeriesInfo(matchKw).seasonNumber || 0;
+  let out = [];
   for (const row of list) {
     const title = String(row.vod_name || "").trim();
     if (!title) continue;
     const groups = parsePlayEpisodes(row.vod_play_url);
     if (groups.length === 0) continue;
     const epCount = groups.reduce((acc, g) => acc + g.length, 0);
-    let score = scoreTitleMatch(keyword, title);
+    let score = scoreTitleMatch(matchKw, title);
     if (score <= 0) continue;
     const noiseRe = /(电影解说|解说|预告|花絮|特辑)/i;
-    if (noiseRe.test(title) && !noiseRe.test(keyword)) {
+    if (noiseRe.test(title) && !noiseRe.test(matchKw)) {
       score = Math.max(1, score - 35);
     }
+    const rowSeason = extractVodSeriesInfo(title).seasonNumber || 0;
     out.push({
       source: source.key,
       sourceName: source.name,
@@ -316,6 +339,7 @@ export async function searchOnePlaySource(source, keyword) {
       title,
       year: String(row.vod_year || "").trim(),
       area: String(row.vod_area || "").trim(),
+      seasonNumber: rowSeason,
       score, // 标题相似度，用于排序（不对外暴露为评分）
       epCount,
       remarks: String(row.vod_remarks || "").trim(),
@@ -323,6 +347,14 @@ export async function searchOnePlaySource(source, keyword) {
       updatedAt: String(row.vod_time || "").trim(),
       groups,
     });
+  }
+  if (reqSeason > 0) {
+    const exact = out.filter((r) => r.seasonNumber === reqSeason);
+    if (exact.length > 0) {
+      out = exact;
+    } else {
+      out = out.filter((r) => r.seasonNumber === 0 || r.seasonNumber === reqSeason);
+    }
   }
   out.sort((a, b) => b.score - a.score || b.epCount - a.epCount);
   return out.slice(0, 2);
@@ -391,7 +423,7 @@ export async function searchPlaySources(env, keyword, refresh = false, ctx = nul
     if (i > 0 && results.length > 0) break;
     const settled = await Promise.all(
       active.map((s) =>
-        searchOnePlaySource(s, term).catch(() => [])
+        searchOnePlaySource(s, term, kw).catch(() => [])
       )
     );
     const termResults = [];
@@ -523,9 +555,18 @@ export function createPlaySearchStream({
         const errors = [];
         let bnsConnected;
 
+        const reqInfo = extractVodSeriesInfo(keyword);
+        const isSeasonSearch = reqInfo.seasonNumber > 0 && reqInfo.seasonNumber < 500 && Boolean(reqInfo.baseTitle);
+        const compactSeasonKw = isSeasonSearch
+          ? reqInfo.baseTitle + "第" + numberToCnSeason(reqInfo.seasonNumber) + "季"
+          : keyword;
+
         const vodTasks = active.map(async (source) => {
           const t0 = Date.now();
-          const list = await searchOnePlaySource(source, keyword).catch(() => []);
+          let list = await searchOnePlaySource(source, compactSeasonKw, keyword).catch(() => []);
+          if (list.length === 0 && isSeasonSearch) {
+            list = await searchOnePlaySource(source, reqInfo.baseTitle, keyword).catch(() => []);
+          }
           const latency = Math.max(1, Date.now() - t0);
           completedSources++;
           if (list.length > 0) {

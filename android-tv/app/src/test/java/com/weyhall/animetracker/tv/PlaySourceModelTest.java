@@ -206,4 +206,15 @@ public class PlaySourceModelTest {
         Assert.assertEquals("自定义片名", customFirst.get(0));
         Assert.assertTrue(customFirst.contains("某个超长副标题"));
     }
+
+    @Test
+    public void extractsSeasonNumbersAndBuildsSeasonKeywords() {
+        Assert.assertEquals(2, Models.PlaySourceResult.extractSeasonNumber("权力的游戏第二季"));
+        Assert.assertEquals(8, Models.PlaySourceResult.extractSeasonNumber("Game of Thrones Season 8"));
+        Assert.assertEquals(3, Models.PlaySourceResult.extractSeasonNumber("进击的巨人 第3季"));
+        Assert.assertEquals("权力的游戏 第二季",
+                Models.PlaySourceResult.buildSeasonKeyword("权力的游戏", 2, "第 2 季"));
+        Assert.assertEquals("权力的游戏 特别篇",
+                Models.PlaySourceResult.buildSeasonKeyword("权力的游戏", 0, "特别篇"));
+    }
 }

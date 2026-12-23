@@ -100,6 +100,9 @@ jobs:
           name: "云中TV Android 5.0+ TV 版 v${{ env.APP_VERSION }}"
           body: |
             专为 Android 5.0+ (API 21, `armeabi-v7a` / `arm64-v8a`) 电视及机顶盒打造的原生客户端 (v${{ env.APP_VERSION }})：
+            - **v2.1.0 多季剧集选季播放**：
+              - 详情页新增 **「选择季数」** 遥控器横排选季栏（`第 1 季 / 第 2 季 / 第 3 季 ... / 特别篇` 及各季集数），点击即可一键切换并精准搜源播放对应季数
+              - 智能根据上次观看记录自动定位季数，保留 `SeriesRelation.isSeason` 数据并在 `PlaySourceResult` 补齐中文/英文季数解析与单测（保持 Java 8 / API 21 兼容）
             - **v2.0.1 扫码登录防缓存与同步优化**：
               - 对 `/api/auth/`、`/api/tv/push`、`/api/play/progress`、`/api/anime`、`/api/iptv/sources`、`/api/session` 等动态接口强制使用 `CacheControl.FORCE_NETWORK`，防止 OkHttp 本地缓存返回旧登录态或旧进度
               - 优化扫码登录授权成功过渡提示（配合服务端强一致 D1 配对存储与 `admin` 会话版本号 `sv` 修复）

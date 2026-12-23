@@ -6,6 +6,7 @@ struct MediaDetailView: View {
 
     @State private var item: MediaItem
     @State private var seriesRelations: [SeriesRelation] = []
+    @State private var selectedSeasonNumber: Int? = nil
     @State private var sources: [PlaySourceResult] = []
     @State private var selectedSourceIdx: Int = 0
     @State private var userLockedSource: Bool = false
@@ -39,6 +40,25 @@ struct MediaDetailView: View {
         return sources[selectedSourceIdx]
     }
 
+    private var seasonItems: [SeriesRelation] {
+        seriesRelations
+            .filter { $0.isSeason }
+            .sorted { a, b in
+                if a.seasonNumber == 0 && b.seasonNumber != 0 { return false }
+                if b.seasonNumber == 0 && a.seasonNumber != 0 { return true }
+                return a.seasonNumber < b.seasonNumber
+            }
+    }
+
+    private var nonSeasonRelations: [SeriesRelation] {
+        seriesRelations.filter { !$0.isSeason }
+    }
+
+    private var activeSeason: SeriesRelation? {
+        guard let sn = selectedSeasonNumber else { return nil }
+        return seasonItems.first { $0.seasonNumber == sn }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
@@ -53,7 +73,7 @@ struct MediaDetailView: View {
                         .tvGlassCapsule(selected: true)
                 }
 
-                if !seriesRelations.isEmpty {
+                if !nonSeasonRelations.isEmpty {
                     seriesSection
                 }
 
@@ -210,7 +230,10 @@ struct MediaDetailView: View {
                     }
 
                     Button {
-                        startStreamSearch(refresh: true)
+                        let kw = activeSeason.map {
+                            PlaySearchKeywordHelper.seasonSearchKeyword(baseTitle: item.title, seasonNumber: $0.seasonNumber, seasonTitle: $0.title)
+                        }
+                        startStreamSearch(refresh: true, customKeyword: kw)
                     } label: {
                         Label("刷新线路", systemImage: "arrow.clockwise")
                     }
@@ -228,6 +251,9 @@ struct MediaDetailView: View {
         guard let sr = activeSource else {
             return isSearchingSources ? "搜源中..." : "暂无播放源"
         }
+        let seasonTag = activeSeason.map {
+            PlaySearchKeywordHelper.seasonDisplayLabel(seasonNumber: $0.seasonNumber, fallbackTitle: $0.title) + " · "
+        } ?? ""
         if let rp = resumeProgress, rp.source == sr.source || userLockedSource {
             let epIdx = PlaySourceResult.findMatchingEpisodeIndex(
                 eps: sr.episodes,
@@ -235,10 +261,10 @@ struct MediaDetailView: View {
                 fallbackIdx: rp.epIndex
             )
             let label = sr.episodes.indices.contains(epIdx) ? sr.episodes[epIdx].label : "第\(epIdx + 1)集"
-            return "继续播放 · \(sr.displayName) · \(label)"
+            return "继续播放 · \(seasonTag)\(sr.displayName) · \(label)"
         }
         let firstEp = sr.episodes.first?.label ?? "第1集"
-        return "立即播放 · \(sr.displayName) · \(firstEp)"
+        return "立即播放 · \(seasonTag)\(sr.displayName) · \(firstEp)"
     }
 
     // MARK: - Series Relations
@@ -251,7 +277,7 @@ struct MediaDetailView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 24) {
-                    ForEach(seriesRelations) { rel in
+                    ForEach(nonSeasonRelations) { rel in
                         let cardContent = VStack(alignment: .leading, spacing: 8) {
                             RemotePosterView(rawUrl: rel.cover, cornerRadius: 14)
                                 .frame(width: 170)
@@ -292,8 +318,57 @@ struct MediaDetailView: View {
 
     // MARK: - Sources & Episodes
 
+    private var seasonSelectorBar: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                Text("选择季数")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Text("共 \(seasonItems.count) 季")
+                    .font(.system(size: 21))
+                    .foregroundStyle(AppTheme.textMuted)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(seasonItems) { s in
+                        let isSelected = selectedSeasonNumber == s.seasonNumber
+                        let label = PlaySearchKeywordHelper.seasonDisplayLabel(seasonNumber: s.seasonNumber, fallbackTitle: s.title)
+                        Button {
+                            guard selectedSeasonNumber != s.seasonNumber else { return }
+                            selectedSeasonNumber = s.seasonNumber
+                            userLockedSource = false
+                            lockedSourceKey = nil
+                            selectedSourceIdx = 0
+                            selectedEpisodeChunk = 0
+                            let kw = PlaySearchKeywordHelper.seasonSearchKeyword(
+                                baseTitle: item.title,
+                                seasonNumber: s.seasonNumber,
+                                seasonTitle: s.title
+                            )
+                            startStreamSearch(refresh: false, customKeyword: kw)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(label).font(.system(size: 22, weight: .semibold))
+                                if s.eps > 0 {
+                                    Text("\(s.eps)集")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(isSelected ? Color.white.opacity(0.88) : AppTheme.textMuted)
+                                }
+                            }
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: isSelected))
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
     private var sourcesAndEpisodesSection: some View {
         VStack(alignment: .leading, spacing: 22) {
+            if seasonItems.count > 1 {
+                seasonSelectorBar
+            }
             HStack {
                 Text("播放线路")
                     .font(.system(size: 30, weight: .bold))
@@ -318,12 +393,15 @@ struct MediaDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 16) {
                         ForEach(Array(sources.enumerated()), id: \.element.id) { idx, sr in
+                            let dupCount = sources.filter { $0.displayName == sr.displayName }.count
+                            let sNum = dupCount > 1 ? PlaySearchKeywordHelper.extractSeasonNumber(from: sr.title) : 0
                             let probe = sourceProbeMap[sr.uniqueKey]
                             let qualityTag = probe?.qualityLabel ?? ""
                             let latText = (probe?.reachable == true && (probe?.latencyMs ?? 0) > 0)
                                 ? (probe?.formattedLatency ?? "")
                                 : sr.formattedLatency
                             let badge = [
+                                sNum > 0 ? "第\(sNum)季" : "",
                                 "\(sr.episodes.count)集",
                                 !qualityTag.isEmpty ? qualityTag : (sr.globalCdn ? "CDN" : ""),
                                 latText
@@ -575,6 +653,23 @@ struct MediaDetailView: View {
         seriesRelations = await seriesTask
         let loadedProgress = await progressTask
         resumeProgress = loadedProgress
+        if seasonItems.count > 1 && selectedSeasonNumber == nil {
+            let resSeason = PlaySearchKeywordHelper.extractSeasonNumber(from: loadedProgress?.sourceTitle ?? "")
+            let picked = (resSeason > 0 ? seasonItems.first(where: { $0.seasonNumber == resSeason }) : nil)
+                ?? seasonItems.first(where: { $0.seasonNumber == 1 })
+                ?? seasonItems.first
+            if let picked = picked {
+                selectedSeasonNumber = picked.seasonNumber
+                if store.isLoggedIn && !userLockedSource {
+                    let kw = PlaySearchKeywordHelper.seasonSearchKeyword(
+                        baseTitle: item.title,
+                        seasonNumber: picked.seasonNumber,
+                        seasonTitle: picked.title
+                    )
+                    startStreamSearch(refresh: refreshSources, customKeyword: kw)
+                }
+            }
+        }
         if !userLockedSource && !sources.isEmpty {
             selectedSourceIdx = PlaySourceResult.resolveSelectedSourceIndex(
                 sources: sources,
