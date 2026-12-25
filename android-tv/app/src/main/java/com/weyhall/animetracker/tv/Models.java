@@ -639,6 +639,37 @@ public final class Models {
         }
     }
 
+    public static class SkipSegment implements Serializable {
+        public String type = "";
+        public String label = "";
+        public double startSec = 0.0;
+        public double endSec = -1.0;
+
+        public static SkipSegment fromJson(JSONObject o) {
+            if (o == null) return null;
+            String type = o.optString("type", "").trim();
+            if (type.isEmpty()) return null;
+            double start = o.optDouble("startSec", -1.0);
+            if (Double.isNaN(start) || start < 0.0) return null;
+            SkipSegment s = new SkipSegment();
+            s.type = type;
+            String lbl = o.optString("label", "").trim();
+            if (lbl.isEmpty()) {
+                if ("recap".equals(type)) lbl = "前情提要";
+                else if ("credits".equals(type)) lbl = "片尾";
+                else if ("preview".equals(type)) lbl = "预告";
+                else lbl = "片头";
+            }
+            s.label = lbl;
+            s.startSec = start;
+            if (o.has("endSec") && !o.isNull("endSec")) {
+                double end = o.optDouble("endSec", -1.0);
+                s.endSec = (!Double.isNaN(end) && end > start) ? end : -1.0;
+            }
+            return s;
+        }
+    }
+
     public static class DanmakuComment implements Serializable {
         public int id = 0;
         public double timeSec = 0;

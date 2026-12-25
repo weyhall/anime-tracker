@@ -446,7 +446,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginLeft="10dp"
                     android:layout_weight="1"
-                    android:text="云中TV TV v2.1.1"
+                    android:text="云中TV TV v2.2.0"
                     android:textColor="@color/tv_muted"
                     android:textSize="12sp" />
 

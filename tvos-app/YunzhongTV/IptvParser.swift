@@ -1,7 +1,7 @@
 import Foundation
 
 enum IptvParser {
-    static func parse(_ rawText: String, defaultUserAgent: String = "", defaultReferer: String = "") -> [IptvChannel] {
+    static func parse(_ rawText: String, defaultUserAgent: String = "", defaultReferer: String = "", sourceName: String = "") -> [IptvChannel] {
         let cleaned = rawText
             .replacingOccurrences(of: "\u{FEFF}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -11,10 +11,10 @@ enum IptvParser {
         let cleanDefaultUa = cleanHeaderValue(defaultUserAgent)
         let cleanDefaultRef = cleanHeaderValue(defaultReferer)
         if cleaned.contains("#EXTINF") || cleaned.contains("#EXTM3U") {
-            let m3u = parseM3U(lines, defaultUa: cleanDefaultUa, defaultRef: cleanDefaultRef)
+            let m3u = parseM3U(lines, defaultUa: cleanDefaultUa, defaultRef: cleanDefaultRef, sourceName: sourceName)
             if !m3u.isEmpty { return m3u }
         }
-        return parseGenreTxt(lines, defaultUa: cleanDefaultUa, defaultRef: cleanDefaultRef)
+        return parseGenreTxt(lines, defaultUa: cleanDefaultUa, defaultRef: cleanDefaultRef, sourceName: sourceName)
     }
 
     private static func cleanHeaderValue(_ raw: String) -> String {
@@ -120,7 +120,7 @@ enum IptvParser {
         return lastOutside
     }
 
-    private static func parseM3U(_ lines: [String], defaultUa: String, defaultRef: String) -> [IptvChannel] {
+    private static func parseM3U(_ lines: [String], defaultUa: String, defaultRef: String, sourceName: String) -> [IptvChannel] {
         var order: [String] = []
         var map: [String: IptvChannel] = [:]
 
@@ -129,6 +129,7 @@ enum IptvParser {
         var pendingLogo = ""
         var pendingExtinfHeaders: [String: String] = [:]
         var pendingOptionHeaders: [String: String] = [:]
+        var pendingCatchup = IptvCatchupConfig()
 
         for rawLine in lines {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -137,6 +138,7 @@ enum IptvParser {
             if line.hasPrefix("#EXTINF") {
                 pendingExtinfHeaders = [:]
                 pendingOptionHeaders = [:]
+                pendingCatchup = IptvCatchupConfig()
                 pendingGroup = extractAttr(line, name: "group-title")
                 if pendingGroup.isEmpty { pendingGroup = "默认分组" }
                 pendingLogo = extractAttr(line, name: "tvg-logo")
@@ -164,6 +166,16 @@ enum IptvParser {
                     ]
                     if let origAttr = originCandidates.map({ cleanHeaderValue($0) }).first(where: { !$0.isEmpty }) {
                         pendingExtinfHeaders["Origin"] = origAttr
+                    }
+                    let cuType = extractAttr(attrsPart, name: "catchup").lowercased()
+                    let cuSrc = extractAttr(attrsPart, name: "catchup-source")
+                    let cuDaysRaw = Int(extractAttr(attrsPart, name: "catchup-days")) ?? 7
+                    if !cuType.isEmpty || !cuSrc.isEmpty {
+                        pendingCatchup = IptvCatchupConfig(
+                            type: cuType.isEmpty ? "default" : cuType,
+                            source: cuSrc,
+                            days: max(1, min(14, cuDaysRaw))
+                        )
                     }
                 } else {
                     pendingName = extractAttr(line, name: "tvg-name")
@@ -214,18 +226,19 @@ enum IptvParser {
 
             let name = pendingName.isEmpty ? "未命名频道" : pendingName
             let group = pendingGroup.isEmpty ? "默认分组" : pendingGroup
-            appendChannel(order: &order, map: &map, name: name, group: group, logo: pendingLogo, url: split.url, headers: mergedHeaders)
+            appendChannel(order: &order, map: &map, name: name, group: group, logo: pendingLogo, url: split.url, headers: mergedHeaders, sourceName: sourceName, catchup: pendingCatchup)
 
             pendingName = ""
             pendingLogo = ""
             pendingExtinfHeaders = [:]
             pendingOptionHeaders = [:]
+            pendingCatchup = IptvCatchupConfig()
         }
 
         return order.compactMap { map[$0] }
     }
 
-    private static func parseGenreTxt(_ lines: [String], defaultUa: String, defaultRef: String) -> [IptvChannel] {
+    private static func parseGenreTxt(_ lines: [String], defaultUa: String, defaultRef: String, sourceName: String) -> [IptvChannel] {
         var order: [String] = []
         var map: [String: IptvChannel] = [:]
         var currentGroup = "默认分组"
@@ -256,7 +269,7 @@ enum IptvParser {
                     if !defaultUa.isEmpty { mergedHeaders["User-Agent"] = defaultUa }
                     if !defaultRef.isEmpty { mergedHeaders["Referer"] = defaultRef }
                     for (k, v) in split.headers { mergedHeaders[k] = v }
-                    appendChannel(order: &order, map: &map, name: name, group: currentGroup, logo: "", url: split.url, headers: mergedHeaders)
+                    appendChannel(order: &order, map: &map, name: name, group: currentGroup, logo: "", url: split.url, headers: mergedHeaders, sourceName: sourceName, catchup: IptvCatchupConfig())
                 }
             }
         }
@@ -271,7 +284,9 @@ enum IptvParser {
         group: String,
         logo: String,
         url: String,
-        headers: [String: String]
+        headers: [String: String],
+        sourceName: String,
+        catchup: IptvCatchupConfig
     ) {
         let key = "\(group)|\(name)"
         if var existing = map[key] {
@@ -279,12 +294,26 @@ enum IptvParser {
                 while existing.streamHeaders.count < existing.urls.count {
                     existing.streamHeaders.append([:])
                 }
+                while existing.lineSourceNames.count < existing.urls.count {
+                    existing.lineSourceNames.append("")
+                }
+                while existing.lineCatchups.count < existing.urls.count {
+                    existing.lineCatchups.append(IptvCatchupConfig())
+                }
                 for (k, v) in headers where existing.streamHeaders[existingIdx][k] == nil {
                     existing.streamHeaders[existingIdx][k] = v
+                }
+                if existing.lineSourceNames[existingIdx].isEmpty && !sourceName.isEmpty {
+                    existing.lineSourceNames[existingIdx] = sourceName
+                }
+                if !existing.lineCatchups[existingIdx].isSupported && catchup.isSupported {
+                    existing.lineCatchups[existingIdx] = catchup
                 }
             } else {
                 existing.urls.append(url)
                 existing.streamHeaders.append(headers)
+                existing.lineSourceNames.append(sourceName)
+                existing.lineCatchups.append(catchup)
             }
             if existing.logo.isEmpty && !logo.isEmpty {
                 existing.logo = logo
@@ -292,8 +321,32 @@ enum IptvParser {
             map[key] = existing
         } else {
             order.append(key)
-            map[key] = IptvChannel(name: name, group: group, logo: logo, urls: [url], streamHeaders: [headers])
+            map[key] = IptvChannel(
+                name: name,
+                group: group,
+                logo: logo,
+                urls: [url],
+                streamHeaders: [headers],
+                lineSourceNames: [sourceName],
+                lineCatchups: [catchup]
+            )
         }
+    }
+
+    static func mergePlaylists(_ lists: [[IptvChannel]]) -> [IptvChannel] {
+        var order: [String] = []
+        var map: [String: IptvChannel] = [:]
+        for list in lists {
+            for ch in list {
+                for (idx, u) in ch.urls.enumerated() {
+                    let hdr = ch.headers(at: idx)
+                    let sn = ch.sourceName(at: idx)
+                    let cu = ch.lineCatchups.indices.contains(idx) ? ch.lineCatchups[idx] : IptvCatchupConfig()
+                    appendChannel(order: &order, map: &map, name: ch.name, group: ch.group, logo: ch.logo, url: u, headers: hdr, sourceName: sn, catchup: cu)
+                }
+            }
+        }
+        return order.compactMap { map[$0] }
     }
 
     private static func isHttpUrl(_ s: String) -> Bool {

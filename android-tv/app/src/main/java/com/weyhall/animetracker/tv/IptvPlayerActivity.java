@@ -65,6 +65,9 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private TextView tvStatusText;
     private View drawer;
     private Button btnDrawerDecoder;
+    private Button btnDrawerCatchup;
+    private Button btnDrawerDiag;
+    private TextView tvDiagOverlay;
     private LinearLayout drawerGroups;
     private LinearLayout drawerChannels;
 
@@ -73,6 +76,12 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private int currentChannelIdx = 0;
     private int currentUrlIdx = 0;
     private int failedUrlsInChannel = 0;
+    private int reconnectCount = 0;
+    private long stallSinceMs = 0L;
+    private boolean diagVisible = false;
+    private String catchupUrl = null;
+    private String catchupLabel = null;
+    private final List<String> diagLogs = new ArrayList<String>();
     private boolean triedAltFormat = false;
     private boolean triedSystemFallbackToExo = false;
     private boolean systemIsPlaying = false;
@@ -83,6 +92,31 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private String pendingSystemUrl = null;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable retryReconnectTask = new Runnable() {
+        @Override
+        public void run() {
+            if (catchupUrl != null) return;
+            playLine(currentUrlIdx, true);
+        }
+    };
+    private final Runnable watchdogTask = new Runnable() {
+        @Override
+        public void run() {
+            if (diagVisible) updateDiagOverlay();
+            boolean buffering = (exoPlayer != null && exoPlayer.getPlaybackState() == Player.STATE_BUFFERING);
+            if (buffering && catchupUrl == null) {
+                long now = System.currentTimeMillis();
+                if (stallSinceMs == 0L) stallSinceMs = now;
+                else if (now - stallSinceMs >= 10000L) {
+                    stallSinceMs = 0L;
+                    handleReconnectOrFailover("缓冲超时");
+                }
+            } else {
+                stallSinceMs = 0L;
+            }
+            handler.postDelayed(this, 2000L);
+        }
+    };
     private final Runnable hideHudTask = new Runnable() {
         @Override
         public void run() {
@@ -153,6 +187,9 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
         tvStatusText = findViewById(R.id.iptvStatusText);
         drawer = findViewById(R.id.iptvChannelDrawer);
         btnDrawerDecoder = findViewById(R.id.iptvDrawerDecoderBtn);
+        btnDrawerCatchup = findViewById(R.id.iptvDrawerCatchupBtn);
+        btnDrawerDiag = findViewById(R.id.iptvDrawerDiagBtn);
+        tvDiagOverlay = findViewById(R.id.tvIptvDiagOverlay);
         drawerGroups = findViewById(R.id.iptvDrawerGroups);
         drawerChannels = findViewById(R.id.iptvDrawerChannels);
 
@@ -162,9 +199,29 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
                 cycleDecoderMode();
             }
         });
+        if (btnDrawerCatchup != null) {
+            btnDrawerCatchup.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    drawer.setVisibility(View.GONE);
+                    showCatchupDialog();
+                }
+            });
+        }
+        if (btnDrawerDiag != null) {
+            btnDrawerDiag.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    diagVisible = !diagVisible;
+                    if (tvDiagOverlay != null) tvDiagOverlay.setVisibility(diagVisible ? View.VISIBLE : View.GONE);
+                    if (diagVisible) updateDiagOverlay();
+                }
+            });
+        }
 
         updateDecoderButtonLabel();
         loadEpgAsync();
+        handler.postDelayed(watchdogTask, 2000L);
         playChannel(currentChannelIdx, 0);
     }
 
@@ -289,11 +346,18 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
                     showHudBrief(false);
                 } else if (playbackState == Player.STATE_READY) {
                     failedUrlsInChannel = 0;
-                    tvStatusText.setText("直播中");
+                    reconnectCount = 0;
+                    stallSinceMs = 0L;
+                    tvStatusText.setText(catchupUrl != null ? "回看中" : "直播中");
                     showHudBrief(true);
+                    if (diagVisible) updateDiagOverlay();
                 } else if (playbackState == Player.STATE_ENDED) {
-                    tvStatusText.setText("直播流中断，按左右键可切换线路");
-                    showHudBrief(false);
+                    if (catchupUrl != null) {
+                        tvStatusText.setText("回看结束，确定键回到直播");
+                        showHudBrief(false);
+                    } else {
+                        handleReconnectOrFailover("直播流中断");
+                    }
                 }
             }
 
@@ -343,11 +407,20 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private void playChannel(int idx, int urlIdx) {
         currentChannelIdx = ((idx % channels.size()) + channels.size()) % channels.size();
         failedUrlsInChannel = 0;
+        catchupUrl = null;
+        catchupLabel = null;
         iptvStore.recordRecentChannel(channels.get(currentChannelIdx));
-        playLine(urlIdx);
+        playLine(urlIdx, false);
     }
 
     private void playLine(int urlIdx) {
+        playLine(urlIdx, false);
+    }
+
+    private void playLine(int urlIdx, boolean isRetry) {
+        handler.removeCallbacks(retryReconnectTask);
+        stallSinceMs = 0L;
+        if (!isRetry) reconnectCount = 0;
         IptvModels.IptvChannel ch = channels.get(currentChannelIdx);
         if (ch.urls == null || ch.urls.isEmpty()) {
             tvStatusText.setText("该频道无可用播放地址");
@@ -359,20 +432,143 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
         triedAltFormat = false;
         triedSystemFallbackToExo = false;
 
-        String streamUrl = ch.urls.get(currentUrlIdx);
+        String streamUrl = catchupUrl != null ? catchupUrl : ch.urls.get(currentUrlIdx);
+        pushDiag((catchupUrl != null ? "回看 " : "播放 ") + ch.name + " 线" + (currentUrlIdx + 1));
         String engine = resolveEffectiveEngine(streamUrl);
         startPlaybackWithEngine(ch, streamUrl, engine);
         if (drawer.getVisibility() == View.VISIBLE) {
             renderDrawer();
         }
+        if (diagVisible) updateDiagOverlay();
+    }
+
+    private void pushDiag(String msg) {
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US);
+        diagLogs.add(0, "[" + sdf.format(new java.util.Date()) + "] " + msg);
+        while (diagLogs.size() > 8) diagLogs.remove(diagLogs.size() - 1);
+    }
+
+    private void updateDiagOverlay() {
+        if (tvDiagOverlay == null || !diagVisible) return;
+        IptvModels.IptvChannel ch = channels.get(currentChannelIdx);
+        String srcName = ch.getSourceNameForLine(currentUrlIdx);
+        String ua = ch.getUserAgentForLine(currentUrlIdx);
+        String ref = ch.getRefererForLine(currentUrlIdx);
+        String resText = "未知";
+        String bufText = "0.0s";
+        if (exoPlayer != null) {
+            int vw = exoPlayer.getVideoSize().width;
+            int vh = exoPlayer.getVideoSize().height;
+            if (vw > 0 && vh > 0) resText = vw + "×" + vh;
+            long ahead = Math.max(0L, exoPlayer.getBufferedPosition() - exoPlayer.getCurrentPosition());
+            bufText = String.format(java.util.Locale.US, "%.1fs", ahead / 1000.0);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("直播流诊断\n");
+        sb.append("频道: ").append(ch.name).append(srcName.isEmpty() ? "" : " (" + srcName + ")").append('\n');
+        sb.append("模式: ").append(catchupLabel != null ? "回看 " + catchupLabel : "实时直播").append('\n');
+        sb.append("分辨率: ").append(resText).append("  缓冲: ").append(bufText).append('\n');
+        sb.append("重连: ").append(reconnectCount).append("/2  UA: ").append(ua.isEmpty() ? "默认" : ua).append('\n');
+        if (!ref.isEmpty()) sb.append("Ref: ").append(ref).append('\n');
+        sb.append("地址: ").append(catchupUrl != null ? catchupUrl : getActiveUrl(ch)).append('\n');
+        if (!diagLogs.isEmpty()) {
+            sb.append("---\n");
+            int limit = Math.min(4, diagLogs.size());
+            for (int i = 0; i < limit; i++) {
+                sb.append(diagLogs.get(i)).append(i + 1 < limit ? "\n" : "");
+            }
+        }
+        tvDiagOverlay.setText(sb.toString());
+    }
+
+    private void handleReconnectOrFailover(String reason) {
+        if (catchupUrl != null) {
+            tvStatusText.setText("回看加载失败：" + reason);
+            showHudBrief(false);
+            return;
+        }
+        if (reconnectCount < 2) {
+            reconnectCount++;
+            long delay = reconnectCount == 1 ? 1500L : 3000L;
+            pushDiag(reason + "，重连(" + reconnectCount + "/2)");
+            tvStatusText.setText("直播异常，自动重连 (" + reconnectCount + "/2)...");
+            showHudBrief(false);
+            handler.removeCallbacks(retryReconnectTask);
+            handler.postDelayed(retryReconnectTask, delay);
+            if (diagVisible) updateDiagOverlay();
+            return;
+        }
+        reconnectCount = 0;
+        advanceOrFailover(reason);
+    }
+
+    private void showCatchupDialog() {
+        final IptvModels.IptvChannel ch = channels.get(currentChannelIdx);
+        final IptvModels.CatchupConfig cu = ch.getCatchupForLine(currentUrlIdx);
+        if (cu == null || !cu.isSupported()) {
+            Toast.makeText(this, "当前频道未提供 M3U catchup 回看模板", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String base = getActiveUrl(ch);
+        if (base == null || base.isEmpty()) return;
+        final List<IptvModels.EpgProgram> past = IptvModels.lookupPastPrograms(epgMap, ch, cu.days);
+        final List<String> labels = new ArrayList<String>();
+        final List<String> targetUrls = new ArrayList<String>();
+        final List<String> targetNames = new ArrayList<String>();
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (catchupUrl != null) {
+            labels.add("● 回到实时直播");
+            targetUrls.add("");
+            targetNames.add("");
+        }
+        String[] qLabels = new String[]{"回看 30 分钟前", "回看 1 小时前", "回看 2 小时前", "昨天此时"};
+        long[] qOffsets = new long[]{1800L, 3600L, 7200L, 86400L};
+        for (int i = 0; i < qLabels.length; i++) {
+            String u = IptvModels.buildCatchupUrl(base, cu, nowSec - qOffsets[i], nowSec, nowSec);
+            if (u != null && !u.isEmpty()) {
+                labels.add(qLabels[i]);
+                targetUrls.add(u);
+                targetNames.add(qLabels[i]);
+            }
+        }
+        java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US);
+        int maxPast = Math.min(40, past.size());
+        for (int i = 0; i < maxPast; i++) {
+            IptvModels.EpgProgram p = past.get(i);
+            String u = IptvModels.buildCatchupUrl(base, cu, p.startSec, p.stopSec > p.startSec ? p.stopSec : p.startSec + 3600L, nowSec);
+            if (u != null && !u.isEmpty()) {
+                labels.add(df.format(new java.util.Date(p.startSec * 1000L)) + "  " + p.title);
+                targetUrls.add(u);
+                targetNames.add(p.title);
+            }
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("7天回看 / 时移 · " + ch.name)
+                .setItems(labels.toArray(new String[0]), new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        String u = targetUrls.get(which);
+                        if (u == null || u.isEmpty()) {
+                            catchupUrl = null;
+                            catchupLabel = null;
+                        } else {
+                            catchupUrl = u;
+                            catchupLabel = targetNames.get(which);
+                        }
+                        playLine(currentUrlIdx, false);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void startPlaybackWithEngine(IptvModels.IptvChannel ch, String streamUrl, String engine) {
         int totalLines = ch.urls != null ? ch.urls.size() : 1;
         boolean fav = iptvStore.isFavorite(ch);
-        tvChannelTitle.setText((fav ? "★ " : "") + (currentChannelIdx + 1) + ". " + ch.name + "  (" + ch.group + ")");
+        String srcTag = ch.getSourceNameForLine(currentUrlIdx);
+        tvChannelTitle.setText((fav ? "★ " : "") + (currentChannelIdx + 1) + ". " + ch.name + (catchupLabel != null ? " [回看:" + catchupLabel + "]" : "  (" + ch.group + ")"));
         tvDecoderBadge.setText(engineShortLabel(engine));
-        tvLineBadge.setText("线路 " + (currentUrlIdx + 1) + "/" + totalLines);
+        tvLineBadge.setText("线路 " + (currentUrlIdx + 1) + "/" + totalLines + (srcTag.isEmpty() ? "" : " · " + srcTag));
         updateEpgHud(ch);
         tvStatusText.setText("正在连接直播流...");
         showHudBrief(false);
@@ -738,6 +934,8 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        handler.removeCallbacks(watchdogTask);
+        handler.removeCallbacks(retryReconnectTask);
         releaseExoPlayer();
         releaseSystemPlayer();
     }

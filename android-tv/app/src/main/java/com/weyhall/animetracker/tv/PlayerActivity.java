@@ -111,6 +111,9 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private Button btnDrawerSkipOutro;
     private Button btnDrawerAdFilter;
     private Button btnDrawerDanmaku;
+    private Button btnDrawerDiag;
+    private Button btnSkipSegment;
+    private TextView tvVodDiagOverlay;
     private View drawerChunkScroll;
     private LinearLayout drawerChunkBar;
     private LinearLayout drawerEpList;
@@ -144,6 +147,13 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private boolean introSkippedThisEp = false;
     private boolean outroTriggeredThisEp = false;
     private boolean hevcWarnedThisEp = false;
+    private final List<Models.SkipSegment> skipSegments = new ArrayList<Models.SkipSegment>();
+    private Models.SkipSegment activeSkipSegment = null;
+    private int skipLoadSeq = 0;
+    private boolean diagVisible = false;
+    private final List<String> diagLogs = new ArrayList<String>();
+    private long bufferStallSinceMs = 0L;
+    private boolean softReloadedForStall = false;
 
     private boolean triedSystemFallbackToExo = false;
     private boolean triedExoSwFallbackToHw = false;
@@ -282,6 +292,9 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         btnDrawerSkipOutro = findViewById(R.id.vodDrawerSkipOutroBtn);
         btnDrawerAdFilter = findViewById(R.id.vodDrawerAdFilterBtn);
         btnDrawerDanmaku = findViewById(R.id.vodDrawerDanmakuBtn);
+        btnDrawerDiag = findViewById(R.id.vodDrawerDiagBtn);
+        btnSkipSegment = findViewById(R.id.btnSkipSegment);
+        tvVodDiagOverlay = findViewById(R.id.tvVodDiagOverlay);
         drawerChunkScroll = findViewById(R.id.drawerChunkScroll);
         drawerChunkBar = findViewById(R.id.drawerChunkBar);
         drawerEpList = findViewById(R.id.drawerEpList);
@@ -355,6 +368,25 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                         if (danmakuOverlay != null) danmakuOverlay.clearComments();
                         Toast.makeText(PlayerActivity.this, "弹幕已关闭", Toast.LENGTH_SHORT).show();
                     }
+                }
+            });
+        }
+
+        if (btnDrawerDiag != null) {
+            btnDrawerDiag.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    diagVisible = !diagVisible;
+                    if (tvVodDiagOverlay != null) tvVodDiagOverlay.setVisibility(diagVisible ? View.VISIBLE : View.GONE);
+                    if (diagVisible) updateVodDiagOverlay();
+                }
+            });
+        }
+        if (btnSkipSegment != null) {
+            btnSkipSegment.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    performActiveSkipSegment();
                 }
             });
         }
@@ -665,40 +697,201 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 .show();
     }
 
+    private void pushVodDiag(String msg) {
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US);
+        diagLogs.add(0, "[" + sdf.format(new java.util.Date()) + "] " + msg);
+        while (diagLogs.size() > 8) diagLogs.remove(diagLogs.size() - 1);
+    }
+
+    private void updateVodDiagOverlay() {
+        if (tvVodDiagOverlay == null || !diagVisible) return;
+        String resText = "未知";
+        String bufText = "0.0s";
+        if (player != null) {
+            int vw = player.getVideoSize().width;
+            int vh = player.getVideoSize().height;
+            if (vw > 0 && vh > 0) resText = vw + "×" + vh;
+            long ahead = Math.max(0L, player.getBufferedPosition() - player.getCurrentPosition());
+            bufText = String.format(java.util.Locale.US, "%.1fs", ahead / 1000.0);
+        }
+        String urlText = (playSource != null && playSource.episodes != null && currentEpIndex >= 0 && currentEpIndex < playSource.episodes.size())
+                ? playSource.episodes.get(currentEpIndex).url : "-";
+        StringBuilder sb = new StringBuilder();
+        sb.append("点播流诊断\n");
+        sb.append("线路: ").append(playSource != null ? playSource.sourceName : "-").append("  引擎: ").append(engineShortLabel(activeEngine)).append('\n');
+        sb.append("分辨率: ").append(resText).append("  缓冲: ").append(bufText).append('\n');
+        sb.append("IntroDB: ").append(skipSegments.size()).append(" 段\n");
+        sb.append("地址: ").append(urlText).append('\n');
+        if (!diagLogs.isEmpty()) {
+            sb.append("---\n");
+            int limit = Math.min(4, diagLogs.size());
+            for (int i = 0; i < limit; i++) {
+                sb.append(diagLogs.get(i)).append(i + 1 < limit ? "\n" : "");
+            }
+        }
+        tvVodDiagOverlay.setText(sb.toString());
+    }
+
+    private void loadSkipTimesForCurrentEpisode() {
+        skipSegments.clear();
+        activeSkipSegment = null;
+        if (btnSkipSegment != null) btnSkipSegment.setVisibility(View.GONE);
+        if (mediaTmdbId <= 0L || !api.isLoggedInHint()) return;
+        final int seq = ++skipLoadSeq;
+        boolean isMovie = "movie".equals(mediaType) || "movie".equals(mediaTmdbType);
+        int season = 1;
+        if (!isMovie) {
+            Integer s1 = playSource != null ? Models.PlaySourceResult.extractSeasonNumber(playSource.title) : null;
+            Integer s2 = Models.PlaySourceResult.extractSeasonNumber(mediaTitle);
+            if (s1 != null && s1 > 0) season = s1;
+            else if (s2 != null && s2 > 0) season = s2;
+        } else {
+            season = 0;
+        }
+        int epNum = 0;
+        if (!isMovie && playSource != null && currentEpIndex >= 0 && currentEpIndex < playSource.episodes.size()) {
+            epNum = Models.PlaySourceResult.extractEpisodeNumber(playSource.episodes.get(currentEpIndex).label);
+            if (epNum <= 0) epNum = currentEpIndex + 1;
+        }
+        api.fetchSkipTimes(mediaTmdbId, isMovie ? "movie" : "tv", season, epNum, new ApiClient.Callback<List<Models.SkipSegment>>() {
+            @Override
+            public void onSuccess(List<Models.SkipSegment> result) {
+                if (seq != skipLoadSeq) return;
+                skipSegments.clear();
+                if (result != null) skipSegments.addAll(result);
+                if (!skipSegments.isEmpty()) {
+                    pushVodDiag("TheIntroDB 命中 " + skipSegments.size() + " 段");
+                    if (diagVisible) updateVodDiagOverlay();
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        });
+    }
+
+    private void performActiveSkipSegment() {
+        Models.SkipSegment seg = activeSkipSegment;
+        if (seg == null) return;
+        long dur = getCurrentDurationMs();
+        if (seg.endSec > seg.startSec) {
+            long targetMs = Math.round(seg.endSec * 1000.0);
+            if (dur > 0 && targetMs > dur) targetMs = dur;
+            if ("system".equals(activeEngine)) {
+                if (systemPlayer != null && systemPrepared) {
+                    try { systemPlayer.seekTo((int) targetMs); } catch (Exception ignored) {}
+                }
+            } else if (player != null) {
+                player.seekTo(targetMs);
+            }
+            pushVodDiag("跳过" + seg.label + " → " + Math.round(seg.endSec) + "s");
+            Toast.makeText(this, "已跳过" + seg.label, Toast.LENGTH_SHORT).show();
+            activeSkipSegment = null;
+            if (btnSkipSegment != null) btnSkipSegment.setVisibility(View.GONE);
+        } else if ("credits".equals(seg.type) && currentEpIndex + 1 < playSource.episodes.size()) {
+            playEpisode(currentEpIndex + 1, 0L);
+        }
+    }
+
     private void checkAutoSkipAndVideoHealth() {
+        if (diagVisible) updateVodDiagOverlay();
+        // Stall watchdog (soft reload once after 15s stuck buffering)
+        if (!"system".equals(activeEngine) && player != null && player.getPlaybackState() == Player.STATE_BUFFERING && player.getPlayWhenReady()) {
+            long nowMs = System.currentTimeMillis();
+            if (bufferStallSinceMs == 0L) bufferStallSinceMs = nowMs;
+            else if (nowMs - bufferStallSinceMs >= 15000L && !softReloadedForStall) {
+                softReloadedForStall = true;
+                bufferStallSinceMs = 0L;
+                pushVodDiag("缓冲卡顿>15s，尝试重连");
+                Toast.makeText(this, "缓冲卡顿，正在重连当前位置...", Toast.LENGTH_SHORT).show();
+                Models.PlayEpisode curEp = playSource.episodes.get(currentEpIndex);
+                startEpisodeWithEngine(curEp, getCurrentPlaybackPositionMs(), activeEngine);
+                return;
+            }
+        } else {
+            bufferStallSinceMs = 0L;
+        }
         if (!isCurrentlyPlaying()) return;
         long pos = getCurrentPlaybackPositionMs();
         long dur = getCurrentDurationMs();
         if (dur <= 0) return;
 
-        int introSec = getEffectiveSkipSeconds(true);
-        if (introSec > 0 && !introSkippedThisEp && dur > (introSec + 30) * 1000L && pos < (introSec - 1) * 1000L) {
-            introSkippedThisEp = true;
-            long target = introSec * 1000L;
-            if ("system".equals(activeEngine)) {
-                if (systemPlayer != null && systemPrepared) {
-                    try { systemPlayer.seekTo((int) target); } catch (Exception ignored) {}
-                }
-            } else if (player != null) {
-                player.seekTo(target);
+        // Floating TheIntroDB skip button
+        double posSec = pos / 1000.0;
+        double durSec = dur / 1000.0;
+        Models.SkipSegment hitSeg = null;
+        for (Models.SkipSegment seg : skipSegments) {
+            double end = seg.endSec > seg.startSec ? seg.endSec : durSec;
+            if (posSec >= seg.startSec && posSec < end - 0.5) {
+                hitSeg = seg;
+                break;
             }
-            updateProgressUi();
-            showHudBrief(true);
-            Toast.makeText(this, "已自动跳过片头 (" + introSec + "秒)", Toast.LENGTH_SHORT).show();
+        }
+        activeSkipSegment = hitSeg;
+        if (btnSkipSegment != null) {
+            if (hitSeg != null) {
+                btnSkipSegment.setText("跳过" + hitSeg.label + " →");
+                btnSkipSegment.setVisibility(View.VISIBLE);
+            } else {
+                btnSkipSegment.setVisibility(View.GONE);
+            }
+        }
+
+        int introSec = getEffectiveSkipSeconds(true);
+        Models.SkipSegment dbIntro = null;
+        for (Models.SkipSegment s : skipSegments) {
+            if ("intro".equals(s.type) && s.endSec > s.startSec) { dbIntro = s; break; }
+        }
+        if (introSec > 0 && !introSkippedThisEp) {
+            if (dbIntro != null) {
+                if (posSec >= dbIntro.startSec && posSec < dbIntro.endSec - 1.0) {
+                    introSkippedThisEp = true;
+                    long target = Math.round(dbIntro.endSec * 1000.0);
+                    if ("system".equals(activeEngine)) {
+                        if (systemPlayer != null && systemPrepared) {
+                            try { systemPlayer.seekTo((int) target); } catch (Exception ignored) {}
+                        }
+                    } else if (player != null) {
+                        player.seekTo(target);
+                    }
+                    updateProgressUi();
+                    showHudBrief(true);
+                    pushVodDiag("TheIntroDB 跳过片头 → " + Math.round(dbIntro.endSec) + "s");
+                    Toast.makeText(this, "TheIntroDB 已精准跳过片头", Toast.LENGTH_SHORT).show();
+                }
+            } else if (dur > (introSec + 30) * 1000L && pos < (introSec - 1) * 1000L) {
+                introSkippedThisEp = true;
+                long target = introSec * 1000L;
+                if ("system".equals(activeEngine)) {
+                    if (systemPlayer != null && systemPrepared) {
+                        try { systemPlayer.seekTo((int) target); } catch (Exception ignored) {}
+                    }
+                } else if (player != null) {
+                    player.seekTo(target);
+                }
+                updateProgressUi();
+                showHudBrief(true);
+                Toast.makeText(this, "已自动跳过片头 (" + introSec + "秒)", Toast.LENGTH_SHORT).show();
+            }
         }
 
         int outroSec = getEffectiveSkipSeconds(false);
-        if (outroSec > 0 && !outroTriggeredThisEp && dur > (outroSec + 60) * 1000L && pos > 30000L) {
-            if (dur - pos <= outroSec * 1000L) {
-                outroTriggeredThisEp = true;
-                if (currentEpIndex + 1 < playSource.episodes.size()) {
-                    Toast.makeText(this, "已跳过片尾，即将播放下一集", Toast.LENGTH_SHORT).show();
-                    playEpisode(currentEpIndex + 1, 0L);
-                } else {
-                    Toast.makeText(this, "已到达最后一集片尾", Toast.LENGTH_SHORT).show();
-                }
-                return;
+        Models.SkipSegment dbCredits = null;
+        for (Models.SkipSegment s : skipSegments) {
+            if ("credits".equals(s.type)) { dbCredits = s; break; }
+        }
+        boolean hitDbCredits = dbCredits != null && posSec >= dbCredits.startSec && pos > 30000L;
+        boolean hitFixedOutro = dbCredits == null && outroSec > 0 && dur > (outroSec + 60) * 1000L && pos > 30000L && (dur - pos <= outroSec * 1000L);
+        if (outroSec > 0 && !outroTriggeredThisEp && (hitDbCredits || hitFixedOutro)) {
+            outroTriggeredThisEp = true;
+            if (currentEpIndex + 1 < playSource.episodes.size()) {
+                Toast.makeText(this, hitDbCredits ? "TheIntroDB 已跳过片尾，即将播放下一集" : "已跳过片尾，即将播放下一集", Toast.LENGTH_SHORT).show();
+                playEpisode(currentEpIndex + 1, 0L);
+            } else {
+                Toast.makeText(this, "已到达最后一集片尾", Toast.LENGTH_SHORT).show();
             }
+            return;
         }
 
         if (!hevcWarnedThisEp && pos > 3000L && !"system".equals(activeEngine) && player != null) {
@@ -890,6 +1083,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         hevcWarnedThisEp = false;
         adToastShownThisEp = false;
         scrobbledThisEp = false;
+        bufferStallSinceMs = 0L;
+        softReloadedForStall = false;
         triedSystemFallbackToExo = false;
         triedExoSwFallbackToHw = false;
         if (playSource.episodes != null && epIndex >= 0 && epIndex < playSource.episodes.size()) {
@@ -900,10 +1095,12 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         updateActivityResult();
         syncProgressToServer(true, seekMs);
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
+        pushVodDiag("起播 " + playSource.sourceName + " · " + ep.label);
         String engine = resolveEffectiveEngine(ep.url);
         startEpisodeWithEngine(ep, seekMs, engine);
         buildDrawer();
         loadDanmakuForCurrentEpisode();
+        loadSkipTimesForCurrentEpisode();
     }
 
     private void startEpisodeWithEngine(Models.PlayEpisode ep, long seekMs, String engine) {

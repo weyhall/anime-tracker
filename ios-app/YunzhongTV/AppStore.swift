@@ -293,9 +293,13 @@ final class AppStore: ObservableObject {
         }
     }
 
+    static let mergedIptvSourceId = "__all__"
+
     func applyIptvSources(_ sources: [IptvSource], activeId: String, epgUrl: String? = nil) {
         iptvSources = sources
-        if !activeId.isEmpty && sources.contains(where: { $0.id == activeId }) {
+        if activeId == Self.mergedIptvSourceId && sources.count >= 2 {
+            activeIptvSourceId = Self.mergedIptvSourceId
+        } else if !activeId.isEmpty && sources.contains(where: { $0.id == activeId }) {
             activeIptvSourceId = activeId
         } else {
             activeIptvSourceId = sources.first?.id ?? ""
@@ -308,6 +312,7 @@ final class AppStore: ObservableObject {
     }
 
     func activeIptvSource() -> IptvSource? {
+        if activeIptvSourceId == Self.mergedIptvSourceId { return nil }
         if let found = iptvSources.first(where: { $0.id == activeIptvSourceId }) { return found }
         return iptvSources.first
     }
@@ -374,16 +379,42 @@ final class AppStore: ObservableObject {
     }
 
     func loadPlaylist(for source: IptvSource, forceRefresh: Bool) async throws -> [IptvChannel] {
-        let cacheKey = "\(source.url)|\(source.userAgent)|\(source.referer)"
+        let cacheKey = "\(source.url)|\(source.userAgent)|\(source.referer)|\(source.name)"
         if !forceRefresh, let cached = playlistCache[cacheKey], !cached.isEmpty { return cached }
         let text = try await ApiClient.shared.fetchIptvPlaylistText(
             url: source.url,
             userAgent: source.userAgent,
             referer: source.referer
         )
-        let channels = IptvParser.parse(text, defaultUserAgent: source.userAgent, defaultReferer: source.referer)
+        let channels = IptvParser.parse(text, defaultUserAgent: source.userAgent, defaultReferer: source.referer, sourceName: source.name)
         playlistCache[cacheKey] = channels
         return channels
+    }
+
+    func loadMergedPlaylists(forceRefresh: Bool) async throws -> [IptvChannel] {
+        let sources = iptvSources
+        guard !sources.isEmpty else { return [] }
+        var lists: [[IptvChannel]] = []
+        await withTaskGroup(of: [IptvChannel].self) { group in
+            for src in sources {
+                group.addTask { [weak self] in
+                    guard let self = self else { return [] }
+                    return (try? await self.loadPlaylist(for: src, forceRefresh: forceRefresh)) ?? []
+                }
+            }
+            for await parsed in group where !parsed.isEmpty {
+                lists.append(parsed)
+            }
+        }
+        return IptvParser.mergePlaylists(lists)
+    }
+
+    func pastPrograms(for channelName: String, days: Int = 7) -> [EpgProgram] {
+        let key = EpgHelper.normalizeChannelKey(channelName)
+        guard let list = epgCache[key], !list.isEmpty else { return [] }
+        let now = Date().timeIntervalSince1970
+        let minStart = now - Double(max(1, days)) * 86400
+        return list.filter { $0.start >= minStart && $0.start < now }.sorted { $0.start > $1.start }
     }
 
     func loadEpg(forceRefresh: Bool) async -> [String: [EpgProgram]] {

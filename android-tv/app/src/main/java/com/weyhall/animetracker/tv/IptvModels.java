@@ -42,6 +42,83 @@ public final class IptvModels {
         }
     }
 
+    public static class CatchupConfig implements Serializable {
+        public String type = "";
+        public String source = "";
+        public int days = 7;
+
+        public boolean isSupported() {
+            return type != null && !type.trim().isEmpty();
+        }
+    }
+
+    private static String formatUtcPattern(long unixSec, String pattern) {
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat(pattern, java.util.Locale.US);
+        sdf.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return sdf.format(new java.util.Date(unixSec * 1000L));
+    }
+
+    public static String buildCatchupUrl(String baseUrl, CatchupConfig cfg, long startSec, long endSec, long nowSec) {
+        if (baseUrl == null || baseUrl.isEmpty() || cfg == null || !cfg.isSupported()) return "";
+        long st = Math.max(0L, startSec);
+        long en = Math.max(st + 60L, endSec);
+        long dur = en - st;
+        long now = Math.max(st, nowSec);
+        long offset = Math.max(0L, now - st);
+        String t = cfg.type.trim().toLowerCase(java.util.Locale.US);
+        String src = cfg.source == null ? "" : cfg.source.trim();
+        String applied = applyCatchupTemplate(src, st, en, dur, now, offset);
+        if ("default".equals(t) && !applied.isEmpty()) {
+            return applied;
+        }
+        if ("append".equals(t) && !applied.isEmpty()) {
+            String low = applied.toLowerCase(java.util.Locale.US);
+            if (low.startsWith("http://") || low.startsWith("https://")) return applied;
+            if (applied.startsWith("?") || applied.startsWith("&")) {
+                return baseUrl + (baseUrl.contains("?") ? "&" : "?") + applied.substring(1);
+            }
+            return baseUrl + applied;
+        }
+        if ("flussonic".equals(t) || "shift".equals(t)) {
+            if (!applied.isEmpty()) return applied;
+            String sep = baseUrl.contains("?") ? "&" : "?";
+            return baseUrl + sep + "utc=" + st + "&lutc=" + now;
+        }
+        return applied;
+    }
+
+    private static String applyCatchupTemplate(String tpl, long st, long en, long dur, long now, long offset) {
+        if (tpl == null || tpl.isEmpty()) return "";
+        String out = tpl;
+        java.util.regex.Matcher mb = java.util.regex.Pattern.compile("\\$\\{\\(b\\)([^}]+)\\}").matcher(out);
+        StringBuffer sb = new StringBuffer();
+        while (mb.find()) {
+            String rep = formatUtcPattern(st, mb.group(1));
+            mb.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
+        }
+        mb.appendTail(sb);
+        out = sb.toString();
+
+        java.util.regex.Matcher me = java.util.regex.Pattern.compile("\\$\\{\\(e\\)([^}]+)\\}").matcher(out);
+        sb = new StringBuffer();
+        while (me.find()) {
+            String rep = formatUtcPattern(en, me.group(1));
+            me.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
+        }
+        me.appendTail(sb);
+        out = sb.toString();
+
+        return out.replace("${start}", String.valueOf(st))
+                .replace("${end}", String.valueOf(en))
+                .replace("${timestamp}", String.valueOf(st))
+                .replace("${duration}", String.valueOf(dur))
+                .replace("${offset}", String.valueOf(offset))
+                .replace("{utc}", String.valueOf(st))
+                .replace("{utcend}", String.valueOf(en))
+                .replace("{lutc}", String.valueOf(now))
+                .replace("{duration}", String.valueOf(dur));
+    }
+
     public static class IptvChannel implements Serializable {
         public String name = "";
         public String group = "默认频道";
@@ -50,6 +127,8 @@ public final class IptvModels {
         public List<String> urls = new ArrayList<>();
         public List<String> urlUserAgents = new ArrayList<>();
         public List<String> urlReferers = new ArrayList<>();
+        public List<String> urlSourceNames = new ArrayList<>();
+        public List<CatchupConfig> urlCatchups = new ArrayList<>();
         public String userAgent = "";
         public String referer = "";
 
@@ -67,6 +146,32 @@ public final class IptvModels {
                 if (v != null && !v.isEmpty()) return v;
             }
             return referer == null ? "" : referer;
+        }
+
+        public String getSourceNameForLine(int idx) {
+            if (idx >= 0 && idx < urlSourceNames.size()) {
+                String v = urlSourceNames.get(idx);
+                if (v != null) return v;
+            }
+            return "";
+        }
+
+        public CatchupConfig getCatchupForLine(int idx) {
+            if (idx >= 0 && idx < urlCatchups.size()) {
+                CatchupConfig c = urlCatchups.get(idx);
+                if (c != null && c.isSupported()) return c;
+            }
+            for (CatchupConfig c : urlCatchups) {
+                if (c != null && c.isSupported()) return c;
+            }
+            return null;
+        }
+
+        public boolean supportsCatchup() {
+            for (CatchupConfig c : urlCatchups) {
+                if (c != null && c.isSupported()) return true;
+            }
+            return false;
         }
 
         public String favKey() {
@@ -137,5 +242,34 @@ public final class IptvModels {
             }
         }
         return null;
+    }
+
+    public static List<EpgProgram> lookupPastPrograms(java.util.Map<String, List<EpgProgram>> epgMap, IptvChannel ch, int maxDays) {
+        List<EpgProgram> out = new ArrayList<EpgProgram>();
+        if (epgMap == null || epgMap.isEmpty() || ch == null) return out;
+        List<EpgProgram> list = null;
+        String k1 = normalizeEpgKey(ch.tvgId);
+        if (!k1.isEmpty() && epgMap.containsKey(k1)) list = epgMap.get(k1);
+        if (list == null || list.isEmpty()) {
+            String k2 = normalizeEpgKey(ch.name);
+            if (!k2.isEmpty() && epgMap.containsKey(k2)) list = epgMap.get(k2);
+        }
+        if (list == null || list.isEmpty()) return out;
+        long now = System.currentTimeMillis() / 1000L;
+        long minStart = now - Math.max(1, maxDays) * 86400L;
+        for (EpgProgram p : list) {
+            if (p != null && p.title != null && !p.title.isEmpty() && p.startSec >= minStart && p.startSec < now) {
+                out.add(p);
+            }
+        }
+        java.util.Collections.sort(out, new java.util.Comparator<EpgProgram>() {
+            @Override
+            public int compare(EpgProgram a, EpgProgram b) {
+                if (b.startSec > a.startSec) return 1;
+                if (b.startSec < a.startSec) return -1;
+                return 0;
+            }
+        });
+        return out;
     }
 }

@@ -23,6 +23,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 public class IptvStore {
+    public static final String MERGED_SOURCE_ID = "__all__";
     private static final String PREF_NAME = "tv_iptv_prefs_v1";
     private final SharedPreferences prefs;
     private final OkHttpClient httpClient;
@@ -122,6 +123,7 @@ public class IptvStore {
     }
 
     public IptvModels.IptvSource getActiveSource() {
+        if (MERGED_SOURCE_ID.equals(getActiveSourceId())) return null;
         List<IptvModels.IptvSource> list = getSources();
         if (list.isEmpty()) return null;
         String activeId = getActiveSourceId();
@@ -234,16 +236,20 @@ public class IptvStore {
         saveSources(clean);
         String nextActive = cloudActiveId == null ? "" : cloudActiveId.trim();
         boolean validActive = false;
-        if (!nextActive.isEmpty()) {
-            for (IptvModels.IptvSource s : clean) {
-                if (nextActive.equals(s.id)) {
-                    validActive = true;
-                    break;
+        if (!MERGED_SOURCE_ID.equals(nextActive)) {
+            if (!nextActive.isEmpty()) {
+                for (IptvModels.IptvSource s : clean) {
+                    if (nextActive.equals(s.id)) {
+                        validActive = true;
+                        break;
+                    }
                 }
             }
-        }
-        if (!validActive && !clean.isEmpty()) {
-            nextActive = clean.get(0).id;
+            if (!validActive && !clean.isEmpty()) {
+                nextActive = clean.get(0).id;
+            }
+        } else if (clean.size() < 2) {
+            nextActive = clean.isEmpty() ? "" : clean.get(0).id;
         }
         setActiveSourceId(clean.isEmpty() ? "" : nextActive);
         if (cloudEpgUrl != null) {
@@ -309,7 +315,7 @@ public class IptvStore {
                 final String srcUa = source.userAgent == null ? "" : source.userAgent.replace('\r', ' ').replace('\n', ' ').trim();
                 final String srcRef = source.referer == null ? "" : source.referer.replace('\r', ' ').replace('\n', ' ').trim();
                 if (!forceRefresh && !cachedRaw.isEmpty()) {
-                    final List<IptvModels.IptvChannel> parsed = IptvParser.parse(cachedRaw, srcUa, srcRef);
+                    final List<IptvModels.IptvChannel> parsed = IptvParser.parse(cachedRaw, srcUa, srcRef, source.name);
                     if (!parsed.isEmpty()) {
                         mainHandler.post(new Runnable() {
                             @Override
@@ -337,7 +343,7 @@ public class IptvStore {
                         throw new IllegalStateException("请求失败 (" + res.code() + ")");
                     }
                     String body = res.body().string();
-                    final IptvParser.ParseResult parsedRes = IptvParser.parseWithMeta(body, srcUa, srcRef);
+                    final IptvParser.ParseResult parsedRes = IptvParser.parseWithMeta(body, srcUa, srcRef, source.name);
                     final List<IptvModels.IptvChannel> parsed = parsedRes.channels;
                     if (parsed.isEmpty()) {
                         throw new IllegalStateException("未解析到有效的直播频道");
@@ -355,7 +361,7 @@ public class IptvStore {
                     });
                 } catch (final Exception e) {
                     if (!cachedRaw.isEmpty()) {
-                        final List<IptvModels.IptvChannel> fallback = IptvParser.parse(cachedRaw, srcUa, srcRef);
+                        final List<IptvModels.IptvChannel> fallback = IptvParser.parse(cachedRaw, srcUa, srcRef, source.name);
                         if (!fallback.isEmpty()) {
                             mainHandler.post(new Runnable() {
                                 @Override
@@ -380,6 +386,81 @@ public class IptvStore {
                         }
                     }
                 }
+            }
+        });
+    }
+
+    public void fetchMergedPlaylists(final boolean forceRefresh, final ApiClient.Callback<List<IptvModels.IptvChannel>> cb) {
+        final List<IptvModels.IptvSource> sources = getSources();
+        if (sources.isEmpty()) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    cb.onError("请先添加 IPTV 直播源");
+                }
+            });
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                List<List<IptvModels.IptvChannel>> lists = new ArrayList<List<IptvModels.IptvChannel>>();
+                for (IptvModels.IptvSource src : sources) {
+                    if (src == null || src.url == null || src.url.trim().isEmpty()) continue;
+                    String cacheKey = "cache_" + src.id;
+                    String cachedRaw = prefs.getString(cacheKey, "");
+                    String srcUa = src.userAgent == null ? "" : src.userAgent.replace('\r', ' ').replace('\n', ' ').trim();
+                    String srcRef = src.referer == null ? "" : src.referer.replace('\r', ' ').replace('\n', ' ').trim();
+                    if (!forceRefresh && !cachedRaw.isEmpty()) {
+                        List<IptvModels.IptvChannel> parsed = IptvParser.parse(cachedRaw, srcUa, srcRef, src.name);
+                        if (!parsed.isEmpty()) {
+                            lists.add(parsed);
+                            continue;
+                        }
+                    }
+                    Response res = null;
+                    try {
+                        String effectiveUa = srcUa.isEmpty()
+                                ? "Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                                : srcUa;
+                        Request.Builder reqBuilder = new Request.Builder()
+                                .url(src.url.trim())
+                                .header("User-Agent", effectiveUa)
+                                .get();
+                        if (!srcRef.isEmpty()) {
+                            reqBuilder.header("Referer", srcRef);
+                        }
+                        res = httpClient.newCall(reqBuilder.build()).execute();
+                        if (res.isSuccessful() && res.body() != null) {
+                            String body = res.body().string();
+                            IptvParser.ParseResult parsedRes = IptvParser.parseWithMeta(body, srcUa, srcRef, src.name);
+                            if (!parsedRes.channels.isEmpty()) {
+                                SharedPreferences.Editor ed = prefs.edit().putString(cacheKey, body);
+                                if (!parsedRes.epgUrl.isEmpty()) ed.putString("epg_playlist_" + src.id, parsedRes.epgUrl);
+                                ed.apply();
+                                lists.add(parsedRes.channels);
+                                continue;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (res != null) {
+                            try { res.close(); } catch (Exception ignored) {}
+                        }
+                    }
+                    if (!cachedRaw.isEmpty()) {
+                        List<IptvModels.IptvChannel> fb = IptvParser.parse(cachedRaw, srcUa, srcRef, src.name);
+                        if (!fb.isEmpty()) lists.add(fb);
+                    }
+                }
+                final List<IptvModels.IptvChannel> merged = IptvParser.mergePlaylists(lists);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (merged.isEmpty()) cb.onError("未能从任何直播源解析到频道");
+                        else cb.onSuccess(merged);
+                    }
+                });
             }
         });
     }

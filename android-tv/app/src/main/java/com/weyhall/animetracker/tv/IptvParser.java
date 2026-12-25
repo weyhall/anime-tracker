@@ -24,18 +24,26 @@ public final class IptvParser {
     }
 
     public static List<IptvModels.IptvChannel> parse(String rawContent) {
-        return parseWithMeta(rawContent, "", "").channels;
+        return parseWithMeta(rawContent, "", "", "").channels;
     }
 
     public static List<IptvModels.IptvChannel> parse(String rawContent, String defaultUa, String defaultReferer) {
-        return parseWithMeta(rawContent, defaultUa, defaultReferer).channels;
+        return parseWithMeta(rawContent, defaultUa, defaultReferer, "").channels;
+    }
+
+    public static List<IptvModels.IptvChannel> parse(String rawContent, String defaultUa, String defaultReferer, String sourceName) {
+        return parseWithMeta(rawContent, defaultUa, defaultReferer, sourceName).channels;
     }
 
     public static ParseResult parseWithMeta(String rawContent) {
-        return parseWithMeta(rawContent, "", "");
+        return parseWithMeta(rawContent, "", "", "");
     }
 
     public static ParseResult parseWithMeta(String rawContent, String defaultUa, String defaultReferer) {
+        return parseWithMeta(rawContent, defaultUa, defaultReferer, "");
+    }
+
+    public static ParseResult parseWithMeta(String rawContent, String defaultUa, String defaultReferer, String sourceName) {
         if (rawContent == null || rawContent.trim().isEmpty()) {
             return new ParseResult(new ArrayList<IptvModels.IptvChannel>(), "");
         }
@@ -48,6 +56,7 @@ public final class IptvParser {
         String[] epgHolder = new String[]{""};
         String cleanDefUa = cleanHeaderValue(defaultUa);
         String cleanDefRef = cleanHeaderValue(defaultReferer);
+        String cleanSrc = sourceName == null ? "" : sourceName.trim();
 
         boolean hasExtM3u = false;
         for (int i = 0; i < Math.min(lines.length, 30); i++) {
@@ -59,9 +68,9 @@ public final class IptvParser {
         }
 
         if (hasExtM3u) {
-            parseM3uLines(lines, merged, epgHolder, cleanDefUa, cleanDefRef);
+            parseM3uLines(lines, merged, epgHolder, cleanDefUa, cleanDefRef, cleanSrc);
         } else {
-            parseTxtLines(lines, merged, cleanDefUa, cleanDefRef);
+            parseTxtLines(lines, merged, cleanDefUa, cleanDefRef, cleanSrc);
         }
 
         return new ParseResult(new ArrayList<IptvModels.IptvChannel>(merged.values()), epgHolder[0]);
@@ -102,7 +111,8 @@ public final class IptvParser {
             Map<String, IptvModels.IptvChannel> merged,
             String[] epgHolder,
             String defaultUa,
-            String defaultRef
+            String defaultRef,
+            String sourceName
     ) {
         String pendingTitle = "";
         String pendingGroup = "默认频道";
@@ -112,6 +122,7 @@ public final class IptvParser {
         String pendingAttrRef = "";
         String pendingOptUa = "";
         String pendingOptRef = "";
+        IptvModels.CatchupConfig pendingCatchup = null;
 
         for (String rawLine : lines) {
             if (rawLine == null) continue;
@@ -145,6 +156,10 @@ public final class IptvParser {
                 pendingAttrRef = "";
                 pendingOptUa = "";
                 pendingOptRef = "";
+                pendingCatchup = null;
+                String cuType = "";
+                String cuSrc = "";
+                int cuDays = 7;
 
                 int commaIdx = findExtinfComma(line);
                 String attrsPart = commaIdx >= 0 ? line.substring(0, commaIdx) : line;
@@ -168,7 +183,22 @@ public final class IptvParser {
                         pendingAttrUa = cleanHeaderValue(v);
                     } else if (("http-referrer".equals(k) || "http-referer".equals(k) || "referrer".equals(k) || "referer".equals(k)) && !v.isEmpty()) {
                         pendingAttrRef = cleanHeaderValue(v);
+                    } else if ("catchup".equals(k) && !v.isEmpty()) {
+                        cuType = v.toLowerCase();
+                    } else if ("catchup-source".equals(k) && !v.isEmpty()) {
+                        cuSrc = v;
+                    } else if ("catchup-days".equals(k) && !v.isEmpty()) {
+                        try {
+                            cuDays = Math.max(1, Math.min(14, Integer.parseInt(v)));
+                        } catch (Exception ignored) {
+                        }
                     }
+                }
+                if (!cuType.isEmpty() || !cuSrc.isEmpty()) {
+                    pendingCatchup = new IptvModels.CatchupConfig();
+                    pendingCatchup.type = cuType.isEmpty() ? "default" : cuType;
+                    pendingCatchup.source = cuSrc;
+                    pendingCatchup.days = cuDays;
                 }
                 if (pendingTitle.isEmpty() && !tvgName.isEmpty()) {
                     pendingTitle = tvgName;
@@ -216,16 +246,16 @@ public final class IptvParser {
                 String name = pendingTitle.isEmpty() ? extractFallbackName(line) : pendingTitle;
                 String baseUa = !pendingOptUa.isEmpty() ? pendingOptUa : (!pendingAttrUa.isEmpty() ? pendingAttrUa : defaultUa);
                 String baseRef = !pendingOptRef.isEmpty() ? pendingOptRef : (!pendingAttrRef.isEmpty() ? pendingAttrRef : defaultRef);
-                addChannelUrl(merged, name, pendingGroup, pendingLogo, pendingTvgId, line, baseUa, baseRef);
+                addChannelUrl(merged, name, pendingGroup, pendingLogo, pendingTvgId, line, baseUa, baseRef, sourceName, pendingCatchup);
                 pendingTitle = "";
                 pendingTvgId = "";
                 pendingAttrUa = "";
                 pendingAttrRef = "";
                 pendingOptUa = "";
                 pendingOptRef = "";
+                pendingCatchup = null;
             } else if (line.contains(",#genre#") || line.contains(",")) {
-                // Fallback if a playlist mixes TXT lines
-                parseTxtSingleLine(line, new String[]{pendingGroup}, merged, defaultUa, defaultRef);
+                parseTxtSingleLine(line, new String[]{pendingGroup}, merged, defaultUa, defaultRef, sourceName);
             }
         }
     }
@@ -234,14 +264,15 @@ public final class IptvParser {
             String[] lines,
             Map<String, IptvModels.IptvChannel> merged,
             String defaultUa,
-            String defaultRef
+            String defaultRef,
+            String sourceName
     ) {
         String[] currentGroup = new String[]{"默认频道"};
         for (String rawLine : lines) {
             if (rawLine == null) continue;
             String line = rawLine.trim();
             if (line.isEmpty() || line.startsWith("#")) continue;
-            parseTxtSingleLine(line, currentGroup, merged, defaultUa, defaultRef);
+            parseTxtSingleLine(line, currentGroup, merged, defaultUa, defaultRef, sourceName);
         }
     }
 
@@ -250,7 +281,8 @@ public final class IptvParser {
             String[] currentGroup,
             Map<String, IptvModels.IptvChannel> merged,
             String defaultUa,
-            String defaultRef
+            String defaultRef,
+            String sourceName
     ) {
         int commaIdx = line.indexOf(',');
         if (commaIdx <= 0) return;
@@ -280,7 +312,7 @@ public final class IptvParser {
                 }
             }
             if (isStreamUrl(u)) {
-                addChannelUrl(merged, left, currentGroup[0], "", "", u, defaultUa, defaultRef);
+                addChannelUrl(merged, left, currentGroup[0], "", "", u, defaultUa, defaultRef, sourceName, null);
             }
         }
     }
@@ -293,7 +325,9 @@ public final class IptvParser {
             String tvgId,
             String rawStreamUrl,
             String ua,
-            String referer
+            String referer,
+            String sourceName,
+            IptvModels.CatchupConfig catchup
     ) {
         String cleanUrl = rawStreamUrl.trim();
         String[] uaRef = new String[]{cleanHeaderValue(ua), cleanHeaderValue(referer)};
@@ -333,16 +367,47 @@ public final class IptvParser {
             ch.urls.add(cleanUrl);
             ch.urlUserAgents.add(parsedUa);
             ch.urlReferers.add(parsedRef);
+            ch.urlSourceNames.add(sourceName == null ? "" : sourceName);
+            ch.urlCatchups.add(catchup != null ? catchup : new IptvModels.CatchupConfig());
         } else {
             while (ch.urlUserAgents.size() < ch.urls.size()) ch.urlUserAgents.add("");
             while (ch.urlReferers.size() < ch.urls.size()) ch.urlReferers.add("");
+            while (ch.urlSourceNames.size() < ch.urls.size()) ch.urlSourceNames.add("");
+            while (ch.urlCatchups.size() < ch.urls.size()) ch.urlCatchups.add(new IptvModels.CatchupConfig());
             if (ch.urlUserAgents.get(existingIdx).isEmpty() && !parsedUa.isEmpty()) {
                 ch.urlUserAgents.set(existingIdx, parsedUa);
             }
             if (ch.urlReferers.get(existingIdx).isEmpty() && !parsedRef.isEmpty()) {
                 ch.urlReferers.set(existingIdx, parsedRef);
             }
+            if (ch.urlSourceNames.get(existingIdx).isEmpty() && sourceName != null && !sourceName.isEmpty()) {
+                ch.urlSourceNames.set(existingIdx, sourceName);
+            }
+            if (!ch.urlCatchups.get(existingIdx).isSupported() && catchup != null && catchup.isSupported()) {
+                ch.urlCatchups.set(existingIdx, catchup);
+            }
         }
+    }
+
+    public static List<IptvModels.IptvChannel> mergePlaylists(List<List<IptvModels.IptvChannel>> lists) {
+        Map<String, IptvModels.IptvChannel> merged = new LinkedHashMap<String, IptvModels.IptvChannel>();
+        if (lists != null) {
+            for (List<IptvModels.IptvChannel> list : lists) {
+                if (list == null) continue;
+                for (IptvModels.IptvChannel ch : list) {
+                    if (ch == null || ch.urls == null) continue;
+                    for (int i = 0; i < ch.urls.size(); i++) {
+                        String u = ch.urls.get(i);
+                        String ua = ch.getUserAgentForLine(i);
+                        String ref = ch.getRefererForLine(i);
+                        String sn = ch.getSourceNameForLine(i);
+                        IptvModels.CatchupConfig cu = (i < ch.urlCatchups.size()) ? ch.urlCatchups.get(i) : null;
+                        addChannelUrl(merged, ch.name, ch.group, ch.logo, ch.tvgId, u, ua, ref, sn, cu);
+                    }
+                }
+            }
+        }
+        return new ArrayList<IptvModels.IptvChannel>(merged.values());
     }
 
     private static int findExtinfComma(String line) {

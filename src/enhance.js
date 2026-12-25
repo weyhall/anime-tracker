@@ -427,8 +427,8 @@ function decodeXmlEntities(str) {
 
 export function parseXmltvEpg(xmlText, nowSec = Math.floor(Date.now() / 1000)) {
   const text = String(xmlText || "");
-  const windowStart = nowSec - 4 * 3600;
-  const windowEnd = nowSec + 18 * 3600;
+  const windowStart = nowSec - 7 * 86400;
+  const windowEnd = nowSec + 24 * 3600;
 
   // Map channel id -> Set of normalized keys
   const idToKeys = new Map();
@@ -478,7 +478,7 @@ export function parseXmltvEpg(xmlText, nowSec = Math.floor(Date.now() / 1000)) {
         channels[k] = [];
         channelCount++;
       }
-      if (channels[k].length < 24) {
+      if (channels[k].length < 160) {
         channels[k].push(prog);
       }
     }
@@ -496,7 +496,7 @@ export async function fetchAndParseEpg(env, epgUrl) {
   if (!urlCheck.ok) {
     throw new Error(urlCheck.error || "无效的 EPG 地址");
   }
-  const cacheKey = `epg_v1:${fnv1aHex(urlCheck.url)}`;
+  const cacheKey = `epg_v2:${fnv1aHex(urlCheck.url)}`;
   if (env?.ANIME_KV) {
     try {
       const hit = await env.ANIME_KV.get(cacheKey, "json");
@@ -542,6 +542,89 @@ export async function fetchAndParseEpg(env, epgUrl) {
     }
   }
   return parsed;
+}
+
+/* ---------------- 3b. TheIntroDB Skip Times ---------------- */
+
+const INTRODB_SEGMENT_LABELS = {
+  recap: "前情提要",
+  intro: "片头",
+  credits: "片尾",
+  preview: "预告",
+};
+
+export async function fetchTheIntroDbSkipTimes(env, { tmdbId, mediaType, season, episode } = {}) {
+  const idNum = parseInt(tmdbId, 10);
+  if (!Number.isFinite(idNum) || idNum <= 0) {
+    return { found: false, segments: [] };
+  }
+  const isMovie = String(mediaType || "").toLowerCase() === "movie";
+  const s = isMovie ? 0 : Math.max(0, parseInt(season, 10) || 1);
+  const e = isMovie ? 0 : Math.max(1, parseInt(episode, 10) || 1);
+  const cacheKey = `introdb_v1:${idNum}:${isMovie ? "movie" : "tv"}:${s}:${e}`;
+
+  if (env?.ANIME_KV) {
+    try {
+      const hit = await env.ANIME_KV.get(cacheKey, "json");
+      if (hit && Array.isArray(hit.segments)) return hit;
+    } catch {}
+  }
+
+  const query = isMovie
+    ? `tmdb_id=${idNum}`
+    : `tmdb_id=${idNum}&season=${s}&episode=${e}`;
+  const apiUrl = `https://api.theintrodb.org/v4/media?${query}`;
+  try {
+    const res = await fetch(apiUrl, {
+      headers: { Accept: "application/json", "User-Agent": "YunzhongTV/2.0" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.status === 404) {
+      const miss = { found: false, source: "theintrodb", tmdbId: idNum, season: s, episode: e, segments: [] };
+      if (env?.ANIME_KV) {
+        await env.ANIME_KV.put(cacheKey, JSON.stringify(miss), { expirationTtl: 3600 }).catch(() => {});
+      }
+      return miss;
+    }
+    if (!res.ok) {
+      return { found: false, segments: [] };
+    }
+    const data = await res.json();
+    const segments = [];
+    for (const type of ["recap", "intro", "credits", "preview"]) {
+      const arr = Array.isArray(data?.[type]) ? data[type] : [];
+      for (const item of arr) {
+        const startMs = Number(item?.start_ms);
+        if (!Number.isFinite(startMs) || startMs < 0) continue;
+        const startSec = Number((startMs / 1000).toFixed(3));
+        const hasEnd = item?.end_ms != null && Number.isFinite(Number(item.end_ms)) && Number(item.end_ms) > startMs;
+        const endSec = hasEnd ? Number((Number(item.end_ms) / 1000).toFixed(3)) : null;
+        segments.push({
+          type,
+          label: INTRODB_SEGMENT_LABELS[type] || type,
+          startSec,
+          endSec,
+        });
+      }
+    }
+    segments.sort((a, b) => a.startSec - b.startSec);
+    const payload = {
+      found: segments.length > 0,
+      source: "theintrodb",
+      tmdbId: idNum,
+      season: s,
+      episode: e,
+      segments,
+    };
+    if (env?.ANIME_KV) {
+      await env.ANIME_KV.put(cacheKey, JSON.stringify(payload), {
+        expirationTtl: segments.length > 0 ? 86400 : 3600,
+      }).catch(() => {});
+    }
+    return payload;
+  } catch {
+    return { found: false, segments: [] };
+  }
 }
 
 /* ---------------- 4. TV Device Pairing & Push-to-TV ---------------- */

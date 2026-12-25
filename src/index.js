@@ -125,6 +125,7 @@ import {
   createDevicePairCode,
   fetchAndParseEpg,
   fetchDanmakuForMedia,
+  fetchTheIntroDbSkipTimes,
   pollDevicePairCode,
   renderMobilePairHtml,
   saveTvPushPayload,
@@ -145,7 +146,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261225-1";
+const ASSET_VER = "20261225-2";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1335,6 +1336,15 @@ async function handleRequest(request, env, ctx) {
           "Cache-Control": "no-store, no-cache, must-revalidate",
           Pragma: "no-cache",
         });
+      }
+
+      if (pathname === "/api/skip-times" && method === "GET") {
+        const tmdbId = (url.searchParams.get("tmdbId") || "").trim();
+        const mediaType = (url.searchParams.get("tmdbType") || url.searchParams.get("mediaType") || "tv").trim();
+        const season = (url.searchParams.get("season") || "1").trim();
+        const episode = (url.searchParams.get("episode") || "1").trim();
+        const data = await fetchTheIntroDbSkipTimes(env, { tmdbId, mediaType, season, episode });
+        return jsonResponse(data, 200, { "Cache-Control": "private, max-age=3600" });
       }
 
       if (pathname === "/api/iptv/epg" && method === "GET") {

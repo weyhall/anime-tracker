@@ -164,6 +164,28 @@ struct TestRunner {
         let decodedLegacy = try? JSONDecoder().decode(IptvSource.self, from: legacyJson)
         expect(decodedLegacy?.id == "s1" && decodedLegacy?.userAgent == "" && decodedLegacy?.referer == "", "Legacy IptvSource JSON decodes with empty headers")
 
+        // 12. Catch-up attributes, URL builder, multi-source merge & SkipSegment
+        let cuM3u = """
+        #EXTM3U
+        #EXTINF:-1 group-title="央视" catchup="append" catchup-source="?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}" catchup-days="7",CCTV-1
+        https://live.a.example/cctv1.m3u8
+        """
+        let cuM3u2 = """
+        #EXTM3U
+        #EXTINF:-1 group-title="央视" catchup="flussonic",CCTV-1
+        https://live.b.example/cctv1.m3u8
+        """
+        let parsedA = IptvParser.parse(cuM3u, sourceName: "源A")
+        let parsedB = IptvParser.parse(cuM3u2, sourceName: "源B")
+        let mergedCu = IptvParser.mergePlaylists([parsedA, parsedB])
+        expect(mergedCu.count == 1 && mergedCu[0].urls.count == 2 && mergedCu[0].sourceName(at: 0) == "源A" && mergedCu[0].sourceName(at: 1) == "源B", "mergePlaylists merges channels and keeps source names")
+        let cuAppend = IptvCatchupHelper.buildUrl(baseUrl: "https://live.a.example/cctv1.m3u8", config: mergedCu[0].catchup(at: 0), startSec: 1700000000, endSec: 1700003600, nowSec: 1700010000)
+        expect(cuAppend != nil && cuAppend!.contains("?playseek=20231114221320-20231114231320"), "IptvCatchupHelper formats append pattern")
+        let cuFluss = IptvCatchupHelper.buildUrl(baseUrl: "https://live.b.example/cctv1.m3u8", config: mergedCu[0].catchup(at: 1), startSec: 1700000000, endSec: 1700003600, nowSec: 1700010000)
+        expect(cuFluss == "https://live.b.example/cctv1.m3u8?utc=1700000000&lutc=1700010000", "IptvCatchupHelper builds flussonic URL")
+        let seg = SkipSegment.fromDict(["type": "intro", "label": "片头", "startSec": 12.5, "endSec": 95.0])
+        expect(seg != nil && seg?.label == "片头" && seg?.endSec == 95.0, "SkipSegment.fromDict decodes valid segment")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

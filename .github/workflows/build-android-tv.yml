@@ -100,6 +100,10 @@ jobs:
           name: "云中TV Android 5.0+ TV 版 v${{ env.APP_VERSION }}"
           body: |
             专为 Android 5.0+ (API 21, `armeabi-v7a` / `arm64-v8a`) 电视及机顶盒打造的原生客户端 (v${{ env.APP_VERSION }})：
+            - **v2.2.0 借鉴 OwnTV 三大核心升级**：
+              - **TheIntroDB 自动精准跳片头/尾**：接入 `/api/skip-times`，播放时提供遥控器可聚焦的浮动「跳过片头 →」按钮；开启自动跳片头/尾时优先使用社区精准时间戳
+              - **流诊断信息面板 + 断流自动重连 Watchdog**：点播与直播播控抽屉新增「流诊断」浮层（地址、解码、分辨率、缓冲、请求头、重连日志）；直播卡顿/断流自动重连 2 次后无感切换备用线路
+              - **IPTV 多源合并 + 7 天回看/时移**：直播源管理支持「全部源（合并同名频道）」，解析 M3U `catchup`/`catchup-source` 并提供 7 天历史 EPG 与快捷时移弹窗（保持 Java 8 / API 21 兼容）
             - **v2.1.1 IPTV 防盗链请求头支持与播放修复**：
               - `IptvParser` 支持 `#KODIPROP:inputstream.adaptive.stream_headers`、`#EXTVLCOPT`、`#EXTINF` 行内属性及 URL `|User-Agent=...&Referer=...` 管道参数解析，并按线路独立保存与透传
               - 直播源编辑弹窗新增可选 `User-Agent` / `Referer` 配置并同步云端；移除拉取歌单时的 `YunzhongTV/1.3` 自定义 UA

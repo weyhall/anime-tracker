@@ -21,6 +21,20 @@
         app:surface_type="surface_view"
         app:use_controller="false" />
 
+    <TextView
+        android:id="@+id/tvIptvDiagOverlay"
+        android:layout_width="420dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|left"
+        android:layout_marginLeft="24dp"
+        android:layout_marginTop="24dp"
+        android:background="#DC0B1020"
+        android:fontFamily="monospace"
+        android:padding="12dp"
+        android:textColor="#E2E8F0"
+        android:textSize="11.5sp"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/iptvHudBottom"
         android:layout_width="match_parent"
@@ -158,6 +172,40 @@
                 android:paddingLeft="10dp"
                 android:paddingRight="10dp"
                 android:text="解码：自动"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="8dp">
+
+            <Button
+                android:id="@+id/iptvDrawerCatchupBtn"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="8dp"
+                android:paddingRight="8dp"
+                android:text="7天回看"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp" />
+
+            <Button
+                android:id="@+id/iptvDrawerDiagBtn"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="8dp"
+                android:paddingRight="8dp"
+                android:text="流诊断"
                 android:textColor="@color/tv_text"
                 android:textSize="11.5sp" />
         </LinearLayout>

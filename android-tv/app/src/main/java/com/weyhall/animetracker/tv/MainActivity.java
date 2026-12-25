@@ -984,6 +984,32 @@ public class MainActivity extends Activity {
     }
 
     private void loadIptvPlaylistFromActive(boolean forceRefresh) {
+        if (IptvStore.MERGED_SOURCE_ID.equals(iptvStore.getActiveSourceId()) && iptvStore.getSources().size() >= 2) {
+            tvPageTitle.setText("IPTV 直播 · 全部源（合并）");
+            tvStatusHint.setVisibility(View.VISIBLE);
+            tvStatusHint.setText("正在合并加载全部 " + iptvStore.getSources().size() + " 个直播源...");
+            iptvStore.fetchMergedPlaylists(forceRefresh, new ApiClient.Callback<List<IptvModels.IptvChannel>>() {
+                @Override
+                public void onSuccess(List<IptvModels.IptvChannel> result) {
+                    if (!NAV_IPTV.equals(currentNav)) return;
+                    cachedIptvAll.clear();
+                    if (result != null) cachedIptvAll.addAll(result);
+                    renderIptvGroupsBar();
+                    applyIptvGroupFilter();
+                    loadIptvEpgForActive(null);
+                }
+
+                @Override
+                public void onError(String message) {
+                    if (!NAV_IPTV.equals(currentNav)) return;
+                    cachedIptvAll.clear();
+                    iptvAdapter.submitList(null, null);
+                    tvStatusHint.setVisibility(View.VISIBLE);
+                    tvStatusHint.setText("合并加载失败：" + message);
+                }
+            });
+            return;
+        }
         IptvModels.IptvSource active = iptvStore.getActiveSource();
         if (active == null) {
             tvPageTitle.setText("IPTV 直播");
@@ -1152,29 +1178,45 @@ public class MainActivity extends Activity {
             showEditIptvSourceDialog(null);
             return;
         }
+        final boolean hasMerge = sources.size() >= 2;
+        final int offset = hasMerge ? 1 : 0;
         String activeId = iptvStore.getActiveSourceId();
-        String[] labels = new String[sources.size() + 2];
+        String[] labels = new String[sources.size() + offset + 2];
+        if (hasMerge) {
+            labels[0] = (IptvStore.MERGED_SOURCE_ID.equals(activeId) ? "✓ " : "   ")
+                    + "全部源（合并同名频道）\n   同时加载全部 " + sources.size() + " 个直播源";
+        }
         for (int i = 0; i < sources.size(); i++) {
             IptvModels.IptvSource s = sources.get(i);
-            labels[i] = (s.id.equals(activeId) ? "✓ " : "   ") + s.name + "\n   " + s.url;
+            labels[i + offset] = (s.id.equals(activeId) ? "✓ " : "   ") + s.name + "\n   " + s.url;
         }
-        labels[sources.size()] = "+ 添加新直播源";
-        labels[sources.size() + 1] = "配置 EPG 节目单地址";
+        labels[sources.size() + offset] = "+ 添加新直播源";
+        labels[sources.size() + offset + 1] = "配置 EPG 节目单地址";
 
         new AlertDialog.Builder(this)
                 .setTitle("管理 IPTV 直播源（点击切换，可选操作）")
                 .setItems(labels, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        if (which == sources.size()) {
+                        if (hasMerge && which == 0) {
+                            iptvStore.setActiveSourceId(IptvStore.MERGED_SOURCE_ID);
+                            selectedIptvGroup = "全部";
+                            if (api.isLoggedInHint()) {
+                                api.syncIptvSources(iptvStore.getSources(), IptvStore.MERGED_SOURCE_ID, false, null);
+                            }
+                            loadIptvPlaylistFromActive(false);
+                            return;
+                        }
+                        int adj = which - offset;
+                        if (adj == sources.size()) {
                             showEditIptvSourceDialog(null);
                             return;
                         }
-                        if (which == sources.size() + 1) {
+                        if (adj == sources.size() + 1) {
                             showEditEpgUrlDialog();
                             return;
                         }
-                        final IptvModels.IptvSource picked = sources.get(which);
+                        final IptvModels.IptvSource picked = sources.get(adj);
                         new AlertDialog.Builder(MainActivity.this)
                                 .setTitle(picked.name)
                                 .setItems(new String[]{"使用并加载该直播源", "编辑直播源", "删除直播源"}, new DialogInterface.OnClickListener() {
@@ -1768,7 +1810,7 @@ public class MainActivity extends Activity {
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
         btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
         btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-        String verStr = "2.1.1";
+        String verStr = "2.2.0";
         try {
             verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {

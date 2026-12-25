@@ -100,4 +100,30 @@ public class IptvParserTest {
         Assert.assertEquals("SrcAgent/9.0", c.getUserAgentForLine(4));
         Assert.assertEquals("https://src.example/", c.getRefererForLine(4));
     }
+
+    @Test
+    public void parsesCatchupMergesPlaylistsAndBuildsUrls() {
+        String m3uA = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"央视\" catchup=\"append\" catchup-source=\"?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}\" catchup-days=\"7\",CCTV-1\n"
+                + "https://live.a.example/cctv1.m3u8\n";
+        String m3uB = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"央视\" catchup=\"flussonic\",CCTV-1\n"
+                + "https://live.b.example/cctv1.m3u8\n";
+        List<IptvModels.IptvChannel> a = IptvParser.parse(m3uA, "", "", "源A");
+        List<IptvModels.IptvChannel> b = IptvParser.parse(m3uB, "", "", "源B");
+        List<List<IptvModels.IptvChannel>> both = new java.util.ArrayList<List<IptvModels.IptvChannel>>();
+        both.add(a);
+        both.add(b);
+        List<IptvModels.IptvChannel> merged = IptvParser.mergePlaylists(both);
+        Assert.assertEquals(1, merged.size());
+        IptvModels.IptvChannel ch = merged.get(0);
+        Assert.assertEquals(2, ch.urls.size());
+        Assert.assertEquals("源A", ch.getSourceNameForLine(0));
+        Assert.assertEquals("源B", ch.getSourceNameForLine(1));
+        Assert.assertTrue(ch.supportsCatchup());
+        String appendUrl = IptvModels.buildCatchupUrl(ch.urls.get(0), ch.getCatchupForLine(0), 1700000000L, 1700003600L, 1700010000L);
+        Assert.assertTrue(appendUrl.contains("?playseek=20231114221320-20231114231320"));
+        String flussUrl = IptvModels.buildCatchupUrl(ch.urls.get(1), ch.getCatchupForLine(1), 1700000000L, 1700003600L, 1700010000L);
+        Assert.assertEquals("https://live.b.example/cctv1.m3u8?utc=1700000000&lutc=1700010000", flussUrl);
+    }
 }

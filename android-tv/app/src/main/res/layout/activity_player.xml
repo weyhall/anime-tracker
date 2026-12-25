@@ -81,6 +81,37 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/tvVodDiagOverlay"
+        android:layout_width="420dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|left"
+        android:layout_marginLeft="28dp"
+        android:layout_marginTop="76dp"
+        android:background="#DC0B1020"
+        android:fontFamily="monospace"
+        android:padding="12dp"
+        android:textColor="#E2E8F0"
+        android:textSize="11.5sp"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/btnSkipSegment"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_gravity="bottom|right"
+        android:layout_marginRight="32dp"
+        android:layout_marginBottom="74dp"
+        android:background="@drawable/bg_chip"
+        android:focusable="true"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        android:text="跳过片头 →"
+        android:textColor="@color/tv_accent_light"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/playerHudBottom"
         android:layout_width="match_parent"
@@ -286,6 +317,22 @@
                 android:paddingBottom="0dp"
                 android:singleLine="true"
                 android:text="弹幕：关"
+                android:textColor="@color/tv_text"
+                android:textSize="11.5sp" />
+
+            <Button
+                android:id="@+id/vodDrawerDiagBtn"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginLeft="6dp"
+                android:background="@drawable/bg_chip"
+                android:focusable="true"
+                android:paddingLeft="10dp"
+                android:paddingTop="0dp"
+                android:paddingRight="10dp"
+                android:paddingBottom="0dp"
+                android:singleLine="true"
+                android:text="诊断"
                 android:textColor="@color/tv_text"
                 android:textSize="11.5sp" />
         </LinearLayout>

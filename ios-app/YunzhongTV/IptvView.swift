@@ -130,7 +130,7 @@ struct IptvView: View {
                                                 }
                                                 .frame(height: 3)
                                             } else {
-                                                Text("\(ch.group) · \(ch.urls.count) 线")
+                                                Text("\(ch.group) · \(ch.urls.count) 线\(ch.supportsCatchup ? " · 回看" : "")")
                                                     .font(.system(size: 12))
                                                     .foregroundStyle(AppTheme.textMuted)
                                             }
@@ -198,7 +198,8 @@ struct IptvView: View {
     }
 
     private func loadActivePlaylist(forceRefresh: Bool, showSpinner: Bool) async {
-        guard let active = store.activeIptvSource() else {
+        let isMerged = store.activeIptvSourceId == AppStore.mergedIptvSourceId && store.iptvSources.count >= 2
+        if !isMerged && store.activeIptvSource() == nil {
             channels = []
             return
         }
@@ -207,7 +208,14 @@ struct IptvView: View {
         errorMessage = nil
         defer { if show { isLoading = false } }
         do {
-            let fetched = try await store.loadPlaylist(for: active, forceRefresh: forceRefresh)
+            let fetched: [IptvChannel]
+            if isMerged {
+                fetched = try await store.loadMergedPlaylists(forceRefresh: forceRefresh)
+            } else if let active = store.activeIptvSource() {
+                fetched = try await store.loadPlaylist(for: active, forceRefresh: forceRefresh)
+            } else {
+                fetched = []
+            }
             guard !Task.isCancelled else { return }
             channels = fetched
         } catch {
@@ -275,6 +283,34 @@ struct IptvSourceManagerSheet: View {
 
                 if !store.iptvSources.isEmpty {
                     Section("已保存直播源（\(store.iptvSources.count)）") {
+                        if store.iptvSources.count >= 2 {
+                            let allActive = store.activeIptvSourceId == AppStore.mergedIptvSourceId
+                            Button {
+                                Task {
+                                    store.applyIptvSources(store.iptvSources, activeId: AppStore.mergedIptvSourceId)
+                                    if store.isLoggedIn {
+                                        _ = try? await ApiClient.shared.syncIptvSources(sources: store.iptvSources, activeId: AppStore.mergedIptvSourceId, merge: false)
+                                    }
+                                    onChanged()
+                                    dismiss()
+                                }
+                            } label: {
+                                HStack {
+                                    Text("全部源（合并同名频道）")
+                                        .font(.headline)
+                                        .foregroundStyle(allActive ? AppTheme.accent : AppTheme.textPrimary)
+                                    Spacer()
+                                    if allActive {
+                                        Text("当前")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.black)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(AppTheme.accent))
+                                    }
+                                }
+                            }
+                        }
                         ForEach(store.iptvSources) { src in
                             let isActive = src.id == store.activeIptvSourceId
                             VStack(alignment: .leading, spacing: 6) {

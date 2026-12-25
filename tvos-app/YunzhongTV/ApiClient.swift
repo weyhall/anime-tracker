@@ -824,6 +824,15 @@ final class ApiClient {
         return parseIptvPayload(res)
     }
 
+    func fetchSkipTimes(tmdbId: Int64, mediaType: String, season: Int, episode: Int) async -> [SkipSegment] {
+        guard isLoggedInHint, tmdbId > 0 else { return [] }
+        let isMovie = mediaType.lowercased() == "movie"
+        let path = "/api/skip-times?tmdbId=\(tmdbId)&tmdbType=\(isMovie ? "movie" : "tv")&season=\(max(0, season))&episode=\(max(0, episode))"
+        guard let res = try? await executeJSON(method: "GET", path: path),
+              let arr = res["segments"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { SkipSegment.fromDict($0) }
+    }
+
     func fetchIptvEpg(epgUrl: String) async -> [String: [EpgProgram]] {
         guard isLoggedInHint else { return [:] }
         let qs = epgUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "?url=\(urlEncode(epgUrl))"

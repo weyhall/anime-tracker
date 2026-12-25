@@ -286,6 +286,9 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                 <div id="iptvEpgNowBar" class="iptv-epg-now hidden"></div>
               </div>
               <div class="iptv-stage-actions">
+                <button type="button" id="iptvBackLiveBtn" class="hidden primary" title="退出回看并回到实时直播">回到直播</button>
+                <button type="button" id="iptvCatchupBtn" class="hidden" title="7天回看 / 时移节目单">回看</button>
+                <button type="button" id="iptvDiagBtn" class="hidden" title="流诊断信息面板">诊断</button>
                 <button type="button" id="iptvFavChannelBtn" class="hidden" title="收藏/取消收藏当前频道">☆ 收藏</button>
                 <button type="button" id="iptvReloadStreamBtn" class="hidden">重新加载</button>
                 <button type="button" id="iptvCopyStreamBtn" class="hidden">复制流地址</button>
@@ -293,9 +296,11 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
             </div>
             <div class="iptv-video-box">
               <video id="iptvVideo" controls playsinline></video>
+              <div id="iptvDiagPanel" class="stream-diag-panel hidden"></div>
               <div id="iptvOverlay" class="iptv-overlay">点击右侧频道开始观看直播</div>
             </div>
             <div id="iptvLinesBar" class="iptv-lines-bar hidden"></div>
+            <div id="iptvCatchupPanel" class="iptv-catchup-panel hidden"></div>
             <div id="iptvStreamHint" class="iptv-stream-hint">提示：网页端受浏览器混合内容策略限制，HTTPS 页面仅可直接播放 HTTPS 直播流；纯 HTTP 流添加后仍可正常同步到电视端流畅播放。</div>
           </div>
 
@@ -430,6 +435,8 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
             <div id="dplayerSeekHud" class="dplayer-seek-hud hidden" aria-hidden="true"></div>
             <div id="dplayerSpeedBadge" class="dplayer-speed-badge hidden" aria-hidden="true">⏩ 2.0x 快进中</div>
             <div id="dplayerStageToast" class="dplayer-stage-toast hidden" aria-hidden="true"></div>
+            <div id="dplayerDiagPanel" class="stream-diag-panel hidden"></div>
+            <button type="button" id="dplayerIntroSkipBtn" class="dplayer-intro-skip-btn hidden">跳过片头 →</button>
             <button type="button" id="dplayerFsBtn" class="dplayer-fs-btn" aria-label="全屏播放">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/>
@@ -473,6 +480,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
                 <button type="button" id="dplayerAdFilterBtn" class="dplayer-tool-btn active" title="优先本地极速净化 M3U8 广告切片，失败自动回退服务端">去广告</button>
                 <button type="button" id="dplayerDanmakuBtn" class="dplayer-tool-btn" title="开启/关闭弹幕">弹幕</button>
                 <button type="button" id="dplayerSkipBtn" class="dplayer-tool-btn" title="设置自动跳过片头/片尾">跳过片头/尾</button>
+                <button type="button" id="dplayerDiagBtn" class="dplayer-tool-btn" title="查看播放流诊断信息与重连日志">诊断</button>
                 <button type="button" id="dplayerRefreshSrcBtn" class="dplayer-tool-btn" title="重新搜索最新片源">刷新源</button>
                 <button type="button" id="dplayerReverseBtn" class="dplayer-tool-btn" title="切换选集正序/倒序">倒序</button>
               </div>

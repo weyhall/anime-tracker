@@ -56,7 +56,11 @@ struct IptvView: View {
                         Text("IPTV 直播")
                             .font(.system(size: 40, weight: .bold))
                             .foregroundStyle(AppTheme.textPrimary)
-                        if let active = store.activeIptvSource() {
+                        if store.activeIptvSourceId == AppStore.mergedIptvSourceId && store.iptvSources.count >= 2 {
+                            Text("当前源：全部源（合并 · \(channels.count) 台）\(store.isLoggedIn ? " · 云端已同步" : "")")
+                                .font(.system(size: 21))
+                                .foregroundStyle(AppTheme.textMuted)
+                        } else if let active = store.activeIptvSource() {
                             Text("当前源：\(active.name)（\(channels.count) 台）\(store.isLoggedIn ? " · 云端已同步" : "")")
                                 .font(.system(size: 21))
                                 .foregroundStyle(AppTheme.textMuted)
@@ -145,7 +149,7 @@ struct IptvView: View {
                                             Image(systemName: "star.fill")
                                                 .foregroundStyle(AppTheme.gold)
                                         }
-                                        Text("\(ch.urls.count) 线")
+                                        Text("\(ch.urls.count) 线\(ch.supportsCatchup ? " · 回看" : "")")
                                             .font(.system(size: 17))
                                             .foregroundStyle(AppTheme.textMuted)
                                     }
@@ -227,7 +231,8 @@ struct IptvView: View {
     }
 
     private func loadActivePlaylist(forceRefresh: Bool, showSpinner: Bool = true) async {
-        guard let active = store.activeIptvSource() else {
+        let isMerged = store.activeIptvSourceId == AppStore.mergedIptvSourceId && store.iptvSources.count >= 2
+        if !isMerged && store.activeIptvSource() == nil {
             channels = []
             return
         }
@@ -242,7 +247,14 @@ struct IptvView: View {
             }
         }
         do {
-            let fetched = try await store.loadPlaylist(for: active, forceRefresh: forceRefresh)
+            let fetched: [IptvChannel]
+            if isMerged {
+                fetched = try await store.loadMergedPlaylists(forceRefresh: forceRefresh)
+            } else if let active = store.activeIptvSource() {
+                fetched = try await store.loadPlaylist(for: active, forceRefresh: forceRefresh)
+            } else {
+                fetched = []
+            }
             guard !Task.isCancelled else { return }
             channels = fetched
         } catch {
@@ -325,6 +337,43 @@ struct IptvSourceManagerSheet: View {
                             .foregroundStyle(AppTheme.textPrimary)
 
                         VStack(spacing: 14) {
+                            if store.iptvSources.count >= 2 {
+                                let allActive = store.activeIptvSourceId == AppStore.mergedIptvSourceId
+                                HStack(spacing: 18) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 10) {
+                                            Text("全部源（合并同名频道）")
+                                                .font(.system(size: 24, weight: .bold))
+                                                .foregroundStyle(allActive ? AppTheme.accent : AppTheme.textPrimary)
+                                            if allActive {
+                                                Text("当前使用")
+                                                    .font(.system(size: 16, weight: .bold))
+                                                    .foregroundStyle(.black)
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 3)
+                                                    .background(Capsule().fill(AppTheme.accent))
+                                            }
+                                        }
+                                        Text("同时加载全部 \(store.iptvSources.count) 个直播源并合并同名频道的多条线路")
+                                            .font(.system(size: 18))
+                                            .foregroundStyle(AppTheme.textMuted)
+                                    }
+                                    Spacer()
+                                    Button("使用") {
+                                        Task {
+                                            store.applyIptvSources(store.iptvSources, activeId: AppStore.mergedIptvSourceId)
+                                            if store.isLoggedIn {
+                                                _ = try? await ApiClient.shared.syncIptvSources(sources: store.iptvSources, activeId: AppStore.mergedIptvSourceId, merge: false)
+                                            }
+                                            onChanged()
+                                            dismiss()
+                                        }
+                                    }
+                                    .buttonStyle(FilterPillButtonStyle(selected: allActive))
+                                }
+                                .padding(20)
+                                .tvGlassSurface(cornerRadius: 20)
+                            }
                             ForEach(store.iptvSources) { src in
                                 let isActive = src.id == store.activeIptvSourceId
                                 HStack(spacing: 18) {

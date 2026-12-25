@@ -927,6 +927,43 @@ public class ApiClient {
         });
     }
 
+    public void fetchSkipTimes(
+            final long tmdbId,
+            final String mediaType,
+            final int season,
+            final int episode,
+            final Callback<List<Models.SkipSegment>> cb
+    ) {
+        if (tmdbId <= 0L || !isLoggedInHint()) {
+            postSuccess(cb, new ArrayList<Models.SkipSegment>());
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String mType = "movie".equalsIgnoreCase(mediaType) ? "movie" : "tv";
+                    String path = "/api/skip-times?tmdbId=" + tmdbId
+                            + "&tmdbType=" + mType
+                            + "&season=" + Math.max(0, season)
+                            + "&episode=" + Math.max(0, episode);
+                    JSONObject res = executeJson("GET", path, null);
+                    List<Models.SkipSegment> out = new ArrayList<Models.SkipSegment>();
+                    JSONArray arr = res != null ? res.optJSONArray("segments") : null;
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            Models.SkipSegment seg = Models.SkipSegment.fromJson(arr.optJSONObject(i));
+                            if (seg != null) out.add(seg);
+                        }
+                    }
+                    postSuccess(cb, out);
+                } catch (Exception e) {
+                    postSuccess(cb, new ArrayList<Models.SkipSegment>());
+                }
+            }
+        });
+    }
+
     public void fetchIptvEpg(final String epgUrl, final Callback<Map<String, List<IptvModels.EpgProgram>>> cb) {
         executor.execute(new Runnable() {
             @Override

@@ -67,10 +67,11 @@ public class IptvAdapter extends RecyclerView.Adapter<IptvAdapter.ChannelVH> {
         h.name.setText(ch.name);
         int lineCount = ch.urls != null ? ch.urls.size() : 0;
         IptvModels.EpgNowNext epg = IptvModels.lookupEpg(epgMap, ch);
+        String cuTag = ch.supportsCatchup() ? " · 回看" : "";
         if (epg != null && epg.current != null && epg.current.title != null && !epg.current.title.isEmpty()) {
-            h.meta.setText("正在播：" + epg.current.title);
+            h.meta.setText("正在播：" + epg.current.title + cuTag);
         } else {
-            h.meta.setText(ch.group + " · " + lineCount + " 条线路");
+            h.meta.setText(ch.group + " · " + lineCount + " 条线路" + cuTag);
         }
         String mono = ch.name != null && !ch.name.isEmpty() ? ch.name.substring(0, Math.min(2, ch.name.length())) : "TV";
         h.mono.setText(mono);

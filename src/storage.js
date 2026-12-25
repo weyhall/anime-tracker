@@ -1551,7 +1551,9 @@ export function normalizeIptvSourcesPayload(raw) {
     if (sources.length >= 30) break;
   }
   let activeId = typeof obj.activeId === "string" ? obj.activeId.trim() : "";
-  if (activeId && !sources.some((s) => s.id === activeId)) {
+  if (activeId === "__all__") {
+    if (sources.length < 2) activeId = "";
+  } else if (activeId && !sources.some((s) => s.id === activeId)) {
     activeId = "";
   }
   if (!activeId && sources.length > 0) {

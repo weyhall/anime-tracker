@@ -113,6 +113,11 @@ jobs:
           body: |
             云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
 
+            ### v2.3.0 借鉴 OwnTV 三大核心升级
+            - **TheIntroDB 自动精准跳过片头/前情提要/片尾/预告**：接入 `/api/skip-times`，播放时显示精准跳过提示与快捷控制项；开启自动跳片头/尾后优先使用社区精准时间戳
+            - **流诊断信息面板 + 断流自动重连 Watchdog**：点播与直播播放器新增可开关诊断浮层（分辨率、码率、缓冲、请求头、时间戳事件日志）；直播卡顿/断流自动重连 2 次后切换备用线路
+            - **IPTV 多源合并 + 7 天回看/时移**：直播源管理支持「全部源（合并同名频道）」，解析 M3U `catchup`/`catchup-source` 模板并提供 7 天历史 EPG 节目单与快捷时移
+
             ### v2.2.1 IPTV 防盗链请求头支持与播放修复
             - **完整解析 M3U/TXT 逐线路请求头**：支持 `#EXTVLCOPT`、`#KODIPROP`、`#EXTINF` 行内属性及 URL `|User-Agent=...&Referer=...` 管道参数，播放直播时原样透传给 `AVURLAsset`
             - **直播源支持自定义 User-Agent / Referer**：管理直播源页面新增可选 `User-Agent` / `Referer` 编辑与云端同步，并移除拉取歌单与播放时的 `YunzhongTV` 自定义 UA 标识，避免触发防盗链提示视频

@@ -1071,6 +1071,139 @@ struct IptvSource: Identifiable, Codable, Hashable {
     }
 }
 
+struct IptvCatchupConfig: Hashable {
+    var type: String = ""
+    var source: String = ""
+    var days: Int = 7
+
+    var isSupported: Bool {
+        !type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+enum IptvCatchupHelper {
+    private static func formatUtcPattern(_ unixSec: Double, pattern: String) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(secondsFromGMT: 0)
+        df.dateFormat = pattern
+        return df.string(from: Date(timeIntervalSince1970: unixSec))
+    }
+
+    static func buildUrl(
+        baseUrl: String,
+        config: IptvCatchupConfig?,
+        startSec: Double,
+        endSec: Double,
+        nowSec: Double = Date().timeIntervalSince1970
+    ) -> String? {
+        guard let cfg = config, cfg.isSupported, !baseUrl.isEmpty else { return nil }
+        let st = max(0, Int64(floor(startSec)))
+        let en = max(st + 60, Int64(floor(endSec)))
+        let dur = en - st
+        let now = max(st, Int64(floor(nowSec)))
+        let offset = max(0, now - st)
+
+        func applyTemplate(_ tpl: String) -> String {
+            var out = tpl
+            if let regex = try? NSRegularExpression(pattern: "\\$\\{\\(b\\)([^}]+)\\}") {
+                let ns = out as NSString
+                let matches = regex.matches(in: out, range: NSRange(location: 0, length: ns.length)).reversed()
+                for m in matches {
+                    let fmt = ns.substring(with: m.range(at: 1))
+                    let rep = formatUtcPattern(Double(st), pattern: fmt)
+                    out = (out as NSString).replacingCharacters(in: m.range, with: rep)
+                }
+            }
+            if let regex = try? NSRegularExpression(pattern: "\\$\\{\\(e\\)([^}]+)\\}") {
+                let ns = out as NSString
+                let matches = regex.matches(in: out, range: NSRange(location: 0, length: ns.length)).reversed()
+                for m in matches {
+                    let fmt = ns.substring(with: m.range(at: 1))
+                    let rep = formatUtcPattern(Double(en), pattern: fmt)
+                    out = (out as NSString).replacingCharacters(in: m.range, with: rep)
+                }
+            }
+            let pairs: [(String, String)] = [
+                ("${start}", "\(st)"),
+                ("${end}", "\(en)"),
+                ("${timestamp}", "\(st)"),
+                ("${duration}", "\(dur)"),
+                ("${offset}", "\(offset)"),
+                ("{utc}", "\(st)"),
+                ("{utcend}", "\(en)"),
+                ("{lutc}", "\(now)"),
+                ("{duration}", "\(dur)")
+            ]
+            for (token, val) in pairs {
+                out = out.replacingOccurrences(of: token, with: val, options: [.caseInsensitive])
+            }
+            return out
+        }
+
+        let t = cfg.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let src = cfg.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t == "default" && !src.isEmpty {
+            return applyTemplate(src)
+        }
+        if t == "append" && !src.isEmpty {
+            let applied = applyTemplate(src)
+            if applied.lowercased().hasPrefix("http://") || applied.lowercased().hasPrefix("https://") {
+                return applied
+            }
+            if applied.hasPrefix("?") || applied.hasPrefix("&") {
+                let tail = String(applied.dropFirst())
+                return baseUrl + (baseUrl.contains("?") ? "&" : "?") + tail
+            }
+            return baseUrl + applied
+        }
+        if t == "flussonic" || t == "shift" {
+            if !src.isEmpty { return applyTemplate(src) }
+            let sep = baseUrl.contains("?") ? "&" : "?"
+            return "\(baseUrl)\(sep)utc=\(st)&lutc=\(now)"
+        }
+        if !src.isEmpty {
+            return applyTemplate(src)
+        }
+        return nil
+    }
+}
+
+struct SkipSegment: Identifiable, Hashable {
+    var id: String { "\(type):\(Int(startSec * 1000))" }
+    var type: String
+    var label: String
+    var startSec: Double
+    var endSec: Double?
+
+    static func fromDict(_ o: [String: Any]?) -> SkipSegment? {
+        guard let o = o else { return nil }
+        let type = jsonString(o, "type").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !type.isEmpty, let start = jsonDouble(o, "startSec"), start >= 0 else { return nil }
+        let rawLabel = jsonString(o, "label").trimmingCharacters(in: .whitespacesAndNewlines)
+        let label: String
+        if !rawLabel.isEmpty {
+            label = rawLabel
+        } else {
+            switch type {
+            case "recap": label = "前情提要"
+            case "credits": label = "片尾"
+            case "preview": label = "预告"
+            default: label = "片头"
+            }
+        }
+        let end = jsonDouble(o, "endSec")
+        let safeEnd = (end != nil && end! > start) ? end : nil
+        return SkipSegment(type: type, label: label, startSec: start, endSec: safeEnd)
+    }
+}
+
+struct StreamDiagnosticEntry: Identifiable, Hashable {
+    let id = UUID()
+    let timestamp: String
+    let message: String
+}
+
 struct IptvChannel: Identifiable, Hashable {
     var id: String { favKey }
     var name: String
@@ -1078,6 +1211,8 @@ struct IptvChannel: Identifiable, Hashable {
     var logo: String
     var urls: [String]
     var streamHeaders: [[String: String]] = []
+    var lineSourceNames: [String] = []
+    var lineCatchups: [IptvCatchupConfig] = []
 
     var favKey: String {
         "\(group)|\(name)"
@@ -1088,6 +1223,24 @@ struct IptvChannel: Identifiable, Hashable {
             return streamHeaders[index]
         }
         return streamHeaders.first ?? [:]
+    }
+
+    func sourceName(at index: Int) -> String {
+        if lineSourceNames.indices.contains(index) {
+            return lineSourceNames[index]
+        }
+        return ""
+    }
+
+    func catchup(at index: Int) -> IptvCatchupConfig? {
+        if lineCatchups.indices.contains(index), lineCatchups[index].isSupported {
+            return lineCatchups[index]
+        }
+        return lineCatchups.first(where: { $0.isSupported })
+    }
+
+    var supportsCatchup: Bool {
+        lineCatchups.contains(where: { $0.isSupported })
     }
 }
 

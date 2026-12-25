@@ -232,6 +232,59 @@ private func makeStreamPlayerItem(
     return item
 }
 
+private func tvBufferedAheadSeconds(_ item: AVPlayerItem?) -> Double {
+    guard let item = item else { return 0 }
+    let now = item.currentTime().seconds
+    guard now.isFinite else { return 0 }
+    for value in item.loadedTimeRanges {
+        let range = value.timeRangeValue
+        let start = range.start.seconds
+        let end = start + range.duration.seconds
+        if start <= now + 0.5 && end >= now {
+            return max(0, end - now)
+        }
+    }
+    return 0
+}
+
+@ViewBuilder
+private func tvStreamDiagOverlayView(
+    title: String,
+    rows: [(String, String)],
+    logs: [StreamDiagnosticEntry]
+) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+        Text(title)
+            .font(.system(size: 19, weight: .bold))
+            .foregroundStyle(AppTheme.accent)
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, pair in
+            HStack(alignment: .top, spacing: 10) {
+                Text(pair.0)
+                    .font(.system(size: 16, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 82, alignment: .leading)
+                Text(pair.1)
+                    .font(.system(size: 16, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+            }
+        }
+        if !logs.isEmpty {
+            Divider().background(Color.white.opacity(0.25))
+            ForEach(logs.prefix(4)) { entry in
+                Text("[\(entry.timestamp)] \(entry.message)")
+                    .font(.system(size: 14, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+            }
+        }
+    }
+    .padding(18)
+    .frame(maxWidth: 620, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.84)))
+    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.22), lineWidth: 1))
+}
+
 private func formatResolutionLabel(_ size: CGSize) -> String {
     let h = Int(max(0, size.height))
     let w = Int(max(0, size.width))
@@ -270,6 +323,12 @@ struct VodPlayerView: View {
     @State private var showEpisodesSheet = false
     @State private var statusBanner: String? = nil
     @State private var danmakuComments: [DanmakuComment] = []
+    @State private var skipSegments: [SkipSegment] = []
+    @State private var introAutoSkippedEp = -1
+    @State private var showDiagPanel = false
+    @State private var diagLogs: [StreamDiagnosticEntry] = []
+    @State private var bufferStallSince: Date? = nil
+    @State private var softReloadedForStall = false
     @State private var timeObserver: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
     @State private var lastSavedAt: Date = .distantPast
@@ -321,8 +380,18 @@ struct VodPlayerView: View {
         return epIdx + 1
     }
 
+    private var activeSkipSegment: SkipSegment? {
+        for seg in skipSegments {
+            let end = seg.endSec ?? (currentDur > seg.startSec ? currentDur : seg.startSec + 180)
+            if currentPos >= seg.startSec && currentPos < end - 0.5 {
+                return seg
+            }
+        }
+        return nil
+    }
+
     private var playerSignature: String {
-        "\(sourceIdx)|\(epIdx)|\(activeSource?.episodes.count ?? 0)|\(playbackRate)|\(videoGravity.rawValue)|\(store.danmakuEnabled ? 1 : 0)|\(resolutionText)|\(store.hasSkipOverride(for: mediaItem.progressKey) ? 1 : 0)"
+        "\(sourceIdx)|\(epIdx)|\(activeSource?.episodes.count ?? 0)|\(playbackRate)|\(videoGravity.rawValue)|\(store.danmakuEnabled ? 1 : 0)|\(resolutionText)|\(store.hasSkipOverride(for: mediaItem.progressKey) ? 1 : 0)|\(showDiagPanel ? 1 : 0)|\(activeSkipSegment?.id ?? "")"
     }
 
     private func formatRateLabel(_ rate: Float) -> String {
@@ -410,13 +479,28 @@ struct VodPlayerView: View {
             ]
         )
 
+        let diagAction = UIAction(
+            title: showDiagPanel ? "隐藏流诊断" : "流诊断",
+            image: UIImage(systemName: showDiagPanel ? "info.circle.fill" : "info.circle")
+        ) { _ in showDiagPanel.toggle() }
+
         let closeAction = UIAction(
             title: "退出播放",
             image: UIImage(systemName: "xmark.circle"),
             attributes: [.destructive]
         ) { _ in closePlayer() }
 
-        return [prevAction, nextAction, episodesAction, sourcesAction, speedMenu, ratioAction, danmakuAction, skipMenu, closeAction]
+        var items: [UIMenuElement] = [prevAction, nextAction, episodesAction, sourcesAction, speedMenu, ratioAction, danmakuAction, skipMenu, diagAction]
+        if let seg = activeSkipSegment {
+            items.insert(
+                UIAction(title: "跳过\(seg.label)", image: UIImage(systemName: "forward.fill")) { _ in
+                    performSkipSegment(seg)
+                },
+                at: 0
+            )
+        }
+        items.append(closeAction)
+        return items
     }
 
     private var vodInfoBar: some View {
@@ -473,6 +557,14 @@ struct VodPlayerView: View {
             Button(store.danmakuEnabled ? "弹幕开" : "弹幕关") { toggleDanmaku() }
                 .buttonStyle(FilterPillButtonStyle(selected: store.danmakuEnabled))
 
+            if let seg = activeSkipSegment {
+                Button("跳过\(seg.label)") { performSkipSegment(seg) }
+                    .buttonStyle(GlassActionButtonStyle(prominent: true))
+            }
+
+            Button(showDiagPanel ? "关诊断" : "流诊断") { showDiagPanel.toggle() }
+                .buttonStyle(FilterPillButtonStyle(selected: showDiagPanel))
+
             Button("退出") { closePlayer() }
                 .buttonStyle(GlassActionButtonStyle(destructive: true))
         }
@@ -511,6 +603,16 @@ struct VodPlayerView: View {
                         .transition(.opacity)
                 }
 
+                if let seg = activeSkipSegment {
+                    Text("按菜单或下拉控制栏可跳过\(seg.label) →")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(AppTheme.accent))
+                        .transition(.opacity)
+                }
+
                 if let countdown = nextEpCountdown {
                     Text("即将播放下一集（\(countdown)s）")
                         .font(.system(size: 19, weight: .semibold))
@@ -523,6 +625,16 @@ struct VodPlayerView: View {
             }
             .padding(.top, 36)
             .allowsHitTesting(false)
+
+            if showDiagPanel {
+                HStack {
+                    tvStreamDiagOverlayView(title: "点播流诊断", rows: vodDiagRows, logs: diagLogs)
+                    Spacer()
+                }
+                .padding(.leading, 48)
+                .padding(.top, 44)
+                .allowsHitTesting(false)
+            }
         }
         .animation(.easeInOut(duration: 0.2), value: statusBanner)
         .animation(.easeInOut(duration: 0.2), value: nextEpCountdown)
@@ -694,10 +806,19 @@ struct VodPlayerView: View {
                 showBanner(String(format: "已续播至 %02d:%02d", Int(resumeSec) / 60, Int(resumeSec) % 60))
             }
         } else if skipCfg.skipIntro > 0 && mediaItem.mediaType != "movie" {
-            targetStart = Double(skipCfg.skipIntro)
-            showBanner("已自动跳过片头 \(skipCfg.skipIntro) 秒")
+            if mediaItem.tmdbId > 0 && store.isLoggedIn {
+                targetStart = 0
+            } else {
+                targetStart = Double(skipCfg.skipIntro)
+                showBanner("已自动跳过片头 \(skipCfg.skipIntro) 秒")
+            }
         } else {
             targetStart = 0
+        }
+        bufferStallSince = nil
+        if !forceRawUrl {
+            softReloadedForStall = false
+            pushVodDiag("起播 \(sr.displayName) · \(ep.label)")
         }
 
         pendingSeekSec = targetStart
@@ -752,6 +873,7 @@ struct VodPlayerView: View {
         syncProgress(force: true)
         if !forceRawUrl {
             loadDanmakuForActiveEpisode()
+            loadSkipTimesForActiveEpisode()
         }
     }
 
@@ -776,6 +898,69 @@ struct VodPlayerView: View {
             showBanner("已切换至 \(sources[nextIdx].displayName)")
         }
         playCurrent(resumeSec: max(0, curPos))
+    }
+
+    private var vodDiagRows: [(String, String)] {
+        let res = formatResolutionLabel(player.currentItem?.presentationSize ?? .zero)
+        let buf = tvBufferedAheadSeconds(player.currentItem)
+        let bitrateMbps: String = {
+            if let ev = player.currentItem?.accessLog()?.events.last, ev.indicatedBitrate > 0 {
+                return String(format: "%.2f Mbps", ev.indicatedBitrate / 1_000_000.0)
+            }
+            return "未知"
+        }()
+        return [
+            ("线路", activeSource?.displayName ?? "-"),
+            ("分辨率", res.isEmpty ? "未知" : res),
+            ("码率", bitrateMbps),
+            ("缓冲", String(format: "%.1fs", buf)),
+            ("IntroDB", skipSegments.isEmpty ? "无数据" : skipSegments.map { "\($0.label) \(Int($0.startSec))s" }.joined(separator: ", ")),
+            ("地址", activeEpisode?.url ?? "-")
+        ]
+    }
+
+    private func pushVodDiag(_ msg: String) {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        diagLogs.insert(StreamDiagnosticEntry(timestamp: df.string(from: Date()), message: msg), at: 0)
+        if diagLogs.count > 10 { diagLogs.removeLast(diagLogs.count - 10) }
+    }
+
+    private func performSkipSegment(_ seg: SkipSegment) {
+        if let end = seg.endSec, end > currentPos {
+            let cm = CMTime(seconds: end, preferredTimescale: 600)
+            let tol = CMTime(seconds: 0.5, preferredTimescale: 600)
+            player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol)
+            currentPos = end
+            pushVodDiag("跳过\(seg.label) → \(Int(end))s")
+            showBanner("已跳过\(seg.label)")
+        } else if seg.type == "credits", let sr = activeSource, epIdx + 1 < sr.episodes.count {
+            stepEpisode(1)
+        }
+    }
+
+    private func loadSkipTimesForActiveEpisode() {
+        skipSegments = []
+        introAutoSkippedEp = -1
+        guard store.isLoggedIn, mediaItem.tmdbId > 0 else { return }
+        let isMovie = mediaItem.mediaType == "movie" || mediaItem.tmdbType == "movie"
+        let season = isMovie
+            ? 0
+            : (PlaySearchKeywordHelper.extractSeasonNumber(from: activeSource?.title ?? "")
+                ?? PlaySearchKeywordHelper.extractSeasonNumber(from: mediaItem.title)
+                ?? 1)
+        let epNum = isMovie ? 0 : activeEpNumber
+        let targetEpIdx = epIdx
+        let tmdbId = mediaItem.tmdbId
+        let mType = isMovie ? "movie" : "tv"
+        Task {
+            let list = await ApiClient.shared.fetchSkipTimes(tmdbId: tmdbId, mediaType: mType, season: season, episode: epNum)
+            guard epIdx == targetEpIdx else { return }
+            skipSegments = list
+            if !list.isEmpty {
+                pushVodDiag("TheIntroDB 命中 \(list.count) 段")
+            }
+        }
     }
 
     private func seekBy(_ seconds: Double) {
@@ -821,6 +1006,16 @@ struct VodPlayerView: View {
                         triggerAutoScrobbleIfNeeded(epNum: activeEpNumber)
                     }
                     let skipCfg = store.effectiveSkipConfig(for: mediaItem.progressKey)
+                    if skipCfg.skipIntro > 0 && introAutoSkippedEp != epIdx,
+                       let dbIntro = skipSegments.first(where: { $0.type == "intro" && ($0.endSec ?? 0) > $0.startSec }),
+                       let introEnd = dbIntro.endSec,
+                       currentPos >= dbIntro.startSec && currentPos < introEnd - 1 {
+                        introAutoSkippedEp = epIdx
+                        player.seek(to: CMTime(seconds: introEnd, preferredTimescale: 600))
+                        currentPos = introEnd
+                        pushVodDiag("TheIntroDB 精准跳过片头 → \(Int(introEnd))s")
+                        showBanner("TheIntroDB 已精准跳过片头")
+                    }
                     let hasNext = (activeSource?.episodes.count ?? 0) > epIdx + 1
                     let remain = dur - currentPos
                     if hasNext && remain > 0 && remain <= 15 && skipCfg.skipOutro == 0 {
@@ -828,20 +1023,36 @@ struct VodPlayerView: View {
                     } else {
                         nextEpCountdown = nil
                     }
+                    let dbCredits = skipSegments.first(where: { $0.type == "credits" })
+                    let hitDbCredits = dbCredits != nil && currentPos >= (dbCredits?.startSec ?? Double.greatestFiniteMagnitude)
+                    let hitFixedOutro = dbCredits == nil && skipCfg.skipOutro > 0 && dur > Double(skipCfg.skipOutro + 30) && currentPos >= dur - Double(skipCfg.skipOutro)
                     if skipCfg.skipOutro > 0 && mediaItem.mediaType != "movie",
                        outroTriggeredForEp != epIdx,
-                       dur > Double(skipCfg.skipOutro + 30),
-                       currentPos >= dur - Double(skipCfg.skipOutro) {
+                       (hitDbCredits || hitFixedOutro) {
                         outroTriggeredForEp = epIdx
                         triggerAutoScrobbleIfNeeded(epNum: activeEpNumber)
                         if hasNext {
                             epIdx += 1
-                            showBanner("已自动跳过片尾，切至下一集")
+                            showBanner(hitDbCredits ? "TheIntroDB 已跳过片尾，切至下一集" : "已自动跳过片尾，切至下一集")
                             playCurrent(resumeSec: 0)
                             return
                         }
                     }
                 }
+            }
+            if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                if bufferStallSince == nil {
+                    bufferStallSince = Date()
+                } else if let since = bufferStallSince, Date().timeIntervalSince(since) >= 15, !softReloadedForStall {
+                    softReloadedForStall = true
+                    bufferStallSince = nil
+                    pushVodDiag("缓冲卡顿超过15s，重连当前位置")
+                    showBanner("缓冲卡顿，正在重连...")
+                    playCurrent(resumeSec: currentPos, forceRawUrl: true)
+                    return
+                }
+            } else {
+                bufferStallSince = nil
             }
             syncProgress(force: false)
         }
@@ -951,6 +1162,14 @@ struct IptvPlayerView: View {
     @State private var lineIdx: Int = 0
     @State private var videoGravity: AVLayerVideoGravity = .resizeAspect
     @State private var showChannelsSheet = false
+    @State private var showCatchupSheet = false
+    @State private var showDiagPanel = false
+    @State private var diagLogs: [StreamDiagnosticEntry] = []
+    @State private var catchupUrl: String? = nil
+    @State private var catchupLabel: String? = nil
+    @State private var reconnectCount = 0
+    @State private var stallSince: Date? = nil
+    @State private var watchdogTask: Task<Void, Never>? = nil
     @State private var statusBanner: String? = nil
     @State private var statusObs: NSKeyValueObservation? = nil
 
@@ -971,7 +1190,7 @@ struct IptvPlayerView: View {
     }
 
     private var iptvSignature: String {
-        "\(channelIdx)|\(lineIdx)|\(activeChannel?.urls.count ?? 0)|\(isActiveFavorite ? 1 : 0)|\(videoGravity.rawValue)"
+        "\(channelIdx)|\(lineIdx)|\(activeChannel?.urls.count ?? 0)|\(isActiveFavorite ? 1 : 0)|\(videoGravity.rawValue)|\(showDiagPanel ? 1 : 0)|\(catchupUrl ?? "")"
     }
 
     private func buildIptvMenuItems() -> [UIMenuElement] {
@@ -982,6 +1201,18 @@ struct IptvPlayerView: View {
         if (activeChannel?.urls.count ?? 0) > 1 {
             items.append(UIAction(title: "换线路", image: UIImage(systemName: "arrow.triangle.2.circlepath")) { _ in switchLine() })
         }
+        if catchupUrl != nil {
+            items.append(UIAction(title: "回到实时直播", image: UIImage(systemName: "dot.radiowaves.left.and.right")) { _ in
+                catchupUrl = nil
+                catchupLabel = nil
+                playCurrentChannel()
+            })
+        } else if activeChannel?.supportsCatchup == true {
+            items.append(UIAction(title: "7天回看 / 时移", image: UIImage(systemName: "clock.arrow.circlepath")) { _ in showCatchupSheet = true })
+        }
+        items.append(UIAction(title: showDiagPanel ? "隐藏流诊断" : "流诊断", image: UIImage(systemName: showDiagPanel ? "info.circle.fill" : "info.circle")) { _ in
+            showDiagPanel.toggle()
+        })
         items.append(UIAction(
             title: videoGravity == .resizeAspect ? "画面：适应" : "画面：铺满",
             image: UIImage(systemName: "rectangle.compress.vertical")
@@ -1051,6 +1282,21 @@ struct IptvPlayerView: View {
                 .buttonStyle(FilterPillButtonStyle(selected: isFav))
             }
 
+            if catchupUrl != nil {
+                Button("回到直播") {
+                    catchupUrl = nil
+                    catchupLabel = nil
+                    playCurrentChannel()
+                }
+                .buttonStyle(GlassActionButtonStyle(prominent: true))
+            } else if activeChannel?.supportsCatchup == true {
+                Button("7天回看") { showCatchupSheet = true }
+                    .buttonStyle(FilterPillButtonStyle(selected: false))
+            }
+
+            Button(showDiagPanel ? "关诊断" : "流诊断") { showDiagPanel.toggle() }
+                .buttonStyle(FilterPillButtonStyle(selected: showDiagPanel))
+
             Button("频道列表") { showChannelsSheet = true }
                 .buttonStyle(FilterPillButtonStyle(selected: false))
 
@@ -1088,17 +1334,103 @@ struct IptvPlayerView: View {
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
+
+            if showDiagPanel {
+                HStack {
+                    tvStreamDiagOverlayView(title: "直播流诊断", rows: iptvDiagRows, logs: diagLogs)
+                    Spacer()
+                }
+                .padding(.leading, 48)
+                .padding(.top, 44)
+                .allowsHitTesting(false)
+            }
         }
         .animation(.easeInOut(duration: 0.2), value: statusBanner)
         .onAppear { playCurrentChannel() }
         .onDisappear {
+            watchdogTask?.cancel()
+            watchdogTask = nil
             statusObs?.invalidate()
             player.pause()
             player.replaceCurrentItem(with: nil)
         }
         .onExitCommand {
+            watchdogTask?.cancel()
+            watchdogTask = nil
             player.pause()
             dismiss()
+        }
+        .sheet(isPresented: $showCatchupSheet) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if let ch = activeChannel, let cuCfg = ch.catchup(at: lineIdx), ch.urls.indices.contains(lineIdx) {
+                            let base = ch.urls[lineIdx]
+                            HStack(spacing: 14) {
+                                ForEach([("30分钟前", 1800.0), ("1小时前", 3600.0), ("2小时前", 7200.0), ("昨天此时", 86400.0)], id: \.0) { preset in
+                                    Button(preset.0) {
+                                        let now = Date().timeIntervalSince1970
+                                        if let u = IptvCatchupHelper.buildUrl(baseUrl: base, config: cuCfg, startSec: now - preset.1, endSec: now, nowSec: now) {
+                                            showCatchupSheet = false
+                                            catchupUrl = u
+                                            catchupLabel = preset.0
+                                            playCurrentChannel()
+                                        }
+                                    }
+                                    .buttonStyle(FilterPillButtonStyle(selected: false))
+                                }
+                                if catchupUrl != nil {
+                                    Button("回到直播") {
+                                        showCatchupSheet = false
+                                        catchupUrl = nil
+                                        catchupLabel = nil
+                                        playCurrentChannel()
+                                    }
+                                    .buttonStyle(GlassActionButtonStyle(prominent: true))
+                                }
+                            }
+                            let past = store.pastPrograms(for: ch.name, days: cuCfg.days)
+                            if past.isEmpty {
+                                Text("暂无历史 EPG 节目单，可直接使用上方快捷时移按钮。")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(AppTheme.textMuted)
+                            } else {
+                                VStack(spacing: 12) {
+                                    ForEach(past.prefix(60)) { prog in
+                                        Button {
+                                            if let u = IptvCatchupHelper.buildUrl(baseUrl: base, config: cuCfg, startSec: prog.start, endSec: prog.end) {
+                                                showCatchupSheet = false
+                                                catchupUrl = u
+                                                catchupLabel = prog.title
+                                                playCurrentChannel()
+                                            }
+                                        } label: {
+                                            HStack {
+                                                Text(prog.title)
+                                                    .font(.system(size: 22, weight: .semibold))
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Text(formatTvCatchupRange(start: prog.start, end: prog.end))
+                                                    .font(.system(size: 18))
+                                                    .foregroundStyle(AppTheme.textMuted)
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                        }
+                                        .buttonStyle(FilterPillButtonStyle(selected: false))
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("当前频道未提供 M3U catchup 回看模板。")
+                                .font(.system(size: 22))
+                                .foregroundStyle(AppTheme.textMuted)
+                        }
+                    }
+                    .padding(44)
+                }
+                .background(AppTheme.bgGradient.ignoresSafeArea())
+                .navigationTitle("7天回看 / 时移")
+            }
         }
         .sheet(isPresented: $showChannelsSheet) {
             NavigationStack {
@@ -1137,15 +1469,115 @@ struct IptvPlayerView: View {
         }
     }
 
-    private func playCurrentChannel() {
+    private var iptvDiagRows: [(String, String)] {
+        let ch = activeChannel
+        let hdrs = ch?.headers(at: lineIdx) ?? [:]
+        let res = formatResolutionLabel(player.currentItem?.presentationSize ?? .zero)
+        let buf = tvBufferedAheadSeconds(player.currentItem)
+        let bitrateMbps: String = {
+            if let ev = player.currentItem?.accessLog()?.events.last, ev.indicatedBitrate > 0 {
+                return String(format: "%.2f Mbps", ev.indicatedBitrate / 1_000_000.0)
+            }
+            return "未知"
+        }()
+        return [
+            ("频道", ch?.name ?? "-"),
+            ("来源", ch?.sourceName(at: lineIdx) ?? "-"),
+            ("模式", catchupLabel.map { "回看: \($0)" } ?? "实时直播"),
+            ("分辨率", res.isEmpty ? "未知" : res),
+            ("码率", bitrateMbps),
+            ("缓冲", String(format: "%.1fs", buf)),
+            ("重连", "\(reconnectCount)/2"),
+            ("UA", hdrs["User-Agent"] ?? "系统默认"),
+            ("Ref", hdrs["Referer"] ?? "无"),
+            ("地址", catchupUrl ?? (ch?.urls.indices.contains(lineIdx) == true ? ch!.urls[lineIdx] : "-"))
+        ]
+    }
+
+    private func pushIptvDiag(_ msg: String) {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        diagLogs.insert(StreamDiagnosticEntry(timestamp: df.string(from: Date()), message: msg), at: 0)
+        if diagLogs.count > 10 { diagLogs.removeLast(diagLogs.count - 10) }
+    }
+
+    private func formatTvCatchupRange(start: Double, end: Double) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "MM-dd HH:mm"
+        let tf = DateFormatter()
+        tf.dateFormat = "HH:mm"
+        return "\(df.string(from: Date(timeIntervalSince1970: start)))-\(tf.string(from: Date(timeIntervalSince1970: end)))"
+    }
+
+    private func handleIptvReconnectOrFailover(reason: String) {
+        guard catchupUrl == nil else {
+            showBanner("回看加载失败：\(reason)")
+            return
+        }
+        if reconnectCount < 2 {
+            reconnectCount += 1
+            let delayNs: UInt64 = reconnectCount == 1 ? 1_500_000_000 : 3_000_000_000
+            pushIptvDiag("\(reason)，重连 (\(reconnectCount)/2)")
+            showBanner("直播异常，自动重连 (\(reconnectCount)/2)...")
+            let targetIdx = channelIdx
+            let targetLine = lineIdx
+            Task {
+                try? await Task.sleep(nanoseconds: delayNs)
+                if channelIdx == targetIdx && lineIdx == targetLine && catchupUrl == nil {
+                    playCurrentChannel(isRetry: true)
+                }
+            }
+        } else if let cur = activeChannel, lineIdx + 1 < cur.urls.count {
+            reconnectCount = 0
+            lineIdx += 1
+            pushIptvDiag("重连失败，切至线路 \(lineIdx + 1)")
+            showBanner("当前线路异常，自动切至线路 \(lineIdx + 1)")
+            playCurrentChannel()
+        } else {
+            pushIptvDiag("全部线路失败：\(reason)")
+            showBanner("直播信号加载失败")
+        }
+    }
+
+    private func startIptvWatchdog() {
+        watchdogTask?.cancel()
+        watchdogTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { break }
+                await MainActor.run {
+                    if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                        if stallSince == nil {
+                            stallSince = Date()
+                        } else if let since = stallSince, Date().timeIntervalSince(since) >= 10 {
+                            stallSince = nil
+                            handleIptvReconnectOrFailover(reason: "缓冲超时")
+                        }
+                    } else {
+                        stallSince = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func playCurrentChannel(isRetry: Bool = false) {
         statusObs?.invalidate()
+        stallSince = nil
+        if !isRetry { reconnectCount = 0 }
         guard let ch = activeChannel, ch.urls.indices.contains(lineIdx) else { return }
-        store.recordRecentIptvChannel(ch)
+        let targetUrl = catchupUrl ?? ch.urls[lineIdx]
+        if catchupUrl == nil {
+            store.recordRecentIptvChannel(ch)
+        }
+        pushIptvDiag("\(catchupUrl == nil ? "播放" : "回看") \(ch.name) 线\(lineIdx + 1)")
         let epg = store.currentAndNextProgram(for: ch.name)
-        let sub = epg.current.map { "正在播：\($0.title) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))" }
-            ?? "\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))"
+        let srcTag = ch.sourceName(at: lineIdx)
+        let sub = catchupLabel.map { "回看：\($0) · \(srcTag)" }
+            ?? (epg.current.map { "正在播：\($0.title) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))" }
+                ?? "\(ch.group)\(srcTag.isEmpty ? "" : " · \(srcTag)") · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))")
         guard let item = makeStreamPlayerItem(
-            urlString: ch.urls[lineIdx],
+            urlString: targetUrl,
             title: ch.name,
             subtitle: sub,
             customHeaders: ch.headers(at: lineIdx),
@@ -1158,33 +1590,38 @@ struct IptvPlayerView: View {
         player.preventsDisplaySleepDuringVideoPlayback = true
         item.preferredForwardBufferDuration = 1.5
         statusObs = item.observe(\.status, options: [.new]) { observed, _ in
-            if observed.status == .failed {
+            if observed.status == .readyToPlay {
                 DispatchQueue.main.async {
-                    if let cur = activeChannel, lineIdx + 1 < cur.urls.count {
-                        lineIdx += 1
-                        showBanner("当前线路异常，自动切至线路 \(lineIdx + 1)")
-                        playCurrentChannel()
-                    } else {
-                        showBanner("直播信号加载失败")
-                    }
+                    stallSince = nil
+                    reconnectCount = 0
+                }
+            } else if observed.status == .failed {
+                DispatchQueue.main.async {
+                    handleIptvReconnectOrFailover(reason: "流加载失败")
                 }
             }
         }
         player.replaceCurrentItem(with: item)
         player.play()
+        startIptvWatchdog()
     }
 
     private func stepChannel(_ delta: Int) {
         guard !channels.isEmpty else { return }
         channelIdx = (channelIdx + delta + channels.count) % channels.count
         lineIdx = 0
+        catchupUrl = nil
+        catchupLabel = nil
         playCurrentChannel()
     }
 
     private func switchLine() {
         guard let ch = activeChannel, ch.urls.count > 1 else { return }
         lineIdx = (lineIdx + 1) % ch.urls.count
-        showBanner("切换至线路 \(lineIdx + 1)/\(ch.urls.count)")
+        catchupUrl = nil
+        catchupLabel = nil
+        let src = ch.sourceName(at: lineIdx)
+        showBanner("切换至线路 \(lineIdx + 1)/\(ch.urls.count)\(src.isEmpty ? "" : " · \(src)")")
         playCurrentChannel()
     }
 
