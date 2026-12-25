@@ -64,15 +64,23 @@ public class IptvStore {
     }
 
     public IptvModels.IptvSource addOrUpdateSource(String id, String name, String url) {
+        return addOrUpdateSource(id, name, url, "", "");
+    }
+
+    public IptvModels.IptvSource addOrUpdateSource(String id, String name, String url, String userAgent, String referer) {
         List<IptvModels.IptvSource> list = getSources();
         String cleanUrl = url == null ? "" : url.trim();
         String cleanName = (name == null || name.trim().isEmpty()) ? "自定义直播源" : name.trim();
+        String cleanUa = userAgent == null ? "" : userAgent.replace('\r', ' ').replace('\n', ' ').trim();
+        String cleanRef = referer == null ? "" : referer.replace('\r', ' ').replace('\n', ' ').trim();
         IptvModels.IptvSource target = null;
         if (id != null && !id.isEmpty()) {
             for (IptvModels.IptvSource s : list) {
                 if (id.equals(s.id)) {
                     s.name = cleanName;
                     s.url = cleanUrl;
+                    s.userAgent = cleanUa;
+                    s.referer = cleanRef;
                     target = s;
                     break;
                 }
@@ -83,6 +91,8 @@ public class IptvStore {
             target.id = UUID.randomUUID().toString().substring(0, 8);
             target.name = cleanName;
             target.url = cleanUrl;
+            target.userAgent = cleanUa;
+            target.referer = cleanRef;
             list.add(target);
         }
         saveSources(list);
@@ -296,8 +306,10 @@ public class IptvStore {
             public void run() {
                 String cacheKey = "cache_" + source.id;
                 String cachedRaw = prefs.getString(cacheKey, "");
+                final String srcUa = source.userAgent == null ? "" : source.userAgent.replace('\r', ' ').replace('\n', ' ').trim();
+                final String srcRef = source.referer == null ? "" : source.referer.replace('\r', ' ').replace('\n', ' ').trim();
                 if (!forceRefresh && !cachedRaw.isEmpty()) {
-                    final List<IptvModels.IptvChannel> parsed = IptvParser.parse(cachedRaw);
+                    final List<IptvModels.IptvChannel> parsed = IptvParser.parse(cachedRaw, srcUa, srcRef);
                     if (!parsed.isEmpty()) {
                         mainHandler.post(new Runnable() {
                             @Override
@@ -310,17 +322,22 @@ public class IptvStore {
                 }
                 Response res = null;
                 try {
-                    Request req = new Request.Builder()
+                    String effectiveUa = srcUa.isEmpty()
+                            ? "Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                            : srcUa;
+                    Request.Builder reqBuilder = new Request.Builder()
                             .url(source.url.trim())
-                            .header("User-Agent", "YunzhongTV/1.3")
-                            .get()
-                            .build();
-                    res = httpClient.newCall(req).execute();
+                            .header("User-Agent", effectiveUa)
+                            .get();
+                    if (!srcRef.isEmpty()) {
+                        reqBuilder.header("Referer", srcRef);
+                    }
+                    res = httpClient.newCall(reqBuilder.build()).execute();
                     if (!res.isSuccessful() || res.body() == null) {
                         throw new IllegalStateException("请求失败 (" + res.code() + ")");
                     }
                     String body = res.body().string();
-                    final IptvParser.ParseResult parsedRes = IptvParser.parseWithMeta(body);
+                    final IptvParser.ParseResult parsedRes = IptvParser.parseWithMeta(body, srcUa, srcRef);
                     final List<IptvModels.IptvChannel> parsed = parsedRes.channels;
                     if (parsed.isEmpty()) {
                         throw new IllegalStateException("未解析到有效的直播频道");
@@ -338,7 +355,7 @@ public class IptvStore {
                     });
                 } catch (final Exception e) {
                     if (!cachedRaw.isEmpty()) {
-                        final List<IptvModels.IptvChannel> fallback = IptvParser.parse(cachedRaw);
+                        final List<IptvModels.IptvChannel> fallback = IptvParser.parse(cachedRaw, srcUa, srcRef);
                         if (!fallback.isEmpty()) {
                             mainHandler.post(new Runnable() {
                                 @Override

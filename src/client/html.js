@@ -266,6 +266,8 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
           <form id="iptvAddSourceForm" class="iptv-add-form">
             <input id="iptvSrcNameInput" type="text" placeholder="名称（如：家庭直播源）" maxlength="40" />
             <input id="iptvSrcUrlInput" type="url" placeholder="粘贴 M3U / M3U8 / #genre# TXT 订阅链接（https://... 或 http://...）" maxlength="1000" required />
+            <input id="iptvSrcUaInput" type="text" placeholder="自定义 User-Agent（可选，防盗链源按需填写）" maxlength="240" />
+            <input id="iptvSrcRefererInput" type="url" placeholder="自定义 Referer（可选，如 https://www.yangshipin.cn/）" maxlength="500" />
             <button type="submit" id="iptvAddSrcBtn" class="primary">保存并云同步</button>
           </form>
           <form id="iptvEpgForm" class="iptv-epg-form">

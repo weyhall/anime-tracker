@@ -195,19 +195,23 @@ private func makeStreamPlayerItem(
     title: String = "",
     subtitle: String = "",
     summary: String = "",
+    customHeaders: [String: String] = [:],
+    isLiveStream: Bool = false,
     m3u8Loader: LocalM3u8ResourceLoader? = nil,
     useLocalAdClean: Bool = false
 ) -> AVPlayerItem? {
     guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-    let headers: [String: String] = [
-        "User-Agent": "Mozilla/5.0 (AppleTV; CPU tvOS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) YunzhongTV-tvOS/2.1"
-    ]
+    var headers = customHeaders
+    if !isLiveStream && headers["User-Agent"] == nil {
+        headers["User-Agent"] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+    }
+    let assetOptions: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
     let asset: AVURLAsset
     if useLocalAdClean, let loader = m3u8Loader, let customUrl = LocalM3u8Cleaner.customURL(for: url) {
-        asset = AVURLAsset(url: customUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        asset = AVURLAsset(url: customUrl, options: assetOptions)
         asset.resourceLoader.setDelegate(loader, queue: loader.queue)
     } else {
-        asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        asset = AVURLAsset(url: url, options: assetOptions)
     }
     let item = AVPlayerItem(asset: asset)
     item.preferredForwardBufferDuration = 2.0
@@ -1143,7 +1147,9 @@ struct IptvPlayerView: View {
         guard let item = makeStreamPlayerItem(
             urlString: ch.urls[lineIdx],
             title: ch.name,
-            subtitle: sub
+            subtitle: sub,
+            customHeaders: ch.headers(at: lineIdx),
+            isLiveStream: true
         ) else {
             showBanner("直播流地址无效")
             return

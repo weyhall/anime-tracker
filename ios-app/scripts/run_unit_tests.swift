@@ -131,6 +131,39 @@ struct TestRunner {
         expect(PlaySearchKeywordHelper.extractSeasonNumber(from: "Game of Thrones Season 8") == 8, "extractSeasonNumber parses English Season N")
         expect(PlaySearchKeywordHelper.seasonSearchKeyword(baseTitle: "权力的游戏", seasonNumber: 3) == "权力的游戏 第三季", "seasonSearchKeyword builds Chinese season query")
 
+        // 11. IPTV per-line HTTP headers & legacy IptvSource decoding
+        let hdrM3u = """
+        #EXTM3U
+        #EXTINF:-1 group-title="体育",CCTV-5
+        #EXTVLCOPT:http-user-agent=VlcAgent/1.0
+        #EXTVLCOPT:http-referrer=https://www.yangshipin.cn/
+        https://live.example.com/c5-vlc.m3u8
+        #EXTINF:-1 group-title="体育",CCTV-5
+        #KODIPROP:inputstream.adaptive.stream_headers=User-Agent=KodiAgent%2F2.0&Referer=https%3A%2F%2Fkodi.example%2F
+        https://live.example.com/c5-kodi.m3u8
+        #EXTINF:-1 group-title="体育" user-agent="AttrAgent/3.0" referer="https://attr.example/",CCTV-5
+        https://live.example.com/c5-attr.m3u8
+        #EXTINF:-1 group-title="体育",CCTV-5
+        https://live.example.com/c5-pipe.m3u8|User-Agent=PipeAgent%2F4.0&Referer=https%3A%2F%2Fpipe.example%2F
+        #EXTINF:-1 group-title="体育",CCTV-5
+        https://live.example.com/c5-default.m3u8
+        """
+        let hdrChannels = IptvParser.parse(hdrM3u, defaultUserAgent: "SrcAgent/9.0", defaultReferer: "https://src.example/")
+        expect(hdrChannels.count == 1 && hdrChannels[0].urls.count == 5, "Header M3U merges 5 lines")
+        expect(hdrChannels[0].headers(at: 0)["User-Agent"] == "VlcAgent/1.0" && hdrChannels[0].headers(at: 0)["Referer"] == "https://www.yangshipin.cn/", "EXTVLCOPT headers parsed")
+        expect(hdrChannels[0].headers(at: 1)["User-Agent"] == "KodiAgent/2.0" && hdrChannels[0].headers(at: 1)["Referer"] == "https://kodi.example/", "KODIPROP headers decoded")
+        expect(hdrChannels[0].headers(at: 2)["User-Agent"] == "AttrAgent/3.0" && hdrChannels[0].headers(at: 2)["Referer"] == "https://attr.example/", "EXTINF inline headers parsed")
+        expect(hdrChannels[0].headers(at: 3)["User-Agent"] == "PipeAgent/4.0" && hdrChannels[0].headers(at: 3)["Referer"] == "https://pipe.example/", "URL pipe headers decoded")
+        expect(hdrChannels[0].headers(at: 4)["User-Agent"] == "SrcAgent/9.0" && hdrChannels[0].headers(at: 4)["Referer"] == "https://src.example/", "Source default headers fallback")
+
+        let hdrTxt = "央视频道,#genre#\nCCTV-1,https://live.example.com/c1.m3u8$高清|User-Agent=TxtAgent%2F1.0&Referer=https%3A%2F%2Ftxt.example%2F"
+        let hdrTxtChannels = IptvParser.parse(hdrTxt)
+        expect(hdrTxtChannels.count == 1 && hdrTxtChannels[0].urls[0] == "https://live.example.com/c1.m3u8" && hdrTxtChannels[0].headers(at: 0)["User-Agent"] == "TxtAgent/1.0", "TXT strips $label and parses pipe headers")
+
+        let legacyJson = #"{"id":"s1","name":"旧源","url":"https://example.com/old.m3u"}"#.data(using: .utf8)!
+        let decodedLegacy = try? JSONDecoder().decode(IptvSource.self, from: legacyJson)
+        expect(decodedLegacy?.id == "s1" && decodedLegacy?.userAgent == "" && decodedLegacy?.referer == "", "Legacy IptvSource JSON decodes with empty headers")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

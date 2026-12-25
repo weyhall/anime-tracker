@@ -212,19 +212,23 @@ final class LocalM3u8ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, Ob
 
 private func makeStreamItem(
     urlString: String,
+    customHeaders: [String: String] = [:],
+    isLiveStream: Bool = false,
     m3u8Loader: LocalM3u8ResourceLoader? = nil,
     useLocalAdClean: Bool = false
 ) -> AVPlayerItem? {
     guard let rawUrl = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-    let headers = [
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 YunzhongTV-iOS/3.0"
-    ]
+    var headers = customHeaders
+    if !isLiveStream && headers["User-Agent"] == nil {
+        headers["User-Agent"] = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    }
+    let assetOptions: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
     let asset: AVURLAsset
     if useLocalAdClean, let loader = m3u8Loader, let customUrl = LocalM3u8Cleaner.customURL(for: rawUrl) {
-        asset = AVURLAsset(url: customUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        asset = AVURLAsset(url: customUrl, options: assetOptions)
         asset.resourceLoader.setDelegate(loader, queue: loader.queue)
     } else {
-        asset = AVURLAsset(url: rawUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        asset = AVURLAsset(url: rawUrl, options: assetOptions)
     }
     let item = AVPlayerItem(asset: asset)
     item.preferredForwardBufferDuration = 2.0
@@ -1960,7 +1964,7 @@ struct IptvPlayerView: View {
             return
         }
         store.recordRecentIptvChannel(ch)
-        guard let item = makeStreamItem(urlString: ch.urls[lineIdx]) else {
+        guard let item = makeStreamItem(urlString: ch.urls[lineIdx], customHeaders: ch.headers(at: lineIdx), isLiveStream: true) else {
             isBuffering = false
             showBanner("直播流地址无效")
             return

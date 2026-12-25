@@ -67,4 +67,37 @@ public class IptvParserTest {
         Assert.assertEquals("cctv1", IptvModels.normalizeEpgKey("CCTV-1 HD"));
         Assert.assertEquals("cctv1综合", IptvModels.normalizeEpgKey("CCTV-1 综合 HD"));
     }
+
+    @Test
+    public void parsesPerLineHeadersAndDefaults() {
+        String m3u = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"体育\",CCTV-5\n"
+                + "#EXTVLCOPT:http-user-agent=VlcAgent/1.0\n"
+                + "#EXTVLCOPT:http-referrer=https://www.yangshipin.cn/\n"
+                + "https://live.example.com/c5_vlc.m3u8\n"
+                + "#EXTINF:-1 group-title=\"体育\",CCTV-5\n"
+                + "#KODIPROP:inputstream.adaptive.stream_headers=User-Agent=KodiAgent%2F2.0&Referer=https%3A%2F%2Fkodi.example%2F\n"
+                + "https://live.example.com/c5_kodi.m3u8\n"
+                + "#EXTINF:-1 group-title=\"体育\" user-agent=\"AttrAgent/3.0\" referer=\"https://attr.example/\",CCTV-5\n"
+                + "https://live.example.com/c5_attr.m3u8\n"
+                + "#EXTINF:-1 group-title=\"体育\",CCTV-5\n"
+                + "https://live.example.com/c5_pipe.m3u8|User-Agent=PipeAgent%2F4.0&Referer=https%3A%2F%2Fpipe.example%2F\n"
+                + "#EXTINF:-1 group-title=\"体育\",CCTV-5\n"
+                + "https://live.example.com/c5_def.m3u8\n";
+
+        List<IptvModels.IptvChannel> list = IptvParser.parse(m3u, "SrcAgent/9.0", "https://src.example/");
+        Assert.assertEquals(1, list.size());
+        IptvModels.IptvChannel c = list.get(0);
+        Assert.assertEquals(5, c.urls.size());
+        Assert.assertEquals("VlcAgent/1.0", c.getUserAgentForLine(0));
+        Assert.assertEquals("https://www.yangshipin.cn/", c.getRefererForLine(0));
+        Assert.assertEquals("KodiAgent/2.0", c.getUserAgentForLine(1));
+        Assert.assertEquals("https://kodi.example/", c.getRefererForLine(1));
+        Assert.assertEquals("AttrAgent/3.0", c.getUserAgentForLine(2));
+        Assert.assertEquals("https://attr.example/", c.getRefererForLine(2));
+        Assert.assertEquals("PipeAgent/4.0", c.getUserAgentForLine(3));
+        Assert.assertEquals("https://pipe.example/", c.getRefererForLine(3));
+        Assert.assertEquals("SrcAgent/9.0", c.getUserAgentForLine(4));
+        Assert.assertEquals("https://src.example/", c.getRefererForLine(4));
+    }
 }

@@ -793,8 +793,20 @@ final class ApiClient {
         return parseIptvPayload(res)
     }
 
-    func saveIptvSource(id: String?, name: String, url: String, epgUrl: String? = nil) async throws -> CloudIptvPayload {
-        var body: [String: Any] = ["name": name, "url": url]
+    func saveIptvSource(
+        id: String?,
+        name: String,
+        url: String,
+        userAgent: String = "",
+        referer: String = "",
+        epgUrl: String? = nil
+    ) async throws -> CloudIptvPayload {
+        var body: [String: Any] = [
+            "name": name,
+            "url": url,
+            "userAgent": userAgent,
+            "referer": referer
+        ]
         if let id = id, !id.isEmpty { body["id"] = id }
         if let epg = epgUrl { body["epgUrl"] = epg }
         let res = try await executeJSON(method: "POST", path: "/api/iptv/sources", body: body)
@@ -833,13 +845,25 @@ final class ApiClient {
         return parseIptvPayload(res)
     }
 
-    func fetchIptvPlaylistText(url rawUrl: String) async throws -> String {
+    func fetchIptvPlaylistText(url rawUrl: String, userAgent: String = "", referer: String = "") async throws -> String {
         guard let target = URL(string: rawUrl) else { throw ApiError.invalidURL }
+        let cleanUa = userAgent
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRef = referer
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
         // Try direct fetch first
         do {
             var req = URLRequest(url: target)
             req.timeoutInterval = 15
-            req.setValue("Mozilla/5.0 AppleTV YunzhongTV/1.0", forHTTPHeaderField: "User-Agent")
+            req.setValue(cleanUa.isEmpty ? defaultUa : cleanUa, forHTTPHeaderField: "User-Agent")
+            if !cleanRef.isEmpty {
+                req.setValue(cleanRef, forHTTPHeaderField: "Referer")
+            }
             let (data, response) = try await session.data(for: req)
             if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                let text = String(data: data, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -849,7 +873,10 @@ final class ApiClient {
             // Fall through to Worker proxy
         }
         // Fallback via Worker SSRF-safe proxy if logged in
-        if isLoggedInHint, let proxyUrl = URL(string: "\(baseUrl)/api/iptv/proxy?url=\(urlEncode(rawUrl))") {
+        var proxyPath = "\(baseUrl)/api/iptv/proxy?url=\(urlEncode(rawUrl))"
+        if !cleanUa.isEmpty { proxyPath += "&ua=\(urlEncode(cleanUa))" }
+        if !cleanRef.isEmpty { proxyPath += "&referer=\(urlEncode(cleanRef))" }
+        if isLoggedInHint, let proxyUrl = URL(string: proxyPath) {
             var req = URLRequest(url: proxyUrl)
             req.timeoutInterval = 18
             let (data, response) = try await session.data(for: req)

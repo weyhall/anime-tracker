@@ -929,7 +929,39 @@ struct IptvSource: Identifiable, Codable, Hashable {
     var id: String
     var name: String
     var url: String
+    var userAgent: String = ""
+    var referer: String = ""
     var updatedAt: Int64 = 0
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, userAgent, referer, updatedAt
+    }
+
+    init(
+        id: String,
+        name: String,
+        url: String,
+        userAgent: String = "",
+        referer: String = "",
+        updatedAt: Int64 = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.userAgent = userAgent
+        self.referer = referer
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        url = try c.decode(String.self, forKey: .url)
+        userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent) ?? ""
+        referer = try c.decodeIfPresent(String.self, forKey: .referer) ?? ""
+        updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+    }
 
     static func fromDict(_ o: [String: Any]?) -> IptvSource? {
         guard let o = o else { return nil }
@@ -937,16 +969,33 @@ struct IptvSource: Identifiable, Codable, Hashable {
         guard !url.isEmpty else { return nil }
         let id = jsonString(o, "id").trimmingCharacters(in: .whitespacesAndNewlines)
         let name = jsonString(o, "name").trimmingCharacters(in: .whitespacesAndNewlines)
+        let userAgent = jsonString(o, "userAgent")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let referer = jsonString(o, "referer")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return IptvSource(
             id: id.isEmpty ? UUID().uuidString.prefix(8).lowercased() : id,
             name: name.isEmpty ? "未命名直播源" : name,
             url: url,
+            userAgent: userAgent,
+            referer: referer,
             updatedAt: jsonInt64(o, "updatedAt")
         )
     }
 
     func toDict() -> [String: Any] {
-        return ["id": id, "name": name, "url": url, "updatedAt": updatedAt]
+        return [
+            "id": id,
+            "name": name,
+            "url": url,
+            "userAgent": userAgent,
+            "referer": referer,
+            "updatedAt": updatedAt
+        ]
     }
 }
 
@@ -956,8 +1005,16 @@ struct IptvChannel: Identifiable, Hashable {
     var group: String
     var logo: String
     var urls: [String]
+    var streamHeaders: [[String: String]] = []
 
     var favKey: String { "\(group)|\(name)" }
+
+    func headers(at index: Int) -> [String: String] {
+        if streamHeaders.indices.contains(index) {
+            return streamHeaders[index]
+        }
+        return streamHeaders.first ?? [:]
+    }
 }
 
 struct CloudIptvPayload {

@@ -14,6 +14,8 @@ public final class IptvModels {
         public String id = "";
         public String name = "";
         public String url = "";
+        public String userAgent = "";
+        public String referer = "";
 
         public JSONObject toJson() {
             JSONObject o = new JSONObject();
@@ -21,6 +23,8 @@ public final class IptvModels {
                 o.put("id", id);
                 o.put("name", name);
                 o.put("url", url);
+                o.put("userAgent", userAgent == null ? "" : userAgent);
+                o.put("referer", referer == null ? "" : referer);
             } catch (Exception ignored) {
             }
             return o;
@@ -32,6 +36,8 @@ public final class IptvModels {
             s.id = o.optString("id", "");
             s.name = o.optString("name", "");
             s.url = o.optString("url", "");
+            s.userAgent = o.optString("userAgent", "");
+            s.referer = o.optString("referer", "");
             return (s.id.isEmpty() || s.url.isEmpty()) ? null : s;
         }
     }
@@ -42,8 +48,26 @@ public final class IptvModels {
         public String logo = "";
         public String tvgId = "";
         public List<String> urls = new ArrayList<>();
+        public List<String> urlUserAgents = new ArrayList<>();
+        public List<String> urlReferers = new ArrayList<>();
         public String userAgent = "";
         public String referer = "";
+
+        public String getUserAgentForLine(int idx) {
+            if (idx >= 0 && idx < urlUserAgents.size()) {
+                String v = urlUserAgents.get(idx);
+                if (v != null && !v.isEmpty()) return v;
+            }
+            return userAgent == null ? "" : userAgent;
+        }
+
+        public String getRefererForLine(int idx) {
+            if (idx >= 0 && idx < urlReferers.size()) {
+                String v = urlReferers.get(idx);
+                if (v != null && !v.isEmpty()) return v;
+            }
+            return referer == null ? "" : referer;
+        }
 
         public String favKey() {
             String g = group == null ? "" : group.trim();

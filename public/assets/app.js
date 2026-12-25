@@ -11376,8 +11376,12 @@
         const selectBtn = document.createElement("button");
         selectBtn.type = "button";
         selectBtn.className = "iptv-src-pill-btn";
-        selectBtn.textContent = s.name || "直播源";
-        selectBtn.title = s.url;
+        const hasCustomHeaders = Boolean((s.userAgent && s.userAgent.trim()) || (s.referer && s.referer.trim()));
+        selectBtn.textContent = (s.name || "直播源") + (hasCustomHeaders ? " [自定义头]" : "");
+        const tipParts = [s.url];
+        if (s.userAgent) tipParts.push("UA: " + s.userAgent);
+        if (s.referer) tipParts.push("Referer: " + s.referer);
+        selectBtn.title = tipParts.join("\n");
         selectBtn.addEventListener("click", async () => {
           webIptvState.activeId = s.id;
           webIptvState.selectedGroup = "全部";
@@ -11676,7 +11680,10 @@
       }
       setIptvOverlay("正在加载直播源「" + (source.name || "默认源") + "」…");
       try {
-        const res = await fetch("/api/iptv/proxy?url=" + encodeURIComponent(source.url));
+        let proxyPath = "/api/iptv/proxy?url=" + encodeURIComponent(source.url);
+        if (source.userAgent) proxyPath += "&ua=" + encodeURIComponent(source.userAgent);
+        if (source.referer) proxyPath += "&referer=" + encodeURIComponent(source.referer);
+        const res = await fetch(proxyPath);
         if (!res.ok) {
           const errJson = await res.json().catch(() => ({}));
           throw new Error(errJson.error || "直播源加载失败 (" + res.status + ")");
@@ -11785,8 +11792,12 @@
       }
       const nameInput = document.getElementById("iptvSrcNameInput");
       const urlInput = document.getElementById("iptvSrcUrlInput");
+      const uaInput = document.getElementById("iptvSrcUaInput");
+      const refInput = document.getElementById("iptvSrcRefererInput");
       const btn = document.getElementById("iptvAddSrcBtn");
       const url = (urlInput.value || "").trim();
+      const userAgent = (uaInput?.value || "").trim();
+      const referer = (refInput?.value || "").trim();
       if (!url) return;
       btn.disabled = true;
       btn.textContent = "同步中...";
@@ -11796,10 +11807,14 @@
           body: JSON.stringify({
             name: (nameInput.value || "").trim() || "我的直播源",
             url,
+            userAgent,
+            referer,
           }),
         });
         nameInput.value = "";
         urlInput.value = "";
+        if (uaInput) uaInput.value = "";
+        if (refInput) refInput.value = "";
         webIptvState.sources = Array.isArray(res.sources) ? res.sources : [];
         webIptvState.activeId = res.activeId || res.source?.id || "";
         webIptvState.loaded = true;

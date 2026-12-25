@@ -263,6 +263,8 @@ struct IptvSourceManagerSheet: View {
 
     @State private var nameInput: String = ""
     @State private var urlInput: String = ""
+    @State private var uaInput: String = ""
+    @State private var refererInput: String = ""
     @State private var epgInput: String = ""
     @State private var editingId: String? = nil
     @State private var hintText: String? = nil
@@ -279,6 +281,8 @@ struct IptvSourceManagerSheet: View {
 
                         TextField("直播源名称（例如：央视卫视）", text: $nameInput)
                         TextField("订阅地址（http:// 或 https://）", text: $urlInput)
+                        TextField("自定义 User-Agent（可选，防盗链源按需填写）", text: $uaInput)
+                        TextField("自定义 Referer（可选，如 https://www.yangshipin.cn/）", text: $refererInput)
                         TextField("EPG 节目单地址（XMLTV / .xml.gz，可选）", text: $epgInput)
 
                         HStack(spacing: 16) {
@@ -293,6 +297,8 @@ struct IptvSourceManagerSheet: View {
                                     editingId = nil
                                     nameInput = ""
                                     urlInput = ""
+                                    uaInput = ""
+                                    refererInput = ""
                                 }
                                 .buttonStyle(GlassActionButtonStyle())
                             }
@@ -340,6 +346,19 @@ struct IptvSourceManagerSheet: View {
                                             .font(.system(size: 18))
                                             .foregroundStyle(AppTheme.textMuted)
                                             .lineLimit(1)
+                                        if !src.userAgent.isEmpty || !src.referer.isEmpty {
+                                            Text(
+                                                [
+                                                    src.userAgent.isEmpty ? nil : "UA: \(src.userAgent)",
+                                                    src.referer.isEmpty ? nil : "Ref: \(src.referer)"
+                                                ]
+                                                .compactMap { $0 }
+                                                .joined(separator: " · ")
+                                            )
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(AppTheme.accent)
+                                            .lineLimit(1)
+                                        }
                                     }
                                     Spacer()
                                     Button("使用") {
@@ -351,6 +370,8 @@ struct IptvSourceManagerSheet: View {
                                         editingId = src.id
                                         nameInput = src.name
                                         urlInput = src.url
+                                        uaInput = src.userAgent
+                                        refererInput = src.referer
                                     }
                                     .buttonStyle(FilterPillButtonStyle(selected: false))
 
@@ -378,6 +399,14 @@ struct IptvSourceManagerSheet: View {
     private func saveSource() async {
         let url = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ua = uaInput
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let referer = refererInput
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let epg = epgInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if !epg.isEmpty {
             store.setIptvEpgUrl(epg)
@@ -396,10 +425,10 @@ struct IptvSourceManagerSheet: View {
         isBusy = true
         defer { isBusy = false }
 
-        store.addOrUpdateLocalIptv(id: editingId, name: name, url: url)
+        store.addOrUpdateLocalIptv(id: editingId, name: name, url: url, userAgent: ua, referer: referer)
         if store.isLoggedIn {
             do {
-                let cloud = try await ApiClient.shared.saveIptvSource(id: editingId, name: name, url: url, epgUrl: epg)
+                let cloud = try await ApiClient.shared.saveIptvSource(id: editingId, name: name, url: url, userAgent: ua, referer: referer, epgUrl: epg)
                 store.applyIptvSources(cloud.sources, activeId: cloud.activeId, epgUrl: cloud.epgUrl)
                 hintText = "已保存并同步至账号云端"
             } catch {
@@ -411,6 +440,8 @@ struct IptvSourceManagerSheet: View {
         editingId = nil
         nameInput = ""
         urlInput = ""
+        uaInput = ""
+        refererInput = ""
         onChanged()
     }
 

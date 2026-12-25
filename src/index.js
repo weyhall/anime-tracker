@@ -145,7 +145,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261223-1";
+const ASSET_VER = "20261225-1";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1437,6 +1437,18 @@ async function handleRequest(request, env, ctx) {
         const urlCheck = validateExternalHttpUrl(body.url);
         if (!urlCheck.ok) return jsonResponse({ error: urlCheck.error }, 400);
         const name = sanitizeText(body.name || "自定义直播源", 40) || "自定义直播源";
+        const hasUa = typeof body.userAgent === "string";
+        const cleanUa = hasUa ? body.userAgent.replace(/[\r\n]+/g, " ").trim().slice(0, 240) : "";
+        const hasRef = typeof body.referer === "string";
+        let cleanRef = "";
+        if (hasRef) {
+          const refRaw = body.referer.replace(/[\r\n]+/g, "").trim().slice(0, 500);
+          if (refRaw) {
+            const refCheck = validateExternalHttpUrl(refRaw);
+            if (!refCheck.ok) return jsonResponse({ error: `无效的 Referer 地址：${refCheck.error}` }, 400);
+            cleanRef = refCheck.url;
+          }
+        }
         const cur = await readUserIptvSources(env, user.uid);
         const nextList = [...cur.sources];
         const reqId = typeof body.id === "string" ? body.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) : "";
@@ -1445,20 +1457,36 @@ async function handleRequest(request, env, ctx) {
         if (reqId) {
           const idx = nextList.findIndex((s) => s.id === reqId);
           if (idx >= 0) {
-            nextList[idx] = { ...nextList[idx], name, url: urlCheck.url, enabled };
+            nextList[idx] = {
+              ...nextList[idx],
+              name,
+              url: urlCheck.url,
+              userAgent: hasUa ? cleanUa : (nextList[idx].userAgent || ""),
+              referer: hasRef ? cleanRef : (nextList[idx].referer || ""),
+              enabled,
+            };
             savedSource = nextList[idx];
           }
         }
         if (!savedSource) {
           const dupIdx = nextList.findIndex((s) => s.url.toLowerCase() === urlCheck.url.toLowerCase());
           if (dupIdx >= 0) {
-            nextList[dupIdx] = { ...nextList[dupIdx], name, url: urlCheck.url, enabled };
+            nextList[dupIdx] = {
+              ...nextList[dupIdx],
+              name,
+              url: urlCheck.url,
+              userAgent: hasUa ? cleanUa : (nextList[dupIdx].userAgent || ""),
+              referer: hasRef ? cleanRef : (nextList[dupIdx].referer || ""),
+              enabled,
+            };
             savedSource = nextList[dupIdx];
           } else {
             savedSource = {
               id: reqId || randomHexToken(4),
               name,
               url: urlCheck.url,
+              userAgent: cleanUa,
+              referer: cleanRef,
               enabled,
               createdAt: new Date().toISOString(),
             };
@@ -1499,10 +1527,19 @@ async function handleRequest(request, env, ctx) {
             if (!urlCheck.ok) {
               return jsonResponse({ error: `无效的直播源地址 (${String(item.url || "")})：${urlCheck.error}` }, 400);
             }
+            const itemUa = typeof item.userAgent === "string"
+              ? item.userAgent.replace(/[\r\n]+/g, " ").trim().slice(0, 240)
+              : "";
+            const itemRefRaw = typeof item.referer === "string"
+              ? item.referer.replace(/[\r\n]+/g, "").trim().slice(0, 500)
+              : "";
+            const itemRef = itemRefRaw && /^https?:\/\//i.test(itemRefRaw) ? itemRefRaw : "";
             validated.push({
               id: typeof item.id === "string" ? item.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) : "",
               name: sanitizeText(item.name || "自定义直播源", 40) || "自定义直播源",
               url: urlCheck.url,
+              userAgent: itemUa,
+              referer: itemRef,
               enabled: item.enabled !== false,
               createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
             });
@@ -1554,10 +1591,26 @@ async function handleRequest(request, env, ctx) {
             if (!urlCheck.ok) return jsonResponse({ error: urlCheck.error }, 400);
             nextUrl = urlCheck.url;
           }
+          const nextUa = typeof body.userAgent === "string"
+            ? body.userAgent.replace(/[\r\n]+/g, " ").trim().slice(0, 240)
+            : (prev.userAgent || "");
+          let nextRef = prev.referer || "";
+          if (typeof body.referer === "string") {
+            const refRaw = body.referer.replace(/[\r\n]+/g, "").trim().slice(0, 500);
+            if (refRaw) {
+              const refCheck = validateExternalHttpUrl(refRaw);
+              if (!refCheck.ok) return jsonResponse({ error: `无效的 Referer 地址：${refCheck.error}` }, 400);
+              nextRef = refCheck.url;
+            } else {
+              nextRef = "";
+            }
+          }
           nextList[idx] = {
             ...prev,
             name: typeof body.name === "string" && body.name.trim() ? sanitizeText(body.name, 40) : prev.name,
             url: nextUrl,
+            userAgent: nextUa,
+            referer: nextRef,
             enabled: typeof body.enabled === "boolean" ? body.enabled : prev.enabled,
           };
           const activeId = body.setActive ? srcId : cur.activeId;
@@ -1579,12 +1632,21 @@ async function handleRequest(request, env, ctx) {
         if (!urlCheck.ok) {
           return jsonResponse({ error: urlCheck.error }, 400);
         }
+        const rawUa = (url.searchParams.get("ua") || "").replace(/[\r\n]+/g, " ").trim().slice(0, 240);
+        const rawRef = (url.searchParams.get("referer") || "").replace(/[\r\n]+/g, "").trim().slice(0, 500);
+        const reqHeaders = {
+          "User-Agent": rawUa || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          Accept: "text/plain, application/vnd.apple.mpegurl, audio/x-mpegurl, */*",
+        };
+        if (rawRef && /^https?:\/\//i.test(rawRef)) {
+          const refCheck = validateExternalHttpUrl(rawRef);
+          if (refCheck.ok) {
+            reqHeaders.Referer = refCheck.url;
+          }
+        }
         try {
           const res = await fetch(urlCheck.url, {
-            headers: {
-              "User-Agent": "YunzhongTV/1.6",
-              Accept: "text/plain, application/vnd.apple.mpegurl, audio/x-mpegurl, */*",
-            },
+            headers: reqHeaders,
             signal: AbortSignal.timeout(15000),
           });
           if (!res.ok) {

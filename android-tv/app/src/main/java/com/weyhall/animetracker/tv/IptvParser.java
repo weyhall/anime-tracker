@@ -24,20 +24,30 @@ public final class IptvParser {
     }
 
     public static List<IptvModels.IptvChannel> parse(String rawContent) {
-        return parseWithMeta(rawContent).channels;
+        return parseWithMeta(rawContent, "", "").channels;
+    }
+
+    public static List<IptvModels.IptvChannel> parse(String rawContent, String defaultUa, String defaultReferer) {
+        return parseWithMeta(rawContent, defaultUa, defaultReferer).channels;
     }
 
     public static ParseResult parseWithMeta(String rawContent) {
+        return parseWithMeta(rawContent, "", "");
+    }
+
+    public static ParseResult parseWithMeta(String rawContent, String defaultUa, String defaultReferer) {
         if (rawContent == null || rawContent.trim().isEmpty()) {
-            return new ParseResult(new ArrayList<>(), "");
+            return new ParseResult(new ArrayList<IptvModels.IptvChannel>(), "");
         }
         String text = rawContent;
         if (text.startsWith("\uFEFF")) {
             text = text.substring(1);
         }
         String[] lines = text.split("\\r?\\n");
-        Map<String, IptvModels.IptvChannel> merged = new LinkedHashMap<>();
+        Map<String, IptvModels.IptvChannel> merged = new LinkedHashMap<String, IptvModels.IptvChannel>();
         String[] epgHolder = new String[]{""};
+        String cleanDefUa = cleanHeaderValue(defaultUa);
+        String cleanDefRef = cleanHeaderValue(defaultReferer);
 
         boolean hasExtM3u = false;
         for (int i = 0; i < Math.min(lines.length, 30); i++) {
@@ -49,21 +59,59 @@ public final class IptvParser {
         }
 
         if (hasExtM3u) {
-            parseM3uLines(lines, merged, epgHolder);
+            parseM3uLines(lines, merged, epgHolder, cleanDefUa, cleanDefRef);
         } else {
-            parseTxtLines(lines, merged);
+            parseTxtLines(lines, merged, cleanDefUa, cleanDefRef);
         }
 
-        return new ParseResult(new ArrayList<>(merged.values()), epgHolder[0]);
+        return new ParseResult(new ArrayList<IptvModels.IptvChannel>(merged.values()), epgHolder[0]);
     }
 
-    private static void parseM3uLines(String[] lines, Map<String, IptvModels.IptvChannel> merged, String[] epgHolder) {
+    private static String cleanHeaderValue(String raw) {
+        if (raw == null) return "";
+        return raw.replace('\r', ' ').replace('\n', ' ').trim();
+    }
+
+    private static String decodePercentSafe(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        try {
+            return cleanHeaderValue(java.net.URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8"));
+        } catch (Exception ignored) {
+            return cleanHeaderValue(raw);
+        }
+    }
+
+    private static void parseHeaderPairs(String raw, String[] outUaRef) {
+        if (raw == null || raw.isEmpty()) return;
+        for (String kv : raw.split("&")) {
+            int eq = kv.indexOf('=');
+            if (eq <= 0) continue;
+            String k = kv.substring(0, eq).trim().toLowerCase();
+            String v = decodePercentSafe(kv.substring(eq + 1));
+            if (v.isEmpty()) continue;
+            if ("user-agent".equals(k) || "http-user-agent".equals(k)) {
+                outUaRef[0] = v;
+            } else if ("referer".equals(k) || "referrer".equals(k) || "http-referer".equals(k) || "http-referrer".equals(k)) {
+                outUaRef[1] = v;
+            }
+        }
+    }
+
+    private static void parseM3uLines(
+            String[] lines,
+            Map<String, IptvModels.IptvChannel> merged,
+            String[] epgHolder,
+            String defaultUa,
+            String defaultRef
+    ) {
         String pendingTitle = "";
         String pendingGroup = "默认频道";
         String pendingLogo = "";
         String pendingTvgId = "";
-        String pendingUa = "";
-        String pendingReferer = "";
+        String pendingAttrUa = "";
+        String pendingAttrRef = "";
+        String pendingOptUa = "";
+        String pendingOptRef = "";
 
         for (String rawLine : lines) {
             if (rawLine == null) continue;
@@ -93,6 +141,10 @@ public final class IptvParser {
                 pendingGroup = "默认频道";
                 pendingLogo = "";
                 pendingTvgId = "";
+                pendingAttrUa = "";
+                pendingAttrRef = "";
+                pendingOptUa = "";
+                pendingOptRef = "";
 
                 int commaIdx = findExtinfComma(line);
                 String attrsPart = commaIdx >= 0 ? line.substring(0, commaIdx) : line;
@@ -112,6 +164,10 @@ public final class IptvParser {
                         pendingTvgId = v;
                     } else if ("tvg-name".equals(k) && !v.isEmpty()) {
                         tvgName = v;
+                    } else if (("http-user-agent".equals(k) || "user-agent".equals(k)) && !v.isEmpty()) {
+                        pendingAttrUa = cleanHeaderValue(v);
+                    } else if (("http-referrer".equals(k) || "http-referer".equals(k) || "referrer".equals(k) || "referer".equals(k)) && !v.isEmpty()) {
+                        pendingAttrRef = cleanHeaderValue(v);
                     }
                 }
                 if (pendingTitle.isEmpty() && !tvgName.isEmpty()) {
@@ -131,9 +187,25 @@ public final class IptvParser {
                 int eq = opt.indexOf('=');
                 if (eq > 0) {
                     String ok = opt.substring(0, eq).trim().toLowerCase();
-                    String ov = opt.substring(eq + 1).trim();
-                    if ("http-user-agent".equals(ok)) pendingUa = ov;
-                    else if ("http-referrer".equals(ok) || "http-referer".equals(ok)) pendingReferer = ov;
+                    String ov = cleanHeaderValue(opt.substring(eq + 1));
+                    if ("http-user-agent".equals(ok) || "user-agent".equals(ok)) pendingOptUa = ov;
+                    else if ("http-referrer".equals(ok) || "http-referer".equals(ok) || "referer".equals(ok) || "referrer".equals(ok)) pendingOptRef = ov;
+                }
+                continue;
+            }
+
+            if (line.startsWith("#KODIPROP:")) {
+                String prop = line.substring(10).trim();
+                int eq = prop.indexOf('=');
+                if (eq > 0) {
+                    String pk = prop.substring(0, eq).trim().toLowerCase();
+                    String pv = prop.substring(eq + 1).trim();
+                    if ("inputstream.adaptive.stream_headers".equals(pk) && !pv.isEmpty()) {
+                        String[] pair = new String[]{pendingOptUa, pendingOptRef};
+                        parseHeaderPairs(pv, pair);
+                        pendingOptUa = pair[0];
+                        pendingOptRef = pair[1];
+                    }
                 }
                 continue;
             }
@@ -142,29 +214,44 @@ public final class IptvParser {
 
             if (isStreamUrl(line)) {
                 String name = pendingTitle.isEmpty() ? extractFallbackName(line) : pendingTitle;
-                addChannelUrl(merged, name, pendingGroup, pendingLogo, pendingTvgId, line, pendingUa, pendingReferer);
+                String baseUa = !pendingOptUa.isEmpty() ? pendingOptUa : (!pendingAttrUa.isEmpty() ? pendingAttrUa : defaultUa);
+                String baseRef = !pendingOptRef.isEmpty() ? pendingOptRef : (!pendingAttrRef.isEmpty() ? pendingAttrRef : defaultRef);
+                addChannelUrl(merged, name, pendingGroup, pendingLogo, pendingTvgId, line, baseUa, baseRef);
                 pendingTitle = "";
                 pendingTvgId = "";
-                pendingUa = "";
-                pendingReferer = "";
+                pendingAttrUa = "";
+                pendingAttrRef = "";
+                pendingOptUa = "";
+                pendingOptRef = "";
             } else if (line.contains(",#genre#") || line.contains(",")) {
                 // Fallback if a playlist mixes TXT lines
-                parseTxtSingleLine(line, new String[]{pendingGroup}, merged);
+                parseTxtSingleLine(line, new String[]{pendingGroup}, merged, defaultUa, defaultRef);
             }
         }
     }
 
-    private static void parseTxtLines(String[] lines, Map<String, IptvModels.IptvChannel> merged) {
+    private static void parseTxtLines(
+            String[] lines,
+            Map<String, IptvModels.IptvChannel> merged,
+            String defaultUa,
+            String defaultRef
+    ) {
         String[] currentGroup = new String[]{"默认频道"};
         for (String rawLine : lines) {
             if (rawLine == null) continue;
             String line = rawLine.trim();
             if (line.isEmpty() || line.startsWith("#")) continue;
-            parseTxtSingleLine(line, currentGroup, merged);
+            parseTxtSingleLine(line, currentGroup, merged, defaultUa, defaultRef);
         }
     }
 
-    private static void parseTxtSingleLine(String line, String[] currentGroup, Map<String, IptvModels.IptvChannel> merged) {
+    private static void parseTxtSingleLine(
+            String line,
+            String[] currentGroup,
+            Map<String, IptvModels.IptvChannel> merged,
+            String defaultUa,
+            String defaultRef
+    ) {
         int commaIdx = line.indexOf(',');
         if (commaIdx <= 0) return;
         String left = line.substring(0, commaIdx).trim();
@@ -178,12 +265,22 @@ public final class IptvParser {
         for (String rawUrl : parts) {
             String u = rawUrl.trim();
             if (u.isEmpty()) continue;
-            int dollarIdx = u.indexOf('$');
-            if (dollarIdx > 8 && dollarIdx + 1 < u.length() && u.charAt(dollarIdx + 1) != '{') {
-                u = u.substring(0, dollarIdx).trim();
+            int pipeIdx = u.indexOf('|');
+            if (pipeIdx > 0) {
+                String urlOnly = u.substring(0, pipeIdx);
+                String tail = u.substring(pipeIdx);
+                int dollarIdx = urlOnly.indexOf('$');
+                if (dollarIdx > 8 && dollarIdx + 1 < urlOnly.length() && urlOnly.charAt(dollarIdx + 1) != '{') {
+                    u = urlOnly.substring(0, dollarIdx).trim() + tail;
+                }
+            } else {
+                int dollarIdx = u.indexOf('$');
+                if (dollarIdx > 8 && dollarIdx + 1 < u.length() && u.charAt(dollarIdx + 1) != '{') {
+                    u = u.substring(0, dollarIdx).trim();
+                }
             }
             if (isStreamUrl(u)) {
-                addChannelUrl(merged, left, currentGroup[0], "", "", u, "", "");
+                addChannelUrl(merged, left, currentGroup[0], "", "", u, defaultUa, defaultRef);
             }
         }
     }
@@ -199,22 +296,15 @@ public final class IptvParser {
             String referer
     ) {
         String cleanUrl = rawStreamUrl.trim();
-        String parsedUa = ua;
-        String parsedRef = referer;
+        String[] uaRef = new String[]{cleanHeaderValue(ua), cleanHeaderValue(referer)};
         int pipeIdx = cleanUrl.indexOf('|');
         if (pipeIdx > 0) {
             String headerPart = cleanUrl.substring(pipeIdx + 1);
             cleanUrl = cleanUrl.substring(0, pipeIdx).trim();
-            for (String kv : headerPart.split("&")) {
-                int eq = kv.indexOf('=');
-                if (eq > 0) {
-                    String k = kv.substring(0, eq).trim().toLowerCase();
-                    String v = kv.substring(eq + 1).trim();
-                    if ("user-agent".equals(k) && parsedUa.isEmpty()) parsedUa = v;
-                    else if (("referer".equals(k) || "referrer".equals(k)) && parsedRef.isEmpty()) parsedRef = v;
-                }
-            }
+            parseHeaderPairs(headerPart, uaRef);
         }
+        String parsedUa = uaRef[0];
+        String parsedRef = uaRef[1];
         if (!isStreamUrl(cleanUrl)) return;
 
         String g = (group == null || group.trim().isEmpty()) ? "默认频道" : group.trim();
@@ -229,17 +319,29 @@ public final class IptvParser {
             ch.group = g;
             ch.logo = logo == null ? "" : logo.trim();
             ch.tvgId = tvgId == null ? "" : tvgId.trim();
-            ch.userAgent = parsedUa == null ? "" : parsedUa;
-            ch.referer = parsedRef == null ? "" : parsedRef;
+            ch.userAgent = parsedUa;
+            ch.referer = parsedRef;
             merged.put(key, ch);
         } else {
             if (ch.logo.isEmpty() && logo != null && !logo.trim().isEmpty()) ch.logo = logo.trim();
             if (ch.tvgId.isEmpty() && tvgId != null && !tvgId.trim().isEmpty()) ch.tvgId = tvgId.trim();
-            if (ch.userAgent.isEmpty() && parsedUa != null && !parsedUa.isEmpty()) ch.userAgent = parsedUa;
-            if (ch.referer.isEmpty() && parsedRef != null && !parsedRef.isEmpty()) ch.referer = parsedRef;
+            if (ch.userAgent.isEmpty() && !parsedUa.isEmpty()) ch.userAgent = parsedUa;
+            if (ch.referer.isEmpty() && !parsedRef.isEmpty()) ch.referer = parsedRef;
         }
-        if (!ch.urls.contains(cleanUrl)) {
+        int existingIdx = ch.urls.indexOf(cleanUrl);
+        if (existingIdx < 0) {
             ch.urls.add(cleanUrl);
+            ch.urlUserAgents.add(parsedUa);
+            ch.urlReferers.add(parsedRef);
+        } else {
+            while (ch.urlUserAgents.size() < ch.urls.size()) ch.urlUserAgents.add("");
+            while (ch.urlReferers.size() < ch.urls.size()) ch.urlReferers.add("");
+            if (ch.urlUserAgents.get(existingIdx).isEmpty() && !parsedUa.isEmpty()) {
+                ch.urlUserAgents.set(existingIdx, parsedUa);
+            }
+            if (ch.urlReferers.get(existingIdx).isEmpty() && !parsedRef.isEmpty()) {
+                ch.urlReferers.set(existingIdx, parsedRef);
+            }
         }
     }
 

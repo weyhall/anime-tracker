@@ -1538,9 +1538,16 @@ export function normalizeIptvSourcesPayload(raw) {
     }
     seenIds.add(id);
     const name = sanitizeText(item.name || "自定义直播源", 40) || "自定义直播源";
+    const userAgent = typeof item.userAgent === "string"
+      ? item.userAgent.replace(/[\r\n]+/g, " ").trim().slice(0, 240)
+      : "";
+    const refererRaw = typeof item.referer === "string"
+      ? item.referer.replace(/[\r\n]+/g, "").trim().slice(0, 500)
+      : "";
+    const referer = refererRaw && /^https?:\/\//i.test(refererRaw) ? refererRaw : "";
     const enabled = item.enabled !== false;
     const createdAt = typeof item.createdAt === "string" && item.createdAt ? item.createdAt.slice(0, 40) : new Date().toISOString();
-    sources.push({ id, name, url, enabled, createdAt });
+    sources.push({ id, name, url, userAgent, referer, enabled, createdAt });
     if (sources.length >= 30) break;
   }
   let activeId = typeof obj.activeId === "string" ? obj.activeId.trim() : "";

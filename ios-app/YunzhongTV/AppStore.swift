@@ -312,18 +312,35 @@ final class AppStore: ObservableObject {
         return iptvSources.first
     }
 
-    func addOrUpdateLocalIptv(id: String?, name: String, url: String) {
+    func addOrUpdateLocalIptv(id: String?, name: String, url: String, userAgent: String = "", referer: String = "") {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUa = userAgent
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRef = referer
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         if let id = id, let idx = iptvSources.firstIndex(where: { $0.id == id }) {
             iptvSources[idx].name = trimmedName.isEmpty ? "未命名直播源" : trimmedName
             iptvSources[idx].url = trimmedUrl
+            iptvSources[idx].userAgent = trimmedUa
+            iptvSources[idx].referer = trimmedRef
             iptvSources[idx].updatedAt = now
             activeIptvSourceId = id
         } else {
             let newId = String(UUID().uuidString.prefix(8)).lowercased()
-            let src = IptvSource(id: newId, name: trimmedName.isEmpty ? "自定义直播源" : trimmedName, url: trimmedUrl, updatedAt: now)
+            let src = IptvSource(
+                id: newId,
+                name: trimmedName.isEmpty ? "自定义直播源" : trimmedName,
+                url: trimmedUrl,
+                userAgent: trimmedUa,
+                referer: trimmedRef,
+                updatedAt: now
+            )
             iptvSources.append(src)
             activeIptvSourceId = newId
         }
@@ -357,10 +374,15 @@ final class AppStore: ObservableObject {
     }
 
     func loadPlaylist(for source: IptvSource, forceRefresh: Bool) async throws -> [IptvChannel] {
-        if !forceRefresh, let cached = playlistCache[source.url], !cached.isEmpty { return cached }
-        let text = try await ApiClient.shared.fetchIptvPlaylistText(url: source.url)
-        let channels = IptvParser.parse(text)
-        playlistCache[source.url] = channels
+        let cacheKey = "\(source.url)|\(source.userAgent)|\(source.referer)"
+        if !forceRefresh, let cached = playlistCache[cacheKey], !cached.isEmpty { return cached }
+        let text = try await ApiClient.shared.fetchIptvPlaylistText(
+            url: source.url,
+            userAgent: source.userAgent,
+            referer: source.referer
+        )
+        let channels = IptvParser.parse(text, defaultUserAgent: source.userAgent, defaultReferer: source.referer)
+        playlistCache[cacheKey] = channels
         return channels
     }
 

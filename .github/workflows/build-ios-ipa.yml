@@ -108,6 +108,10 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 16.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.2.1 IPTV 防盗链请求头支持与播放修复
+            - **完整解析 M3U/TXT 逐线路请求头**：支持 `#EXTVLCOPT`、`#KODIPROP`、`#EXTINF` 行内属性及 URL `|User-Agent=...&Referer=...` 管道参数，播放直播时原样透传给 `AVURLAsset`
+            - **直播源支持自定义 User-Agent / Referer**：管理直播源页面新增可选 `User-Agent` / `Referer` 编辑与云端同步，并移除拉取歌单与播放时的 `YunzhongTV` 自定义 UA 标识，避免触发 `@garysclub` 等防盗链提示视频
+
             ### v3.2.0 多季剧集选季播放
             - **详情页新增「选择季数」横滑栏**：打开《权力的游戏》等多季剧集时自动展示 `第 1 季 / 第 2 季 / 第 3 季 ... / 特别篇`（含各季集数），点击即可一键切换并精准搜源播放对应季数
             - **智能续播定位季数与重名线路区分**：自动根据上次观看记录选中对应季数；同源出现多季结果时线路徽章自动标注季数，避免混淆

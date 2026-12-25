@@ -466,9 +466,11 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
         });
 
         try {
-            Map<String, String> headers = new HashMap<>();
-            if (ch.userAgent != null && !ch.userAgent.isEmpty()) headers.put("User-Agent", ch.userAgent);
-            if (ch.referer != null && !ch.referer.isEmpty()) headers.put("Referer", ch.referer);
+            Map<String, String> headers = new HashMap<String, String>();
+            String lineUa = ch.getUserAgentForLine(currentUrlIdx);
+            String lineRef = ch.getRefererForLine(currentUrlIdx);
+            if (lineUa != null && !lineUa.isEmpty()) headers.put("User-Agent", lineUa);
+            if (lineRef != null && !lineRef.isEmpty()) headers.put("Referer", lineRef);
             if (headers.isEmpty()) {
                 systemPlayer.setDataSource(this, Uri.parse(url));
             } else {
@@ -518,12 +520,14 @@ public class IptvPlayerActivity extends Activity implements SurfaceHolder.Callba
     private void playUrlWithExo(IptvModels.IptvChannel ch, String url, boolean useHls, String flavor) {
         ensureExoPlayer(flavor);
         HttpDataSource.Factory dsFactory = new OkHttp3DataSource.Factory(api.getPlayHttpClient());
-        Map<String, String> headers = new HashMap<>();
-        if (ch.userAgent != null && !ch.userAgent.isEmpty()) {
-            headers.put("User-Agent", ch.userAgent);
+        Map<String, String> headers = new HashMap<String, String>();
+        String lineUa = ch.getUserAgentForLine(currentUrlIdx);
+        String lineRef = ch.getRefererForLine(currentUrlIdx);
+        if (lineUa != null && !lineUa.isEmpty()) {
+            headers.put("User-Agent", lineUa);
         }
-        if (ch.referer != null && !ch.referer.isEmpty()) {
-            headers.put("Referer", ch.referer);
+        if (lineRef != null && !lineRef.isEmpty()) {
+            headers.put("Referer", lineRef);
         }
         if (!headers.isEmpty()) {
             dsFactory.setDefaultRequestProperties(headers);

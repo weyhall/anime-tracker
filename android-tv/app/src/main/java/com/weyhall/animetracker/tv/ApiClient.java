@@ -1068,6 +1068,17 @@ public class ApiClient {
     }
 
     public void saveIptvSource(final String id, final String name, final String url, final Callback<IptvStore.CloudIptvPayload> cb) {
+        saveIptvSource(id, name, url, "", "", cb);
+    }
+
+    public void saveIptvSource(
+            final String id,
+            final String name,
+            final String url,
+            final String userAgent,
+            final String referer,
+            final Callback<IptvStore.CloudIptvPayload> cb
+    ) {
         executor.execute(new Runnable() {
             @Override
             public void run() {
@@ -1076,6 +1087,8 @@ public class ApiClient {
                     if (id != null && !id.isEmpty()) body.put("id", id);
                     body.put("name", name == null ? "" : name);
                     body.put("url", url == null ? "" : url);
+                    body.put("userAgent", userAgent == null ? "" : userAgent);
+                    body.put("referer", referer == null ? "" : referer);
                     JSONObject res = executeJson("POST", "/api/iptv/sources", body);
                     postSuccess(cb, parseCloudIptvPayload(res));
                 } catch (Exception e) {

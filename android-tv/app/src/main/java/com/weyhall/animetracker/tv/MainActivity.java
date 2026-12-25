@@ -1261,9 +1261,13 @@ public class MainActivity extends Activity {
         View view = getLayoutInflater().inflate(R.layout.dialog_iptv_source, null);
         final EditText etName = view.findViewById(R.id.etSourceName);
         final EditText etUrl = view.findViewById(R.id.etSourceUrl);
+        final EditText etUa = view.findViewById(R.id.etSourceUa);
+        final EditText etReferer = view.findViewById(R.id.etSourceReferer);
         if (existing != null) {
             etName.setText(existing.name);
             etUrl.setText(existing.url);
+            if (etUa != null) etUa.setText(existing.userAgent == null ? "" : existing.userAgent);
+            if (etReferer != null) etReferer.setText(existing.referer == null ? "" : existing.referer);
         }
         new AlertDialog.Builder(this)
                 .setTitle(existing == null ? "添加 IPTV 直播源" : "编辑 IPTV 直播源")
@@ -1273,18 +1277,20 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         final String name = etName.getText().toString().trim();
                         final String url = etUrl.getText().toString().trim();
+                        final String ua = etUa != null ? etUa.getText().toString().replace('\r', ' ').replace('\n', ' ').trim() : "";
+                        final String referer = etReferer != null ? etReferer.getText().toString().replace('\r', ' ').replace('\n', ' ').trim() : "";
                         if (url.isEmpty() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
                             Toast.makeText(MainActivity.this, "请输入以 http:// 或 https:// 开头的有效地址", Toast.LENGTH_LONG).show();
                             return;
                         }
                         final String editId = existing != null ? existing.id : null;
-                        iptvStore.addOrUpdateSource(editId, name, url);
+                        iptvStore.addOrUpdateSource(editId, name, url, ua, referer);
                         selectedIptvGroup = "全部";
                         currentNav = NAV_IPTV;
                         buildNavRail();
                         switchGridMode(true);
                         if (api.isLoggedInHint()) {
-                            api.saveIptvSource(editId, name, url, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
+                            api.saveIptvSource(editId, name, url, ua, referer, new ApiClient.Callback<IptvStore.CloudIptvPayload>() {
                                 @Override
                                 public void onSuccess(IptvStore.CloudIptvPayload p) {
                                     iptvStore.applyCloudSources(p.sources, p.activeId, p.epgUrl);
@@ -1762,7 +1768,7 @@ public class MainActivity extends Activity {
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
         btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
         btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-        String verStr = "2.1.0";
+        String verStr = "2.1.1";
         try {
             verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {

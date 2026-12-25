@@ -113,6 +113,10 @@ jobs:
           body: |
             云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
 
+            ### v2.2.1 IPTV 防盗链请求头支持与播放修复
+            - **完整解析 M3U/TXT 逐线路请求头**：支持 `#EXTVLCOPT`、`#KODIPROP`、`#EXTINF` 行内属性及 URL `|User-Agent=...&Referer=...` 管道参数，播放直播时原样透传给 `AVURLAsset`
+            - **直播源支持自定义 User-Agent / Referer**：管理直播源页面新增可选 `User-Agent` / `Referer` 编辑与云端同步，并移除拉取歌单与播放时的 `YunzhongTV` 自定义 UA 标识，避免触发防盗链提示视频
+
             ### v2.2.0 多季剧集选季播放
             - **详情页新增「选择季数」横排焦距栏**：浏览多季剧集时自动展示 `第 1 季 / 第 2 季 / 第 3 季 ... / 特别篇`（含各季集数），遥控器一键切换并精准搜源播放对应季数
             - **智能续播定位季数与重名线路区分**：自动匹配上次观看季数；同源出现多季结果时自动标注季数

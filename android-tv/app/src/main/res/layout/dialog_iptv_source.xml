@@ -40,4 +40,40 @@
         android:singleLine="true"
         android:textColor="@color/tv_text"
         android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="自定义 User-Agent（可选，防盗链源按需填写）"
+        android:textColor="@color/tv_muted"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etSourceUa"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="留空则使用默认播放器请求头"
+        android:inputType="textNoSuggestions"
+        android:singleLine="true"
+        android:textColor="@color/tv_text"
+        android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="自定义 Referer（可选）"
+        android:textColor="@color/tv_muted"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etSourceReferer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="例如：https://www.yangshipin.cn/"
+        android:inputType="textUri"
+        android:singleLine="true"
+        android:textColor="@color/tv_text"
+        android:textSize="14sp" />
 </LinearLayout>
