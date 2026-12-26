@@ -146,7 +146,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261225-2";
+const ASSET_VER = "20261226-1";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1340,10 +1340,23 @@ async function handleRequest(request, env, ctx) {
 
       if (pathname === "/api/skip-times" && method === "GET") {
         const tmdbId = (url.searchParams.get("tmdbId") || "").trim();
+        const title = (url.searchParams.get("title") || "").trim();
+        const originalTitle = (url.searchParams.get("originalTitle") || "").trim();
         const mediaType = (url.searchParams.get("tmdbType") || url.searchParams.get("mediaType") || "tv").trim();
         const season = (url.searchParams.get("season") || "1").trim();
         const episode = (url.searchParams.get("episode") || "1").trim();
-        const data = await fetchTheIntroDbSkipTimes(env, { tmdbId, mediaType, season, episode });
+        const data = await fetchTheIntroDbSkipTimes(env, {
+          tmdbId,
+          title,
+          originalTitle,
+          mediaType,
+          season,
+          episode,
+          resolveTmdbId: async (q, type) => {
+            const list = await searchTmdb(env, q, 5, type);
+            return Number(list?.[0]?.tmdbId || list?.[0]?.id || 0);
+          },
+        });
         return jsonResponse(data, 200, { "Cache-Control": "private, max-age=3600" });
       }
 

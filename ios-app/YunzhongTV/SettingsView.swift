@@ -176,6 +176,10 @@ struct SettingsView: View {
                             Text("\(Int(op * 100))%").tag(op)
                         }
                     }
+                    Toggle("社区精准自动跳片头/尾", isOn: Binding(
+                        get: { store.smartSkipEnabled },
+                        set: { store.setSmartSkipEnabled($0) }
+                    ))
                     Picker("全局跳片头", selection: Binding(
                         get: { store.skipIntroSeconds },
                         set: { store.setSkipIntro($0) }

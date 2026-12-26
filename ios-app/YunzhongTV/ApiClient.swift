@@ -892,13 +892,33 @@ final class ApiClient {
         throw ApiError.message("无法下载或读取该直播源列表")
     }
 
-    func fetchSkipTimes(tmdbId: Int64, mediaType: String, season: Int, episode: Int) async -> [SkipSegment] {
-        guard isLoggedInHint, tmdbId > 0 else { return [] }
+    func fetchSkipTimes(
+        tmdbId: Int64,
+        title: String = "",
+        originalTitle: String = "",
+        mediaType: String,
+        season: Int,
+        episode: Int
+    ) async -> (source: String, segments: [SkipSegment]) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanOrig = originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isLoggedInHint, (tmdbId > 0 || !cleanTitle.isEmpty || !cleanOrig.isEmpty) else {
+            return ("", [])
+        }
         let isMovie = mediaType.lowercased() == "movie"
-        let path = "/api/skip-times?tmdbId=\(tmdbId)&tmdbType=\(isMovie ? "movie" : "tv")&season=\(max(0, season))&episode=\(max(0, episode))"
+        var path = "/api/skip-times?tmdbId=\(max(0, tmdbId))&tmdbType=\(isMovie ? "movie" : "tv")&season=\(max(0, season))&episode=\(max(0, episode))"
+        if !cleanTitle.isEmpty {
+            path += "&title=\(urlEncode(cleanTitle))"
+        }
+        if !cleanOrig.isEmpty {
+            path += "&originalTitle=\(urlEncode(cleanOrig))"
+        }
         guard let res = try? await executeJSON(method: "GET", path: path),
-              let arr = res["segments"] as? [[String: Any]] else { return [] }
-        return arr.compactMap { SkipSegment.fromDict($0) }
+              let arr = res["segments"] as? [[String: Any]] else {
+            return ("", [])
+        }
+        let src = (res["source"] as? String) ?? ""
+        return (src, arr.compactMap { SkipSegment.fromDict($0) })
     }
 
     func fetchIptvEpg(epgUrl: String) async -> [String: [EpgProgram]] {

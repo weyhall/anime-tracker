@@ -544,7 +544,7 @@ export async function fetchAndParseEpg(env, epgUrl) {
   return parsed;
 }
 
-/* ---------------- 3b. TheIntroDB Skip Times ---------------- */
+/* ---------------- 3b. TheIntroDB + AniSkip Precise Skip Times ---------------- */
 
 const INTRODB_SEGMENT_LABELS = {
   recap: "前情提要",
@@ -553,16 +553,123 @@ const INTRODB_SEGMENT_LABELS = {
   preview: "预告",
 };
 
-export async function fetchTheIntroDbSkipTimes(env, { tmdbId, mediaType, season, episode } = {}) {
-  const idNum = parseInt(tmdbId, 10);
-  if (!Number.isFinite(idNum) || idNum <= 0) {
-    return { found: false, segments: [] };
-  }
-  const isMovie = String(mediaType || "").toLowerCase() === "movie";
-  const s = isMovie ? 0 : Math.max(0, parseInt(season, 10) || 1);
-  const e = isMovie ? 0 : Math.max(1, parseInt(episode, 10) || 1);
-  const cacheKey = `introdb_v1:${idNum}:${isMovie ? "movie" : "tv"}:${s}:${e}`;
+const ANISKIP_TYPE_MAP = {
+  op: { type: "intro", label: "片头" },
+  ed: { type: "credits", label: "片尾" },
+  recap: { type: "recap", label: "前情提要" },
+};
 
+export function stripSeasonSuffixForLookup(rawTitle) {
+  let s = String(rawTitle || "").trim();
+  if (!s) return "";
+  s = s
+    .replace(/\s*(?:第[一二三四五六七八九十百\d]+[季部期篇]|Season\s*\d+|S\d{1,2}|\d+(?:st|nd|rd|th)\s+Season|Part\s*\d+|Cour\s*\d+)(?:\s*[-–—~～].*)?$/i, "")
+    .trim();
+  return s || String(rawTitle || "").trim();
+}
+
+async function resolveTmdbIdWithCache(env, { title, originalTitle, mediaType, resolveTmdbId }) {
+  if (typeof resolveTmdbId !== "function") return 0;
+  const kind = String(mediaType || "").toLowerCase() === "movie" ? "movie" : "tv";
+  const candidates = [];
+  const t1 = stripSeasonSuffixForLookup(title);
+  const t2 = stripSeasonSuffixForLookup(originalTitle);
+  if (t1) candidates.push(t1);
+  if (t2 && t2.toLowerCase() !== t1.toLowerCase()) candidates.push(t2);
+  if (candidates.length === 0) return 0;
+
+  for (const q of candidates) {
+    const cacheKey = `tmdb_resolve_v1:${kind}:${fnv1aHex(q.toLowerCase())}`;
+    if (env?.ANIME_KV) {
+      try {
+        const hit = await env.ANIME_KV.get(cacheKey, "json");
+        if (hit && typeof hit.id === "number") {
+          if (hit.id > 0) return hit.id;
+          continue;
+        }
+      } catch {}
+    }
+    try {
+      const id = Number(await resolveTmdbId(q, kind)) || 0;
+      if (env?.ANIME_KV) {
+        await env.ANIME_KV.put(cacheKey, JSON.stringify({ id: id > 0 ? Math.round(id) : 0 }), {
+          expirationTtl: id > 0 ? 7 * 86400 : 6 * 3600,
+        }).catch(() => {});
+      }
+      if (id > 0) return Math.round(id);
+    } catch {}
+  }
+  return 0;
+}
+
+function normalizeTextForMatch(s) {
+  return String(s || "").toLowerCase().replace(/[\s\-_:：·•、。，,！？!?"'「」『』（）()]+/g, "");
+}
+
+async function resolveMalIdWithCache(env, title, originalTitle) {
+  const candidates = [];
+  const orig = stripSeasonSuffixForLookup(originalTitle);
+  const zh = stripSeasonSuffixForLookup(title);
+  if (orig) candidates.push(orig);
+  if (zh && zh.toLowerCase() !== orig.toLowerCase()) candidates.push(zh);
+  if (candidates.length === 0) return 0;
+
+  for (const q of candidates) {
+    const cacheKey = `mal_resolve_v1:${fnv1aHex(q.toLowerCase())}`;
+    if (env?.ANIME_KV) {
+      try {
+        const hit = await env.ANIME_KV.get(cacheKey, "json");
+        if (hit && typeof hit.malId === "number") {
+          if (hit.malId > 0) return hit.malId;
+          continue;
+        }
+      } catch {}
+    }
+    try {
+      const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(q)}&limit=5`, {
+        headers: { Accept: "application/json", "User-Agent": "YunzhongTV/2.0" },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const list = Array.isArray(json?.data) ? json.data : [];
+      const normQ = normalizeTextForMatch(q);
+      let picked = 0;
+      for (const item of list) {
+        const malId = parseInt(item?.mal_id, 10);
+        if (!Number.isFinite(malId) || malId <= 0) continue;
+        const names = [
+          item?.title,
+          item?.title_japanese,
+          item?.title_english,
+          ...(Array.isArray(item?.title_synonyms) ? item.title_synonyms : []),
+        ].filter(Boolean);
+        if (names.some((n) => normalizeTextForMatch(n) === normQ)) {
+          picked = malId;
+          break;
+        }
+      }
+      if (!picked && list.length > 0) {
+        const firstId = parseInt(list[0]?.mal_id, 10);
+        if (Number.isFinite(firstId) && firstId > 0) picked = firstId;
+      }
+      if (env?.ANIME_KV) {
+        await env.ANIME_KV.put(cacheKey, JSON.stringify({ malId: picked }), {
+          expirationTtl: picked > 0 ? 7 * 86400 : 6 * 3600,
+        }).catch(() => {});
+      }
+      if (picked > 0) return picked;
+    } catch {}
+  }
+  return 0;
+}
+
+async function fetchAniSkipSegments(env, { title, originalTitle, episode, tmdbId, season }) {
+  const e = Math.max(1, parseInt(episode, 10) || 1);
+  const malId = await resolveMalIdWithCache(env, title, originalTitle);
+  if (!malId) return { found: false, source: "aniskip", tmdbId, malId: 0, season, episode: e, segments: [] };
+
+  const cacheKey = `aniskip_v1:${malId}:${e}`;
   if (env?.ANIME_KV) {
     try {
       const hit = await env.ANIME_KV.get(cacheKey, "json");
@@ -570,49 +677,39 @@ export async function fetchTheIntroDbSkipTimes(env, { tmdbId, mediaType, season,
     } catch {}
   }
 
-  const query = isMovie
-    ? `tmdb_id=${idNum}`
-    : `tmdb_id=${idNum}&season=${s}&episode=${e}`;
-  const apiUrl = `https://api.theintrodb.org/v4/media?${query}`;
+  const url = `https://api.aniskip.com/v2/skip-times/${malId}/${e}?types=op&types=ed&types=recap&episodeLength=0`;
   try {
-    const res = await fetch(apiUrl, {
+    const res = await fetch(url, {
       headers: { Accept: "application/json", "User-Agent": "YunzhongTV/2.0" },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(4500),
     });
-    if (res.status === 404) {
-      const miss = { found: false, source: "theintrodb", tmdbId: idNum, season: s, episode: e, segments: [] };
+    if (!res.ok) {
+      const miss = { found: false, source: "aniskip", tmdbId, malId, season, episode: e, segments: [] };
       if (env?.ANIME_KV) {
         await env.ANIME_KV.put(cacheKey, JSON.stringify(miss), { expirationTtl: 3600 }).catch(() => {});
       }
       return miss;
     }
-    if (!res.ok) {
-      return { found: false, segments: [] };
-    }
     const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
     const segments = [];
-    for (const type of ["recap", "intro", "credits", "preview"]) {
-      const arr = Array.isArray(data?.[type]) ? data[type] : [];
-      for (const item of arr) {
-        const startMs = Number(item?.start_ms);
-        if (!Number.isFinite(startMs) || startMs < 0) continue;
-        const startSec = Number((startMs / 1000).toFixed(3));
-        const hasEnd = item?.end_ms != null && Number.isFinite(Number(item.end_ms)) && Number(item.end_ms) > startMs;
-        const endSec = hasEnd ? Number((Number(item.end_ms) / 1000).toFixed(3)) : null;
-        segments.push({
-          type,
-          label: INTRODB_SEGMENT_LABELS[type] || type,
-          startSec,
-          endSec,
-        });
-      }
+    for (const item of results) {
+      const mapped = ANISKIP_TYPE_MAP[String(item?.skipType || "").toLowerCase()];
+      if (!mapped) continue;
+      const startSecRaw = Number(item?.interval?.startTime);
+      const endSecRaw = Number(item?.interval?.endTime);
+      if (!Number.isFinite(startSecRaw) || startSecRaw < 0) continue;
+      const startSec = Number(startSecRaw.toFixed(3));
+      const endSec = Number.isFinite(endSecRaw) && endSecRaw > startSec ? Number(endSecRaw.toFixed(3)) : null;
+      segments.push({ type: mapped.type, label: mapped.label, startSec, endSec });
     }
     segments.sort((a, b) => a.startSec - b.startSec);
     const payload = {
       found: segments.length > 0,
-      source: "theintrodb",
-      tmdbId: idNum,
-      season: s,
+      source: "aniskip",
+      tmdbId,
+      malId,
+      season,
       episode: e,
       segments,
     };
@@ -623,8 +720,124 @@ export async function fetchTheIntroDbSkipTimes(env, { tmdbId, mediaType, season,
     }
     return payload;
   } catch {
-    return { found: false, segments: [] };
+    return { found: false, source: "aniskip", tmdbId, malId, season, episode: e, segments: [] };
   }
+}
+
+export async function fetchTheIntroDbSkipTimes(
+  env,
+  { tmdbId, title = "", originalTitle = "", mediaType, season, episode, resolveTmdbId } = {}
+) {
+  const isMovie = String(mediaType || "").toLowerCase() === "movie";
+  const s = isMovie ? 0 : Math.max(0, parseInt(season, 10) || 1);
+  const e = isMovie ? 0 : Math.max(1, parseInt(episode, 10) || 1);
+  const cleanTitle = String(title || "").trim();
+  const cleanOrig = String(originalTitle || "").trim();
+
+  let idNum = parseInt(tmdbId, 10);
+  if (!Number.isFinite(idNum) || idNum <= 0) {
+    idNum = 0;
+  }
+  if (idNum <= 0 && (cleanTitle || cleanOrig) && typeof resolveTmdbId === "function") {
+    idNum = await resolveTmdbIdWithCache(env, {
+      title: cleanTitle,
+      originalTitle: cleanOrig,
+      mediaType: isMovie ? "movie" : "tv",
+      resolveTmdbId,
+    });
+  }
+
+  let introDbResult = { found: false, source: "theintrodb", tmdbId: idNum, season: s, episode: e, segments: [] };
+
+  if (idNum > 0) {
+    const cacheKey = `introdb_v2:${idNum}:${isMovie ? "movie" : "tv"}:${s}:${e}`;
+    let cacheHit = null;
+    if (env?.ANIME_KV) {
+      try {
+        const hit = await env.ANIME_KV.get(cacheKey, "json");
+        if (hit && Array.isArray(hit.segments)) cacheHit = hit;
+      } catch {}
+    }
+
+    if (cacheHit) {
+      introDbResult = cacheHit;
+    } else {
+      const query = isMovie ? `tmdb_id=${idNum}` : `tmdb_id=${idNum}&season=${s}&episode=${e}`;
+      const apiUrl = `https://api.theintrodb.org/v4/media?${query}`;
+      try {
+        const res = await fetch(apiUrl, {
+          headers: { Accept: "application/json", "User-Agent": "YunzhongTV/2.0" },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (res.status === 404) {
+          const miss = { found: false, source: "theintrodb", tmdbId: idNum, season: s, episode: e, segments: [] };
+          if (env?.ANIME_KV) {
+            await env.ANIME_KV.put(cacheKey, JSON.stringify(miss), { expirationTtl: 3600 }).catch(() => {});
+          }
+          introDbResult = miss;
+        } else if (res.ok) {
+          const data = await res.json();
+          const segments = [];
+          for (const type of ["recap", "intro", "credits", "preview"]) {
+            const arr = Array.isArray(data?.[type]) ? data[type] : [];
+            for (const item of arr) {
+              const hasStart = item?.start_ms != null && Number.isFinite(Number(item.start_ms));
+              const hasEnd = item?.end_ms != null && Number.isFinite(Number(item.end_ms));
+              if (!hasStart && !hasEnd) continue;
+              const startMs = hasStart ? Number(item.start_ms) : 0;
+              if (!Number.isFinite(startMs) || startMs < 0) continue;
+              const startSec = Number((startMs / 1000).toFixed(3));
+              const endSec = hasEnd && Number(item.end_ms) > startMs
+                ? Number((Number(item.end_ms) / 1000).toFixed(3))
+                : null;
+              if (!hasStart && endSec == null) continue;
+              segments.push({
+                type,
+                label: INTRODB_SEGMENT_LABELS[type] || type,
+                startSec,
+                endSec,
+              });
+            }
+          }
+          segments.sort((a, b) => a.startSec - b.startSec);
+          const payload = {
+            found: segments.length > 0,
+            source: "theintrodb",
+            tmdbId: idNum,
+            season: s,
+            episode: e,
+            segments,
+          };
+          if (env?.ANIME_KV) {
+            await env.ANIME_KV.put(cacheKey, JSON.stringify(payload), {
+              expirationTtl: segments.length > 0 ? 86400 : 3600,
+            }).catch(() => {});
+          }
+          introDbResult = payload;
+        }
+      } catch {}
+    }
+  }
+
+  if (introDbResult.segments.length > 0) {
+    return introDbResult;
+  }
+
+  // AniSkip fallback for anime/TV when TheIntroDB has no segments
+  if (!isMovie && (cleanTitle || cleanOrig)) {
+    const aniSkip = await fetchAniSkipSegments(env, {
+      title: cleanTitle,
+      originalTitle: cleanOrig,
+      episode: e,
+      tmdbId: idNum,
+      season: s,
+    });
+    if (aniSkip.segments.length > 0) {
+      return aniSkip;
+    }
+  }
+
+  return introDbResult;
 }
 
 /* ---------------- 4. TV Device Pairing & Push-to-TV ---------------- */

@@ -11,6 +11,8 @@ final class OrientationState: ObservableObject {
     /// (e.g. Control Center Portrait Orientation Lock on iPhone or iOS scene quirk).
     /// Immediately resets to false the moment hardware landscape activates or user exits.
     @Published var softLandscapeActive: Bool = false
+    /// Records the last requestGeometryUpdate error for stream diagnostics visibility.
+    @Published var lastGeometryError: String = ""
 }
 
 // MARK: - Recursive Orientation Manager
@@ -19,6 +21,7 @@ enum OrientationManager {
     static var mask: UIInterfaceOrientationMask = UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
     static var preferredPresentationOrientation: UIInterfaceOrientation = .portrait
     private static var fallbackCheckWorkItem: DispatchWorkItem?
+    private static var retryWorkItem: DispatchWorkItem?
 
     static func activeWindowScene() -> UIWindowScene? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -37,6 +40,7 @@ enum OrientationManager {
         visited.insert(id)
 
         vc.setNeedsUpdateOfSupportedInterfaceOrientations()
+        vc.setNeedsStatusBarAppearanceUpdate()
         for child in vc.children {
             notifyAllViewControllers(from: child, visited: &visited)
         }
@@ -63,9 +67,15 @@ enum OrientationManager {
         }
     }
 
-    static func prepareForLandscapePresentation() {
+    private static func cancelPendingChecks() {
         fallbackCheckWorkItem?.cancel()
         fallbackCheckWorkItem = nil
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
+    }
+
+    static func prepareForLandscapePresentation() {
+        cancelPendingChecks()
         mask = [.landscapeLeft, .landscapeRight]
         preferredPresentationOrientation = .landscapeRight
         refreshAllOrientationMasks(in: activeWindowScene())
@@ -77,8 +87,7 @@ enum OrientationManager {
         allowSoftFallback: Bool = false,
         retryOnFailure: Bool = true
     ) {
-        fallbackCheckWorkItem?.cancel()
-        fallbackCheckWorkItem = nil
+        cancelPendingChecks()
 
         mask = newMask
         let target = preferred ?? newMask
@@ -95,6 +104,7 @@ enum OrientationManager {
         if !wantsLandscape {
             Task { @MainActor in
                 OrientationState.shared.softLandscapeActive = false
+                OrientationState.shared.lastGeometryError = ""
             }
         }
 
@@ -102,6 +112,7 @@ enum OrientationManager {
             if wantsLandscape && allowSoftFallback {
                 Task { @MainActor in
                     OrientationState.shared.softLandscapeActive = true
+                    OrientationState.shared.lastGeometryError = "无活动窗口场景"
                 }
             }
             return
@@ -109,30 +120,65 @@ enum OrientationManager {
 
         refreshAllOrientationMasks(in: windowScene)
 
-        DispatchQueue.main.async {
-            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in
+        let issueRequest: () -> Void = {
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
+                let msg = error.localizedDescription
+                Task { @MainActor in
+                    OrientationState.shared.lastGeometryError = msg
+                }
                 if retryOnFailure {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    let retry = DispatchWorkItem {
+                        if wantsLandscape && windowScene.interfaceOrientation.isLandscape {
+                            Task { @MainActor in
+                                OrientationState.shared.softLandscapeActive = false
+                                OrientationState.shared.lastGeometryError = ""
+                            }
+                            return
+                        }
                         setOrientation(newMask, preferred: preferred, allowSoftFallback: allowSoftFallback, retryOnFailure: false)
                     }
-                } else if wantsLandscape && allowSoftFallback {
-                    if !windowScene.interfaceOrientation.isLandscape {
-                        Task { @MainActor in
-                            OrientationState.shared.softLandscapeActive = true
-                        }
+                    retryWorkItem = retry
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: retry)
+                } else if wantsLandscape && allowSoftFallback && !windowScene.interfaceOrientation.isLandscape {
+                    Task { @MainActor in
+                        OrientationState.shared.softLandscapeActive = true
                     }
                 }
             }
         }
 
+        DispatchQueue.main.async {
+            issueRequest()
+        }
+
         if wantsLandscape {
+            if retryOnFailure {
+                let retry = DispatchWorkItem {
+                    if windowScene.interfaceOrientation.isLandscape {
+                        Task { @MainActor in
+                            OrientationState.shared.softLandscapeActive = false
+                            OrientationState.shared.lastGeometryError = ""
+                        }
+                    } else {
+                        refreshAllOrientationMasks(in: windowScene)
+                        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
+                            let msg = error.localizedDescription
+                            Task { @MainActor in
+                                OrientationState.shared.lastGeometryError = msg
+                            }
+                        }
+                    }
+                }
+                retryWorkItem = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: retry)
+            }
+
             let work = DispatchWorkItem {
                 if windowScene.interfaceOrientation.isLandscape {
                     Task { @MainActor in
                         OrientationState.shared.softLandscapeActive = false
+                        OrientationState.shared.lastGeometryError = ""
                     }
-                } else if retryOnFailure {
-                    setOrientation(newMask, preferred: preferred, allowSoftFallback: allowSoftFallback, retryOnFailure: false)
                 } else if allowSoftFallback {
                     Task { @MainActor in
                         OrientationState.shared.softLandscapeActive = true
@@ -140,15 +186,15 @@ enum OrientationManager {
                 }
             }
             fallbackCheckWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
         }
     }
 
     static func lockPortraitIfPhone() {
-        fallbackCheckWorkItem?.cancel()
-        fallbackCheckWorkItem = nil
+        cancelPendingChecks()
         Task { @MainActor in
             OrientationState.shared.softLandscapeActive = false
+            OrientationState.shared.lastGeometryError = ""
         }
         if UIDevice.current.userInterfaceIdiom == .phone {
             setOrientation(.portrait, preferred: .portrait, allowSoftFallback: false)
@@ -162,10 +208,10 @@ enum OrientationManager {
     }
 
     static func switchToPortrait() {
-        fallbackCheckWorkItem?.cancel()
-        fallbackCheckWorkItem = nil
+        cancelPendingChecks()
         Task { @MainActor in
             OrientationState.shared.softLandscapeActive = false
+            OrientationState.shared.lastGeometryError = ""
         }
         setOrientation(.portrait, preferred: .portrait, allowSoftFallback: false)
     }
@@ -179,9 +225,30 @@ enum OrientationManager {
     }
 }
 
-// MARK: - Orientation-Aware UIHostingController
+// MARK: - Plain UIViewController Container (Full Status Bar & Orientation Authority on iOS 16–26)
 
-final class OrientationHostingController<Content: View>: UIHostingController<Content> {
+final class PlayerContainerViewController: UIViewController {
+    private let hostingController: UIHostingController<AnyView>
+
+    init(rootView: AnyView) {
+        self.hostingController = UIHostingController(rootView: rootView)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var childForStatusBarHidden: UIViewController? { nil }
+    override var childForStatusBarStyle: UIViewController? { nil }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { nil }
+
+    override var prefersStatusBarHidden: Bool { true }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         OrientationManager.mask
     }
@@ -190,45 +257,47 @@ final class OrientationHostingController<Content: View>: UIHostingController<Con
         OrientationManager.preferredPresentationOrientation
     }
 
-    override var shouldAutorotate: Bool {
-        true
-    }
+    override var shouldAutorotate: Bool { true }
 
-    override var prefersHomeIndicatorAutoHidden: Bool {
-        true
-    }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
 
-    override var prefersStatusBarHidden: Bool {
-        true
-    }
-
-    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation {
-        .fade
+        addChild(hostingController)
+        hostingController.view.backgroundColor = .black
+        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(hostingController.view)
+        NSLayoutConstraint.activate([
+            hostingController.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            hostingController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            hostingController.view.topAnchor.constraint(equalTo: view.topAnchor),
+            hostingController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        hostingController.didMove(toParent: self)
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         setNeedsStatusBarAppearanceUpdate()
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+        setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         setNeedsStatusBarAppearanceUpdate()
-        let isLandscapeMask = !OrientationManager.mask.contains(.portrait)
-        if isLandscapeMask,
-           let orient = view.window?.windowScene?.interfaceOrientation,
-           orient.isPortrait {
-            OrientationManager.enterLandscape(allowSoftFallback: true)
-        }
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+        setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 }
 
-// MARK: - Direct UIKit Player Presenter (Zero SwiftUI Bridge Deadlock)
+// MARK: - Dedicated UIWindow Player Presenter (Isolated from SwiftUI Root Hosting Controller)
 
 @MainActor
 final class PlayerPresentationManager {
     static let shared = PlayerPresentationManager()
-    private weak var activeHostVC: UIViewController?
+    private var playerWindow: UIWindow?
+    private weak var previousKeyWindow: UIWindow?
 
     private init() {}
 
@@ -237,23 +306,18 @@ final class PlayerPresentationManager {
         store: AppStore,
         @ViewBuilder content: (@escaping () -> Void) -> Content
     ) {
-        if let existing = activeHostVC {
-            if existing.presentingViewController != nil && !existing.isBeingDismissed {
-                return
-            }
-            activeHostVC = nil
-        }
-
-        guard let scene = OrientationManager.activeWindowScene(),
-              let window = OrientationManager.activeKeyWindow(in: scene),
-              var presenter = window.rootViewController else {
+        if playerWindow != nil {
             return
         }
-        while let next = presenter.presentedViewController {
-            presenter = next
+
+        guard let scene = OrientationManager.activeWindowScene() else {
+            return
         }
 
+        previousKeyWindow = OrientationManager.activeKeyWindow(in: scene)
         OrientationState.shared.softLandscapeActive = false
+        OrientationState.shared.lastGeometryError = ""
+
         if initialLandscape {
             OrientationManager.prepareForLandscapePresentation()
         }
@@ -266,44 +330,47 @@ final class PlayerPresentationManager {
             .environmentObject(store)
             .preferredColorScheme(.dark)
             .tint(AppTheme.accent)
+            .statusBarHidden(true)
+            .persistentSystemOverlays(.hidden)
 
-        let hostVC = OrientationHostingController(rootView: rootView)
-        hostVC.modalPresentationStyle = .fullScreen
-        hostVC.modalPresentationCapturesStatusBarAppearance = true
-        hostVC.view.backgroundColor = .black
-        activeHostVC = hostVC
+        let containerVC = PlayerContainerViewController(rootView: AnyView(rootView))
+        containerVC.modalPresentationStyle = .fullScreen
+        containerVC.modalPresentationCapturesStatusBarAppearance = true
 
-        presenter.present(hostVC, animated: true) {
-            hostVC.setNeedsStatusBarAppearanceUpdate()
-            if initialLandscape,
-               let orient = hostVC.view.window?.windowScene?.interfaceOrientation,
-               orient.isPortrait {
-                OrientationManager.enterLandscape(allowSoftFallback: true)
-            }
+        let win = UIWindow(windowScene: scene)
+        win.windowLevel = .normal + 1
+        win.backgroundColor = .black
+        win.rootViewController = containerVC
+        playerWindow = win
+        win.makeKeyAndVisible()
+
+        containerVC.setNeedsStatusBarAppearanceUpdate()
+        containerVC.setNeedsUpdateOfHomeIndicatorAutoHidden()
+        containerVC.setNeedsUpdateOfSupportedInterfaceOrientations()
+
+        if initialLandscape {
+            OrientationManager.enterLandscape(allowSoftFallback: true)
         }
     }
 
     func dismiss(completion: (() -> Void)? = nil) {
         OrientationState.shared.softLandscapeActive = false
-        let vc = activeHostVC
-        activeHostVC = nil
+        OrientationState.shared.lastGeometryError = ""
 
-        if let vc = vc {
-            vc.dismiss(animated: true) {
-                OrientationManager.lockPortraitIfPhone()
-                completion?()
-            }
-        } else if let scene = OrientationManager.activeWindowScene(),
-                  let window = OrientationManager.activeKeyWindow(in: scene),
-                  let top = window.rootViewController?.presentedViewController {
-            top.dismiss(animated: true) {
-                OrientationManager.lockPortraitIfPhone()
-                completion?()
-            }
-        } else {
-            OrientationManager.lockPortraitIfPhone()
-            completion?()
+        if let win = playerWindow {
+            win.isHidden = true
+            win.rootViewController = nil
+            playerWindow = nil
         }
+
+        if let prev = previousKeyWindow {
+            prev.makeKeyAndVisible()
+            prev.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+            previousKeyWindow = nil
+        }
+
+        OrientationManager.lockPortraitIfPhone()
+        completion?()
     }
 }
 

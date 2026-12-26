@@ -4204,7 +4204,9 @@
       playSession.skipSegments = [];
       updateSkipSegmentButton(null);
       const tmdbId = Number(playSession.tmdbId) || 0;
-      if (!currentUser || tmdbId <= 0) return;
+      const title = String(playSession.title || "").trim();
+      const originalTitle = String(playSession.originalTitle || "").trim();
+      if (!currentUser || (tmdbId <= 0 && !title && !originalTitle)) return;
       const cur = playSession.results[playSession.srcIndex];
       const ep = playSession.eps[flatIdx];
       if (!ep) return;
@@ -4215,16 +4217,19 @@
       const epNum = isMovie ? 0 : (epOrder(ep.label) || (flatIdx + 1));
       const snapKey = playSession.key + "|" + flatIdx;
       try {
-        const res = await api(
-          "/api/skip-times?tmdbId=" + encodeURIComponent(String(tmdbId)) +
+        const qs =
+          "tmdbId=" + encodeURIComponent(String(tmdbId)) +
           "&tmdbType=" + encodeURIComponent(isMovie ? "movie" : "tv") +
           "&season=" + encodeURIComponent(String(season)) +
-          "&episode=" + encodeURIComponent(String(epNum))
-        );
+          "&episode=" + encodeURIComponent(String(epNum)) +
+          (title ? "&title=" + encodeURIComponent(title) : "") +
+          (originalTitle ? "&originalTitle=" + encodeURIComponent(originalTitle) : "");
+        const res = await api("/api/skip-times?" + qs);
         if (!playSession || playSession.key + "|" + playSession.epIndex !== snapKey) return;
         playSession.skipSegments = Array.isArray(res?.segments) ? res.segments : [];
         if (playSession.skipSegments.length > 0) {
-          pushDiagLog(vodDiagState, "TheIntroDB 命中 " + playSession.skipSegments.length + " 段");
+          const srcLabel = res?.source === "aniskip" ? "AniSkip" : "TheIntroDB";
+          pushDiagLog(vodDiagState, srcLabel + " 命中 " + playSession.skipSegments.length + " 段");
           updateVodDiagPanel();
         }
         updateSkipSegmentButton(document.getElementById("dplayerVideo"));

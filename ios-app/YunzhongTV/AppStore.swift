@@ -34,6 +34,7 @@ final class AppStore: ObservableObject {
     @Published var isLoggedIn: Bool
     @Published var skipIntroSeconds: Int
     @Published var skipOutroSeconds: Int
+    @Published var smartSkipEnabled: Bool
     @Published var enableAdFilter: Bool
     @Published var autoScrobble: Bool
     @Published var danmakuEnabled: Bool
@@ -55,6 +56,7 @@ final class AppStore: ObservableObject {
     private let prefs = UserDefaults.standard
     private let keySkipIntro = "ios_skip_intro_global"
     private let keySkipOutro = "ios_skip_outro_global"
+    private let keySmartSkip = "ios_smart_skip_v1"
     private let keyAdFilter = "ios_enable_ad_filter_v1"
     private let keyAutoScrobble = "ios_auto_scrobble_v1"
     private let keyDanmakuEnabled = "ios_danmaku_enabled_v1"
@@ -82,6 +84,7 @@ final class AppStore: ObservableObject {
         self.isLoggedIn = ApiClient.shared.isLoggedInHint
         self.skipIntroSeconds = prefs.integer(forKey: keySkipIntro)
         self.skipOutroSeconds = prefs.integer(forKey: keySkipOutro)
+        self.smartSkipEnabled = prefs.object(forKey: keySmartSkip) == nil ? true : prefs.bool(forKey: keySmartSkip)
         self.enableAdFilter = prefs.object(forKey: keyAdFilter) == nil ? true : prefs.bool(forKey: keyAdFilter)
         self.autoScrobble = prefs.object(forKey: keyAutoScrobble) == nil ? true : prefs.bool(forKey: keyAutoScrobble)
         self.danmakuEnabled = prefs.bool(forKey: keyDanmakuEnabled)
@@ -141,6 +144,11 @@ final class AppStore: ObservableObject {
     func setSkipOutro(_ seconds: Int) {
         skipOutroSeconds = max(0, seconds)
         prefs.set(skipOutroSeconds, forKey: keySkipOutro)
+    }
+
+    func setSmartSkipEnabled(_ enabled: Bool) {
+        smartSkipEnabled = enabled
+        prefs.set(enabled, forKey: keySmartSkip)
     }
 
     func setEnableAdFilter(_ value: Bool) {
