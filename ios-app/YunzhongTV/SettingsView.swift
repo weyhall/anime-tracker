@@ -14,6 +14,9 @@ struct SettingsView: View {
     @State private var isWorking: Bool = false
     @State private var showChangePwdSheet = false
     @State private var showIptvSheet = false
+    @State private var showSmartImportSheet = false
+    @State private var lanHostInput = ""
+    @ObservedObject private var lanCastClient = LanCastClient.shared
 
     private let skipOptions = [0, 60, 85, 90, 120]
     private let opacityOptions: [Double] = [0.6, 0.85, 1.0]
@@ -206,13 +209,99 @@ struct SettingsView: View {
                     ))
                 }
 
-                // 4. Tools & About
+                // 4. Watch Statistics (7-day activity & streak)
+                Section("观影统计") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("今日观影")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textMuted)
+                            Text(WatchStatsHelper.formatDuration(store.watchStats.todaySeconds))
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.accent)
+                        }
+                        Spacer()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("近 7 天")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textMuted)
+                            Text(WatchStatsHelper.formatDuration(store.watchStats.weekSeconds))
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.textPrimary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("连续打卡")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textMuted)
+                            Text("\(store.watchStats.streakDays) 天")
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.gold)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    if !store.watchStats.last7Days.isEmpty {
+                        let maxSec = max(60, store.watchStats.last7Days.map { $0.seconds }.max() ?? 60)
+                        HStack(alignment: .bottom, spacing: 8) {
+                            ForEach(store.watchStats.last7Days) { day in
+                                VStack(spacing: 4) {
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(day.seconds > 0 ? AppTheme.accent : AppTheme.surfaceSoft)
+                                        .frame(height: max(6, CGFloat(day.seconds) / CGFloat(maxSec) * 46))
+                                    Text(day.shortLabel)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(AppTheme.textMuted)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .frame(height: 68, alignment: .bottom)
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                // 5. LAN Cast (Zero-dependency Bonjour / Direct HTTP push)
+                Section("局域网秒推电视") {
+                    if lanCastClient.discoveredTvs.isEmpty {
+                        Text("正在局域网搜索 Apple TV（确保同 Wi-Fi 且电视已开启秒推服务）")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textMuted)
+                    } else {
+                        ForEach(lanCastClient.discoveredTvs) { tv in
+                            HStack {
+                                Image(systemName: "appletv.fill")
+                                    .foregroundStyle(AppTheme.accent)
+                                Text(tv.name)
+                                    .font(.subheadline)
+                                Spacer()
+                                Text("已就绪")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                        }
+                    }
+                    HStack {
+                        TextField("可选手动 IP:端口（如 192.168.1.20:18765）", text: $lanHostInput)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("保存") {
+                            store.setLanTvManualHost(lanHostInput)
+                            AppToastPresenter.shared.success(lanHostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "已切回自动发现" : "已保存电视地址")
+                        }
+                        .foregroundStyle(AppTheme.accent)
+                    }
+                }
+
+                // 6. Tools & About
                 Section("工具与关于") {
+                    Button("智能导入（直播源 / EPG / 备份）") { showSmartImportSheet = true }
                     Button("管理 IPTV 直播源与 EPG") { showIptvSheet = true }
                     Button("清理本地图片与直播缓存", role: .destructive) {
                         store.clearCaches()
                         Haptics.success()
-                        statusBanner = "已清理本地缓存"
+                        AppToastPresenter.shared.success("已清理本地图片、磁盘与直播缓存")
                     }
                     HStack {
                         Text("版本")
@@ -226,14 +315,19 @@ struct SettingsView: View {
             .background(AppTheme.bgGradient.ignoresSafeArea())
             .navigationTitle("我的与设置")
             .sheet(isPresented: $showChangePwdSheet) {
-                ChangePasswordSheet { msg in statusBanner = msg }
+                ChangePasswordSheet { msg in AppToastPresenter.shared.success(msg) }
             }
             .sheet(isPresented: $showIptvSheet) {
-                IptvSourceManagerSheet { statusBanner = "直播源已更新" }
+                IptvSourceManagerSheet { AppToastPresenter.shared.success("直播源已更新") }
+            }
+            .sheet(isPresented: $showSmartImportSheet) {
+                SmartImportSheet()
             }
             .onAppear {
                 serverInput = store.baseUrl
                 usernameInput = store.username.isEmpty ? "admin" : store.username
+                lanHostInput = store.lanTvManualHost
+                Task { await store.refreshWatchStatsFromCloud() }
             }
         }
     }
@@ -347,5 +441,75 @@ struct ChangePasswordSheet: View {
         } catch {
             errorText = "修改失败：\(error.localizedDescription)"
         }
+    }
+}
+
+struct SmartImportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: AppStore
+
+    @State private var inputText: String = ""
+    @State private var customName: String = ""
+    @State private var isWorking: Bool = false
+
+    private var detectedKind: SmartImportKind {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUrl = (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")) && !trimmed.contains("\n")
+        return SmartImportHelper.detectKind(content: isUrl ? "" : trimmed, sourceUrl: isUrl ? trimmed : "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("识别结果") {
+                    HStack {
+                        Text("自动识别类型")
+                        Spacer()
+                        Text(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "等待输入" : detectedKind.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                    Button("从剪贴板读取") {
+                        if let clip = UIPasteboard.general.string, !clip.isEmpty {
+                            inputText = clip
+                            Haptics.selection()
+                        } else {
+                            AppToastPresenter.shared.warning("剪贴板为空")
+                        }
+                    }
+                }
+                Section("粘贴链接或 JSON 配置") {
+                    TextField("可选备注名称（用于直播源）", text: $customName)
+                    TextEditor(text: $inputText)
+                        .frame(minHeight: 130)
+                        .font(.system(size: 13, design: .monospaced))
+                }
+                Section {
+                    Button(isWorking ? "识别并导入中..." : "一键识别并导入") {
+                        Task {
+                            isWorking = true
+                            let (ok, msg) = await store.performSmartImport(input: inputText, customName: customName)
+                            isWorking = false
+                            if ok {
+                                Haptics.success()
+                                AppToastPresenter.shared.success(msg)
+                                dismiss()
+                            } else {
+                                AppToastPresenter.shared.error(msg)
+                            }
+                        }
+                    }
+                    .disabled(isWorking)
+                }
+            }
+            .navigationTitle("智能导入中心")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

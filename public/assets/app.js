@@ -350,27 +350,74 @@
     }
 
     let toastTimer = null;
-    function showToast(msg, actionLabel = "", onAction = null, duration = 2600) {
+    function showToast(msg, actionLabelOrOpts = "", onAction = null, duration = 2600) {
+      let opts = {};
+      if (actionLabelOrOpts && typeof actionLabelOrOpts === "object") {
+        opts = actionLabelOrOpts;
+      } else {
+        opts = { actionLabel: actionLabelOrOpts, onAction, duration };
+      }
+      const level = opts.level || "";
+      const effDuration = Number(opts.duration) > 0 ? Number(opts.duration) : 2600;
+      toastEl.className = "toast" + (level ? " toast-" + level : "");
       toastEl.innerHTML = "";
+      if (level) {
+        const dot = document.createElement("span");
+        dot.className = "toast-dot";
+        toastEl.appendChild(dot);
+      }
       const txt = document.createElement("span");
       txt.className = "toast-text";
       txt.textContent = msg;
       toastEl.appendChild(txt);
-      if (actionLabel && typeof onAction === "function") {
+      if (opts.actionLabel && typeof opts.onAction === "function") {
         const actBtn = document.createElement("button");
         actBtn.type = "button";
         actBtn.className = "toast-undo-btn";
-        actBtn.textContent = actionLabel;
+        actBtn.textContent = opts.actionLabel;
         actBtn.addEventListener("click", () => {
           clearTimeout(toastTimer);
           toastEl.classList.add("hidden");
-          onAction();
+          opts.onAction();
         });
         toastEl.appendChild(actBtn);
       }
       toastEl.classList.remove("hidden");
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toastEl.classList.add("hidden"), duration);
+      toastTimer = setTimeout(() => toastEl.classList.add("hidden"), effDuration);
+    }
+
+    function createPermitGate(maxConcurrent = 6) {
+      let active = 0;
+      const queue = [];
+      return async function run(fn) {
+        if (active >= maxConcurrent) {
+          await new Promise((resolve) => queue.push(resolve));
+        }
+        active++;
+        try {
+          return await fn();
+        } finally {
+          active--;
+          const next = queue.shift();
+          if (next) next();
+        }
+      };
+    }
+
+    function createCoalescer(fn, minIntervalMs = 120) {
+      let timer = null;
+      let latestArgs = null;
+      return (...args) => {
+        latestArgs = args;
+        if (timer != null) return;
+        timer = setTimeout(() => {
+          const toRun = latestArgs;
+          latestArgs = null;
+          timer = null;
+          try { fn(...toRun); } catch {}
+        }, minIntervalMs);
+      };
     }
 
     async function api(path, options = {}) {
@@ -10411,7 +10458,7 @@
     }
 
     let activeReviewTab = "stats";
-    let reviewCache = { year: null, review: null, stats: null, portrait: null };
+    let reviewCache = { year: null, review: null, stats: null, watchStats: null, portrait: null };
 
     document.getElementById("reviewTabs")?.querySelectorAll(".review-tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -10428,26 +10475,37 @@
       if (!body) return;
       body.innerHTML = '<div class="review-empty">加载统计数据中...</div>';
       try {
-        const [revData, statsData] = await Promise.all([
+        const [revData, statsData, watchData] = await Promise.all([
           api("/api/watch-review?year=" + encodeURIComponent(year)),
           api("/api/stats?year=" + encodeURIComponent(year)),
+          api("/api/watch-stats").catch(() => null),
         ]);
         reviewCache.year = year;
         reviewCache.review = revData;
         reviewCache.stats = statsData;
+        reviewCache.watchStats = watchData;
         renderActiveReviewTab();
       } catch (err) {
         body.innerHTML = '<div class="review-empty">' + escapeHtml(err.message || "加载失败") + "</div>";
       }
     }
 
+    function formatWatchDurationZh(sec) {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      if (s < 60) return s + "秒";
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (h > 0) return h + "小时" + (m > 0 ? m + "分" : "");
+      return m + "分钟";
+    }
+
     function renderActiveReviewTab() {
       if (activeReviewTab === "ai") return renderAiPortraitTab();
       if (activeReviewTab === "collage") return renderPosterCollageTab();
-      return renderAnnualReview(reviewCache.review, reviewCache.stats);
+      return renderAnnualReview(reviewCache.review, reviewCache.stats, reviewCache.watchStats);
     }
 
-    function renderAnnualReview(data, stats) {
+    function renderAnnualReview(data, stats, watchStats) {
       const body = document.getElementById("annualReviewBody");
       if (!body || !data) return;
       const s = data.summary;
@@ -10461,7 +10519,25 @@
         { val: (ov.estimatedHours ?? 0) + "h", label: "估算时长" },
         { val: ov.avgRating ?? s.avgRating ?? "—", label: "评分均分" },
       ];
-      let html = '<div class="review-summary-grid">';
+      let html = "";
+      if (watchStats && Array.isArray(watchStats.last7Days)) {
+        const maxDay = Math.max(60, ...watchStats.last7Days.map((d) => Number(d.seconds) || 0));
+        html += '<div class="watch-activity-card">';
+        html += '<div class="watch-activity-head">';
+        html += '<span>近期观影时长 · 今日 ' + escapeHtml(formatWatchDurationZh(watchStats.todaySeconds)) + ' · 近 7 天 ' + escapeHtml(formatWatchDurationZh(watchStats.weekSeconds)) + '</span>';
+        html += '<span style="color:var(--accent,#17cf97)">连续 ' + escapeHtml(String(watchStats.streakDays || 0)) + ' 天</span>';
+        html += '</div>';
+        html += '<div class="watch-activity-bars">';
+        for (const day of watchStats.last7Days) {
+          const pct = Math.max(6, Math.round(((Number(day.seconds) || 0) / maxDay) * 100));
+          html += '<div class="watch-bar-col" title="' + escapeHtml(day.date + "：" + formatWatchDurationZh(day.seconds)) + '">';
+          html += '<div class="watch-bar-fill" style="height:' + (day.seconds > 0 ? pct : 6) + '%;opacity:' + (day.seconds > 0 ? 1 : 0.25) + '"></div>';
+          html += '<div class="watch-bar-lbl">' + escapeHtml(day.label) + '</div>';
+          html += '</div>';
+        }
+        html += '</div></div>';
+      }
+      html += '<div class="review-summary-grid">';
       for (const c of cards) {
         html += '<div class="review-stat-card"><div class="review-stat-val">' + escapeHtml(String(c.val)) + '</div><div class="review-stat-label">' + escapeHtml(c.label) + '</div></div>';
       }
@@ -12386,5 +12462,145 @@
         btn.textContent = "保存并云同步";
       }
     });
+
+    /* ==================== Smart Import Center & Watch Stats Heartbeat ==================== */
+    function detectSmartImportKind(rawText) {
+      const s = String(rawText || "").trim();
+      if (!s) return { kind: "empty", label: "等待输入" };
+      if (s.startsWith("[") || s.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(s);
+          if (Array.isArray(parsed) || (parsed && (Array.isArray(parsed.items) || Array.isArray(parsed.sources)))) {
+            return { kind: "backup", label: "云中TV 备份 JSON" };
+          }
+        } catch {}
+      }
+      if (/^https?:\/\/\S+/i.test(s) && !s.includes("\n")) {
+        const lower = s.toLowerCase();
+        if (lower.includes("epg") || lower.endsWith(".xml") || lower.endsWith(".xml.gz")) {
+          return { kind: "epg", label: "XMLTV EPG 节目单链接" };
+        }
+        return { kind: "iptv", label: "IPTV 直播源链接 (M3U/TXT)" };
+      }
+      if (s.includes("#EXTM3U") || s.includes("#EXTINF") || s.includes("#genre#")) {
+        return { kind: "iptv_text", label: "IPTV 歌单文本（建议提供链接）" };
+      }
+      return { kind: "unknown", label: "未识别格式" };
+    }
+
+    (function wireSmartImport() {
+      const backdrop = document.getElementById("smartImportBackdrop");
+      const input = document.getElementById("smartImportInput");
+      const nameInput = document.getElementById("smartImportNameInput");
+      const badge = document.getElementById("smartImportBadge");
+      const errEl = document.getElementById("smartImportError");
+      const submitBtn = document.getElementById("smartImportSubmitBtn");
+      const fileInput = document.getElementById("smartImportFile");
+      if (!backdrop || !input || !badge) return;
+
+      const updateBadge = () => {
+        badge.textContent = detectSmartImportKind(input.value).label;
+        if (errEl) errEl.textContent = "";
+      };
+
+      const closeModal = () => {
+        backdrop.classList.add("hidden");
+        syncBodyScrollLock();
+      };
+
+      document.getElementById("smartImportBtn")?.addEventListener("click", () => {
+        moreMenu.classList.add("hidden");
+        backdrop.classList.remove("hidden");
+        syncBodyScrollLock();
+        updateBadge();
+      });
+      document.getElementById("closeSmartImportX")?.addEventListener("click", closeModal);
+      backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+      input.addEventListener("input", updateBadge);
+      fileInput?.addEventListener("change", async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        input.value = await f.text();
+        if (nameInput && !nameInput.value.trim()) nameInput.value = f.name.replace(/\.[^.]+$/, "");
+        updateBadge();
+        e.target.value = "";
+      });
+
+      submitBtn?.addEventListener("click", async () => {
+        const val = (input.value || "").trim();
+        const detected = detectSmartImportKind(val);
+        if (!val) {
+          if (errEl) errEl.textContent = "请先粘贴链接、JSON 内容或选择文件";
+          return;
+        }
+        submitBtn.disabled = true;
+        submitBtn.textContent = "导入中...";
+        if (errEl) errEl.textContent = "";
+        try {
+          if (detected.kind === "iptv") {
+            const res = await api("/api/iptv/sources", {
+              method: "POST",
+              body: JSON.stringify({
+                name: (nameInput?.value || "").trim() || "智能导入直播源",
+                url: val,
+              }),
+            });
+            webIptvState.sources = Array.isArray(res.sources) ? res.sources : [];
+            webIptvState.activeId = res.activeId || res.source?.id || "";
+            webIptvState.loaded = true;
+            renderWebIptvSources();
+            showToast("已智能导入 IPTV 直播源", { level: "success" });
+            input.value = "";
+            closeModal();
+          } else if (detected.kind === "epg") {
+            await api("/api/iptv/sources", {
+              method: "PUT",
+              body: JSON.stringify({ epgUrl: val }),
+            });
+            showToast("已智能配置 EPG 节目单链接", { level: "success" });
+            input.value = "";
+            closeModal();
+          } else if (detected.kind === "backup") {
+            const parsed = JSON.parse(val);
+            const items = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.items) ? parsed.items : []);
+            if (items.length === 0) throw new Error("备份 JSON 中未找到有效片单条目");
+            await api("/api/anime/import", {
+              method: "POST",
+              body: JSON.stringify({ items }),
+            });
+            await loadItems();
+            showToast("已智能导入 " + items.length + " 条片单记录", { level: "success" });
+            input.value = "";
+            closeModal();
+          } else {
+            throw new Error(detected.kind === "iptv_text" ? "Web 端请粘贴 M3U/TXT 订阅链接以云端同步" : "未能识别内容类型，请检查链接或 JSON 格式");
+          }
+        } catch (err) {
+          if (errEl) errEl.textContent = err.message || "导入失败";
+          showToast(err.message || "导入失败", { level: "error" });
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "一键识别并导入";
+        }
+      });
+    })();
+
+    // Periodic 60s watch-stats heartbeat for active VOD / IPTV playback
+    setInterval(() => {
+      if (!currentUser) return;
+      const vod = document.getElementById("dplayerVideo");
+      const live = document.getElementById("iptvVideo");
+      let mediaType = "";
+      if (vod && !vod.paused && !vod.ended && vod.readyState >= 2) {
+        mediaType = playSession?.mediaType || "anime";
+      } else if (live && !live.paused && !live.ended && live.readyState >= 2) {
+        mediaType = "live";
+      }
+      if (!mediaType) return;
+      api("/api/watch-stats/ping", {
+        method: "POST",
+        body: JSON.stringify({ deltaSec: 60, mediaType }),
+      }).catch(() => {});
+    }, 60000);
 
     initApp();

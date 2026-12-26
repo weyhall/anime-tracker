@@ -25,6 +25,18 @@ struct YunzhongTVApp: App {
         guard url.scheme?.lowercased() == "yunzhongtv" else { return }
         let host = (url.host ?? "").lowercased()
         switch host {
+        case "import":
+            if let req = SmartImportHelper.parseImportDeepLink(url) {
+                Task {
+                    let (ok, msg) = await store.performSmartImport(input: req.src, customName: req.name)
+                    if ok {
+                        AppToastPresenter.shared.success(msg)
+                        store.selectedTab = .iptv
+                    } else {
+                        AppToastPresenter.shared.error(msg)
+                    }
+                }
+            }
         case "scan":
             store.showQrScannerSheet = true
         case "search":
@@ -96,6 +108,12 @@ struct RootTabView: View {
         }
         .sheet(isPresented: $store.showSearchSheet) {
             SearchSheetView()
+        }
+        .overlay {
+            AppToastOverlay()
+        }
+        .onAppear {
+            LanCastClient.shared.startBrowsing()
         }
     }
 }

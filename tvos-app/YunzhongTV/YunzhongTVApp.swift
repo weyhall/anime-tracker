@@ -83,6 +83,24 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: pushToast)
+        .overlay {
+            AppToastOverlay()
+        }
+        .onAppear {
+            if store.lanCastEnabled {
+                LanCastServer.shared.start()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .yunzhongLanPushReceived)) { note in
+            guard let push = note.object as? TvPushPayload else { return }
+            if push.type == "iptv" && !push.iptvUrl.isEmpty {
+                store.addOrUpdateLocalIptv(id: nil, name: push.iptvName, url: push.iptvUrl)
+                AppToastPresenter.shared.success("局域网已接收直播源：\(push.iptvName)")
+            } else if !push.title.isEmpty {
+                pushedMediaItem = push.toMediaItem()
+                AppToastPresenter.shared.success("局域网秒推：《\(push.title)》")
+            }
+        }
         .sheet(item: $pushedMediaItem) { item in
             NavigationStack {
                 MediaDetailView(initialItem: item)
@@ -95,10 +113,10 @@ struct RootView: View {
                     lastPushId = push.id
                     if push.type == "iptv" && !push.iptvUrl.isEmpty {
                         store.addOrUpdateLocalIptv(id: nil, name: push.iptvName, url: push.iptvUrl)
-                        showPushToast("已接收手机推送直播源：\(push.iptvName)")
+                        AppToastPresenter.shared.success("已接收手机推送直播源：\(push.iptvName)")
                     } else if !push.title.isEmpty {
                         pushedMediaItem = push.toMediaItem()
-                        showPushToast("正在打开手机推送：《\(push.title)》")
+                        AppToastPresenter.shared.success("正在打开手机推送：《\(push.title)》")
                     }
                 }
                 try? await Task.sleep(nanoseconds: 8_000_000_000)

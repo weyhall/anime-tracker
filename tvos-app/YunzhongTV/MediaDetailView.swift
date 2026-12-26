@@ -796,13 +796,22 @@ struct MediaDetailView: View {
     private func probeTopSources() {
         let candidates = Array(sources.prefix(6)).filter { !probedSourceKeys.contains($0.uniqueKey) && !$0.episodes.isEmpty }
         guard !candidates.isEmpty else { return }
+        let coalescer = MainActorCoalescer<[String: StreamProbeInfo]>(
+            minIntervalMs: 120,
+            merge: { old, new in old.merging(new) { _, latest in latest } },
+            apply: { merged in
+                for (k, v) in merged {
+                    sourceProbeMap[k] = v
+                }
+            }
+        )
         for sr in candidates {
             probedSourceKeys.insert(sr.uniqueKey)
             guard let firstUrl = sr.episodes.first?.url, !firstUrl.isEmpty else { continue }
             let key = sr.uniqueKey
             Task {
                 let info = await ApiClient.shared.probeStreamQuality(urlString: firstUrl)
-                sourceProbeMap[key] = info
+                coalescer.submit([key: info])
             }
         }
     }

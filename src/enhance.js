@@ -1087,3 +1087,113 @@ btn.addEventListener("click", async () => {
     },
   });
 }
+
+/* ---------------- 5. Daily Watch Duration Statistics ---------------- */
+
+const WATCH_MEDIA_TYPES = new Set(["anime", "movie", "tv", "short", "live"]);
+
+function formatYmdUtcOffset(ms = Date.now(), offsetHours = 8) {
+  const d = new Date(ms + offsetHours * 3600 * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function normalizeDateKey(raw) {
+  const s = String(raw || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return formatYmdUtcOffset(Date.now(), 8);
+}
+
+function shiftDateKey(ymd, deltaDays) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
+export function summarizeWatchStats(bucketsMap, todayStr = "") {
+  const today = normalizeDateKey(todayStr);
+  const buckets = bucketsMap && typeof bucketsMap === "object" ? bucketsMap : {};
+  const byType = { anime: 0, movie: 0, tv: 0, short: 0, live: 0 };
+  let totalSeconds = 0;
+
+  for (const [, raw] of Object.entries(buckets)) {
+    if (!raw || typeof raw !== "object") continue;
+    const sec = Math.max(0, Math.round(Number(raw.seconds) || 0));
+    totalSeconds += sec;
+    for (const k of WATCH_MEDIA_TYPES) {
+      byType[k] += Math.max(0, Math.round(Number(raw[k]) || 0));
+    }
+  }
+
+  const last7Days = [];
+  let weekSeconds = 0;
+  for (let i = -6; i <= 0; i++) {
+    const dk = shiftDateKey(today, i);
+    const b = buckets[dk];
+    const sec = b ? Math.max(0, Math.round(Number(b.seconds) || 0)) : 0;
+    weekSeconds += sec;
+    last7Days.push({
+      date: dk,
+      label: dk.slice(5),
+      seconds: sec,
+    });
+  }
+
+  const todaySeconds = buckets[today] ? Math.max(0, Math.round(Number(buckets[today].seconds) || 0)) : 0;
+
+  let streakDays = 0;
+  let cursor = todaySeconds >= 30 ? today : shiftDateKey(today, -1);
+  for (let i = 0; i < 90; i++) {
+    const b = buckets[cursor];
+    if (b && Number(b.seconds) >= 30) {
+      streakDays++;
+      cursor = shiftDateKey(cursor, -1);
+    } else {
+      break;
+    }
+  }
+
+  return {
+    today,
+    todaySeconds,
+    weekSeconds,
+    totalSeconds,
+    streakDays,
+    byType,
+    last7Days,
+  };
+}
+
+export async function recordWatchStatsPing(env, uid, { deltaSec, mediaType, date } = {}) {
+  const clamped = Math.max(5, Math.min(600, Math.round(Number(deltaSec) || 0)));
+  const mtRaw = String(mediaType || "anime").toLowerCase();
+  const mt = WATCH_MEDIA_TYPES.has(mtRaw) ? mtRaw : "anime";
+  const dk = normalizeDateKey(date);
+  const key = `watch_daily:${uid}`;
+  const existing = (await kvGetShort(env, key)) || {};
+  const map = existing && typeof existing.days === "object" && existing.days ? { ...existing.days } : {};
+
+  const cur = map[dk] && typeof map[dk] === "object"
+    ? { ...map[dk] }
+    : { seconds: 0, anime: 0, movie: 0, tv: 0, short: 0, live: 0 };
+  cur.seconds = (Number(cur.seconds) || 0) + clamped;
+  cur[mt] = (Number(cur[mt]) || 0) + clamped;
+  map[dk] = cur;
+
+  const cutoff = shiftDateKey(dk, -90);
+  for (const k of Object.keys(map)) {
+    if (k < cutoff) delete map[k];
+  }
+
+  await kvPutShort(env, key, { days: map, updatedAt: Date.now() }, 90 * 86400);
+  return summarizeWatchStats(map, dk);
+}
+
+export async function getWatchStatsSummary(env, uid, todayStr = "") {
+  const key = `watch_daily:${uid}`;
+  const existing = await kvGetShort(env, key);
+  const map = existing && typeof existing.days === "object" && existing.days ? existing.days : {};
+  return summarizeWatchStats(map, todayStr);
+}

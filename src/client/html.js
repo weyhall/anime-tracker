@@ -122,6 +122,10 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
               <span>电视扫码配对</span>
             </button>
+            <button type="button" id="smartImportBtn" class="dropdown-item">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              <span>智能导入（源 / EPG / 备份）</span>
+            </button>
             <button type="button" id="installAppBtn" class="dropdown-item hidden">
               <svg class="ico" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
               <span>安装到桌面 App</span>
@@ -1296,6 +1300,34 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
       <div class="bns-modal-foot">
         <span>播放源指向白鸟社动漫站，需有效登录态方可解析流媒体。</span>
         <a class="ext-link" href="https://bainiaoshe.com/#/anime" target="_blank" rel="noopener noreferrer">前往白鸟社动漫站 ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="smartImportBackdrop" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:520px">
+      <div class="modal-head">
+        <h3>智能导入中心</h3>
+        <button type="button" id="closeSmartImportX" class="icon-btn" aria-label="关闭">
+          <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="auth-hint" style="margin-bottom:10px">自动识别 <b>IPTV 直播源（M3U / TXT 链接）</b>、<b>XMLTV EPG 节目单链接</b> 或 <b>云中TV 片单备份 JSON</b>，一键导入到对应位置。</div>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="font-size:12px;color:var(--muted)">识别类型：</span>
+          <span id="smartImportBadge" class="smart-import-badge">等待输入</span>
+        </div>
+        <input id="smartImportNameInput" type="text" placeholder="可选名称（用于直播源备注，如：家里光纤源）" />
+        <textarea id="smartImportInput" rows="5" placeholder="粘贴 M3U/TXT 直播源链接、EPG XML 链接，或 JSON 备份内容..."></textarea>
+        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+          <label class="secondary-btn" style="cursor:pointer;padding:7px 14px;font-size:13px">
+            选择本地文件
+            <input id="smartImportFile" type="file" accept=".json,.m3u,.m3u8,.txt,.xml" class="hidden" />
+          </label>
+          <button type="button" id="smartImportSubmitBtn" class="primary">一键识别并导入</button>
+        </div>
+        <div id="smartImportError" class="error-msg"></div>
       </div>
     </div>
   </div>

@@ -186,6 +186,20 @@ struct TestRunner {
         let seg = SkipSegment.fromDict(["type": "intro", "label": "片头", "startSec": 12.5, "endSec": 95.0])
         expect(seg != nil && seg?.label == "片头" && seg?.endSec == 95.0, "SkipSegment.fromDict decodes valid segment")
 
+        // 13. SmartImportHelper & WatchStatsHelper
+        expect(SmartImportHelper.detectKind(content: "#EXTM3U\n#EXTINF:-1,CCTV-1\nhttps://a/1.m3u8") == .iptvPlaylist, "SmartImportHelper detects M3U playlist")
+        expect(SmartImportHelper.detectKind(content: "", sourceUrl: "https://example.com/epg.xml.gz") == .epgXml, "SmartImportHelper detects XMLTV EPG URL")
+        expect(SmartImportHelper.detectKind(content: #"{"iptvSources":[{"name":"S1","url":"https://a/1.m3u"}]}"#) == .backupJson, "SmartImportHelper detects backup JSON")
+        let importLink = SmartImportHelper.parseImportDeepLink(URL(string: "yunzhongtv://import?src=https%3A%2F%2Fexample.com%2Flive.m3u&name=Home")!)
+        expect(importLink?.src == "https://example.com/live.m3u" && importLink?.name == "Home", "SmartImportHelper parses import deep link")
+        let buckets: [String: DailyWatchBucket] = [
+            "2026-12-25": DailyWatchBucket(date: "2026-12-25", seconds: 1200, anime: 1200),
+            "2026-12-26": DailyWatchBucket(date: "2026-12-26", seconds: 1800, movie: 1800)
+        ]
+        let ws = WatchStatsHelper.summarize(buckets: buckets, today: "2026-12-26")
+        expect(ws.todaySeconds == 1800 && ws.weekSeconds == 3000 && ws.streakDays == 2 && ws.last7Days.count == 7, "WatchStatsHelper summarizes 7-day window and streak")
+        expect(WatchStatsHelper.formatDuration(3900) == "1小时5分", "WatchStatsHelper formats hours and minutes")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

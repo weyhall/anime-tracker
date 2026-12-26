@@ -49,6 +49,8 @@ final class AppStore: ObservableObject {
     @Published var searchHistory: [String] = []
     @Published var savedAccounts: [SavedAccountProfile] = []
     @Published var epgCache: [String: [EpgProgram]] = [:]
+    @Published var watchStats: WatchStatsSummary = WatchStatsSummary()
+    @Published var lanTvManualHost: String = ""
     @Published var selectedTab: AppTab = .home
     @Published var showQrScannerSheet: Bool = false
     @Published var showSearchSheet: Bool = false
@@ -72,8 +74,11 @@ final class AppStore: ObservableObject {
     private let keySavedAccounts = "ios_saved_accounts_v1"
     private let keySkipOverrides = "ios_skip_overrides_v1"
     private let keyWatchedEps = "ios_watched_eps_v1"
+    private let keyWatchBuckets = "ios_watch_buckets_v1"
+    private let keyLanTvHost = "ios_lan_tv_host_v1"
     private var skipOverrides: [String: ShowSkipConfig] = [:]
     private var watchedEpisodesMap: [String: Set<Int>] = [:]
+    private var watchBuckets: [String: DailyWatchBucket] = [:]
     private var playlistCache: [String: [IptvChannel]] = [:]
     private var epgLoadedAt: Date = .distantPast
     private var authObserver: NSObjectProtocol? = nil
@@ -112,6 +117,14 @@ final class AppStore: ObservableObject {
         if let data = prefs.data(forKey: keyWatchedEps),
            let decoded = try? JSONDecoder().decode([String: [Int]].self, from: data) {
             self.watchedEpisodesMap = decoded.mapValues { Set($0) }
+        }
+        self.lanTvManualHost = prefs.string(forKey: keyLanTvHost) ?? ""
+        if let data = prefs.data(forKey: keyWatchBuckets),
+           let decoded = try? JSONDecoder().decode([String: DailyWatchBucket].self, from: data) {
+            self.watchBuckets = decoded
+            self.watchStats = WatchStatsHelper.summarize(buckets: decoded)
+        } else {
+            self.watchStats = WatchStatsHelper.summarize(buckets: [:])
         }
         authObserver = NotificationCenter.default.addObserver(
             forName: .yunzhongAuthSessionExpired,
@@ -449,6 +462,105 @@ final class AppStore: ObservableObject {
             }
         }
         return (nil, list.first { $0.start > now })
+    }
+
+    func setLanTvManualHost(_ host: String) {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        lanTvManualHost = trimmed
+        prefs.set(trimmed, forKey: keyLanTvHost)
+    }
+
+    func recordWatchDuration(seconds: Int, mediaType: String) {
+        let clamped = max(0, min(600, seconds))
+        guard clamped >= 5 else { return }
+        let today = WatchStatsHelper.todayKey()
+        var bucket = watchBuckets[today] ?? DailyWatchBucket(date: today)
+        bucket.add(seconds: clamped, mediaType: mediaType)
+        watchBuckets[today] = bucket
+        watchStats = WatchStatsHelper.summarize(buckets: watchBuckets, today: today)
+        if let data = try? JSONEncoder().encode(watchBuckets) {
+            prefs.set(data, forKey: keyWatchBuckets)
+        }
+        if isLoggedIn {
+            Task {
+                if let remote = await ApiClient.shared.pingWatchStats(deltaSec: clamped, mediaType: mediaType) {
+                    await MainActor.run {
+                        self.watchStats = remote
+                    }
+                }
+            }
+        }
+    }
+
+    func refreshWatchStatsFromCloud() async {
+        guard isLoggedIn else { return }
+        if let remote = await ApiClient.shared.fetchWatchStats() {
+            watchStats = remote
+        }
+    }
+
+    func performSmartImport(input: String, customName: String = "") async -> (Bool, String) {
+        let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else {
+            return (false, "请输入链接、JSON 内容或读取剪贴板")
+        }
+        let isHttpUrl = (raw.lowercased().hasPrefix("http://") || raw.lowercased().hasPrefix("https://")) && !raw.contains("\n")
+        var content = raw
+        let sourceUrl = isHttpUrl ? raw : ""
+        if isHttpUrl {
+            let urlKind = SmartImportHelper.detectKind(content: "", sourceUrl: raw)
+            if urlKind == .epgXml {
+                setIptvEpgUrl(raw)
+                if isLoggedIn {
+                    _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: raw)
+                }
+                return (true, "已智能配置 EPG 节目单链接")
+            }
+            if let fetched = try? await ApiClient.shared.fetchRawText(from: raw), !fetched.isEmpty {
+                content = fetched
+            }
+        }
+        let kind = SmartImportHelper.detectKind(content: content, sourceUrl: sourceUrl)
+        switch kind {
+        case .epgXml:
+            if isHttpUrl {
+                setIptvEpgUrl(raw)
+                if isLoggedIn {
+                    _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: raw)
+                }
+                return (true, "已智能配置 EPG 节目单")
+            }
+            return (false, "EPG 请提供可访问的 XML/GZ 链接")
+        case .backupJson:
+            guard let data = content.data(using: .utf8),
+                  let parsed = SmartImportHelper.parseBackupConfig(data) else {
+                return (false, "备份 JSON 中未找到有效直播源或 EPG 配置")
+            }
+            for src in parsed.iptvSources {
+                addOrUpdateLocalIptv(id: nil, name: src.name, url: src.url, userAgent: src.userAgent, referer: src.referer)
+            }
+            if let epg = parsed.epgUrl, !epg.isEmpty {
+                setIptvEpgUrl(epg)
+            }
+            if isLoggedIn {
+                _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: iptvEpgUrl)
+            }
+            return (true, "已恢复 \(parsed.iptvSources.count) 个直播源配置")
+        case .iptvPlaylist:
+            guard isHttpUrl else {
+                return (false, "请粘贴 M3U/TXT 订阅链接以便保存与跨端同步")
+            }
+            let srcName = customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "智能导入直播源"
+                : customName.trimmingCharacters(in: .whitespacesAndNewlines)
+            addOrUpdateLocalIptv(id: nil, name: srcName, url: raw)
+            if isLoggedIn {
+                _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: iptvEpgUrl)
+            }
+            return (true, "已智能导入直播源「\(srcName)」")
+        case .unknown:
+            return (false, "未能识别内容类型，请检查链接或 JSON 格式")
+        }
     }
 
     func clearCaches() {

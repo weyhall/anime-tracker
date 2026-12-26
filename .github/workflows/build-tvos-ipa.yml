@@ -113,6 +113,12 @@ jobs:
           body: |
             云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
 
+            ### v2.4.0 借鉴 Leaflow 六大原生架构升级
+            - **海报 ImageIO 降采样 + 并发闸门 + SHA-256 磁盘 LRU 缓存**：新增零依赖 `AsyncPermitGate` 与 `DiskImageLRUCache`（160MB 自动淘汰），4K 大屏浏览更流畅
+            - **全局统一四级 Toast 提示 + 后台防杀租约 + 高频节流**：统一 `AppToastPresenter` 通知、`BackgroundTaskLease` 退出同步保活、`MainActorCoalescer` 线路测速合并刷新
+            - **零依赖局域网秒推接收服务（`LanCastServer`）**：内置纯 `Network.framework` HTTP/1.1 + Bonjour 服务（默认端口 `18765`），支持同一 Wi-Fi 下 iPhone 直推影片与直播源零延迟秒开
+            - **7 天观影统计 & 智能导入中心 & 社区精准跳片头/尾**：设置页新增 7 天观影柱状图、智能导入弹窗，并同步接入片名反查 TMDB / AniSkip 精准跳过片头/尾
+
             ### v2.3.0 借鉴 OwnTV 三大核心升级
             - **TheIntroDB 自动精准跳过片头/前情提要/片尾/预告**：接入 `/api/skip-times`，播放时显示精准跳过提示与快捷控制项；开启自动跳片头/尾后优先使用社区精准时间戳
             - **流诊断信息面板 + 断流自动重连 Watchdog**：点播与直播播放器新增可开关诊断浮层（分辨率、码率、缓冲、请求头、时间戳事件日志）；直播卡顿/断流自动重连 2 次后切换备用线路

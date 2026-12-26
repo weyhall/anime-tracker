@@ -23,6 +23,11 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: YunzhongTV
+        excludes:
+          - AppIcon.icon
+      - path: YunzhongTV/AppIcon.icon
+        type: file
+        buildPhase: resources
       - path: Settings.bundle
         buildPhase: resources
     settings:
@@ -31,8 +36,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.weyhall.yunzhongtv
         INFOPLIST_FILE: YunzhongTV/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "3.3.1"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "3.4.0"
+        CURRENT_PROJECT_VERSION: "17"
         DEVELOPMENT_LANGUAGE: zh-Hans
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"

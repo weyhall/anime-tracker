@@ -83,6 +83,10 @@ jobs:
           test -d "$APP_PATH"
           lipo -info "$APP_PATH/YunzhongTV"
           vtool -show-build "$APP_PATH/YunzhongTV"
+          if [ -f "$APP_PATH/Assets.car" ]; then
+            echo "Assets.car found:"
+            xcrun --sdk iphoneos assetutil --info "$APP_PATH/Assets.car" | grep -E '"Name"|"PixelWidth"' | head -n 30 || true
+          fi
           ls -lh "$APP_PATH"
           rm -rf build_ipa dist
           mkdir -p build_ipa/Payload dist
@@ -107,6 +111,14 @@ jobs:
           name: "云中TV iOS 原生版 v${{ env.IOS_VERSION }} (.ipa)"
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 16.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
+
+            ### v3.4.0 借鉴 Leaflow 六大原生架构升级
+            - **海报 ImageIO 降采样 + 并发闸门 + SHA-256 磁盘 LRU 缓存**：新增零依赖 `AsyncPermitGate` 与 `DiskImageLRUCache`（120MB 自动淘汰），大幅降低滚动掉帧与内存占用
+            - **全局统一四级 Toast 提示（`AppToastPresenter`）**：成功/信息/警告/错误统一灵动浮层提示，取代零散页面 banner
+            - **后台防杀租约与高频节流（`BackgroundTaskLease` / `MainActorCoalescer`）**：退后台/退出播放保活完成云端进度同步；线路测速回调自动合并刷新防重绘风暴
+            - **智能导入中心（`yunzhongtv://import?src=...`）**：支持自动识别 IPTV 直播源（M3U/TXT）、XMLTV EPG 链接与 JSON 配置备份，支持一键读取剪贴板导入
+            - **7 天观影时长统计 & 连续打卡**：播放器自动累计观影时长并同步云端 `/api/watch-stats`，「我的」页展示今日/本周时长、连续天数与 7 天柱状图
+            - **iOS 26 Liquid Glass 分层图标 + 局域网零依赖秒推电视**：新增 `AppIcon.icon` 分层矢量玻璃图标（兼容 iOS 16–26）；新增 Bonjour 自动发现 + 直连 HTTP/1.1 推送 Apple TV（失败自动回退云端中转）
 
             ### v3.3.1 修复横屏/状态栏/音量条与社区精准跳片头尾
             - **独立播放窗口（彻底修复状态栏常驻与竖屏音量条）**：播放器改为通过独立全屏 `UIWindow` + 纯 `UIViewController` 容器承载，接管 iOS 16–26 状态栏隐藏（`prefersStatusBarHidden = true`）、Home 指示条隐藏与硬件横屏旋转权；延长 `requestGeometryUpdate` 重试与宽限窗口，避免过早落入软横屏导致音量条与弹窗沿竖屏显示

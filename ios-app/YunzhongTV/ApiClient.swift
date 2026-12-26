@@ -921,6 +921,42 @@ final class ApiClient {
         return (src, arr.compactMap { SkipSegment.fromDict($0) })
     }
 
+    func fetchWatchStats() async -> WatchStatsSummary? {
+        guard isLoggedInHint else { return nil }
+        let df = WatchStatsHelper.todayKey()
+        guard let res = try? await executeJSON(method: "GET", path: "/api/watch-stats?date=\(urlEncode(df))") else {
+            return nil
+        }
+        return WatchStatsSummary.fromDict(res)
+    }
+
+    func pingWatchStats(deltaSec: Int, mediaType: String) async -> WatchStatsSummary? {
+        guard isLoggedInHint, deltaSec >= 5 else { return nil }
+        let body: [String: Any] = [
+            "deltaSec": min(600, deltaSec),
+            "mediaType": mediaType,
+            "date": WatchStatsHelper.todayKey()
+        ]
+        guard let res = try? await executeJSON(method: "POST", path: "/api/watch-stats/ping", body: body) else {
+            return nil
+        }
+        return WatchStatsSummary.fromDict(res)
+    }
+
+    func fetchRawText(from urlString: String) async throws -> String {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw ApiError.message("链接格式无效")
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw ApiError.message("下载失败，请检查链接是否可访问")
+        }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+    }
+
     func fetchIptvEpg(epgUrl: String) async -> [String: [EpgProgram]] {
         guard isLoggedInHint else { return [:] }
         let qs = epgUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "?url=\(urlEncode(epgUrl))"
@@ -942,14 +978,15 @@ final class ImageLoader {
     static let shared = ImageLoader()
     private let cache = NSCache<NSString, UIImage>()
     private let imageSession: URLSession
+    private let permitGate = AsyncPermitGate(maxConcurrent: 8)
     private let lock = NSLock()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
     private init() {
-        cache.countLimit = 320
+        cache.countLimit = 360
         cache.totalCostLimit = 64 * 1024 * 1024
         let cfg = URLSessionConfiguration.default
-        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 150 * 1024 * 1024)
+        cfg.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 60 * 1024 * 1024)
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 30
@@ -958,6 +995,7 @@ final class ImageLoader {
 
     func clearCache() {
         cache.removeAllObjects()
+        DiskImageLRUCache.shared.clear()
         imageSession.configuration.urlCache?.removeAllCachedResponses()
     }
 
@@ -966,7 +1004,7 @@ final class ImageLoader {
         return cache.object(forKey: url.absoluteString as NSString)
     }
 
-    func loadImage(rawUrl: String) async -> UIImage? {
+    func loadImage(rawUrl: String, maxPixelSize: CGFloat = 480) async -> UIImage? {
         guard let url = ApiClient.shared.resolveImageURL(rawUrl) else { return nil }
         let keyStr = url.absoluteString
         let key = keyStr as NSString
@@ -985,6 +1023,21 @@ final class ImageLoader {
                     self?.lock.unlock()
                 }
                 guard let self = self else { return nil }
+
+                // 1. Fast disk LRU hit (ImageIO downsampled, zero network)
+                if let diskData = DiskImageLRUCache.shared.getData(forKey: keyStr),
+                   let downsampled = ImageIODownsampler.downsample(data: diskData, maxPixelSize: maxPixelSize) {
+                    let cost = Int(downsampled.size.width * downsampled.size.height * 4)
+                    self.cache.setObject(downsampled, forKey: key, cost: cost)
+                    return downsampled
+                }
+
+                // 2. Permit-gated network fetch (prevents burst decoder/socket storms)
+                guard let permit = await self.permitGate.acquire() else { return nil }
+                defer {
+                    Task { await permit.release() }
+                }
+
                 for _ in 0..<2 {
                     if Task.isCancelled { return nil }
                     do {
@@ -994,15 +1047,9 @@ final class ImageLoader {
                         req.setValue("image/jpeg, image/png, image/webp;q=0.8, */*;q=0.5", forHTTPHeaderField: "Accept")
                         let (data, response) = try await self.imageSession.data(for: req)
                         if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                           let img = UIImage(data: data) {
-                            let decoded: UIImage
-                            if let thumb = await img.byPreparingThumbnail(ofSize: CGSize(width: 360, height: 540)) {
-                                decoded = thumb
-                            } else if let prepared = await img.byPreparingForDisplay() {
-                                decoded = prepared
-                            } else {
-                                decoded = img
-                            }
+                           !data.isEmpty,
+                           let decoded = ImageIODownsampler.downsample(data: data, maxPixelSize: maxPixelSize) {
+                            DiskImageLRUCache.shared.setData(data, forKey: keyStr)
                             let cost = Int(decoded.size.width * decoded.size.height * 4)
                             self.cache.setObject(decoded, forKey: key, cost: cost)
                             return decoded

@@ -17,7 +17,9 @@ struct SettingsView: View {
     @State private var showChangePwdSheet = false
     @State private var showIptvSheet = false
     @State private var showQrLoginSheet = false
+    @State private var showSmartImportSheet = false
     @State private var navPath = NavigationPath()
+    @ObservedObject private var lanServer = LanCastServer.shared
 
     private let skipOptions = [0, 60, 85, 90, 120]
     private let opacityOptions: [Double] = [0.6, 0.85, 1.0]
@@ -210,6 +212,11 @@ struct SettingsView: View {
                     }
 
                     HStack(spacing: 18) {
+                        Button(store.smartSkipEnabled ? "社区精准跳片头/尾：开" : "社区精准跳片头/尾：关") {
+                            store.setSmartSkipEnabled(!store.smartSkipEnabled)
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: store.smartSkipEnabled))
+
                         Button(store.skipIntroSeconds > 0 ? "全局跳片头：\(store.skipIntroSeconds)s" : "全局跳片头：关") {
                             let idx = skipOptions.firstIndex(of: store.skipIntroSeconds) ?? 0
                             store.setSkipIntro(skipOptions[(idx + 1) % skipOptions.count])
@@ -222,6 +229,11 @@ struct SettingsView: View {
                         }
                         .buttonStyle(GlassActionButtonStyle())
 
+                        Button("智能导入") {
+                            showSmartImportSheet = true
+                        }
+                        .buttonStyle(GlassActionButtonStyle())
+
                         Button("管理直播源") {
                             showIptvSheet = true
                         }
@@ -229,15 +241,59 @@ struct SettingsView: View {
 
                         Button("清理本地缓存") {
                             store.clearCaches()
-                            statusBanner = "已清理本地图片与直播歌单缓存"
+                            AppToastPresenter.shared.success("已清理本地图片、磁盘与直播歌单缓存")
                         }
                         .buttonStyle(GlassActionButtonStyle())
+                    }
+
+                    HStack(spacing: 18) {
+                        Button(store.lanCastEnabled ? "局域网秒推服务：开" : "局域网秒推服务：关") {
+                            store.setLanCastEnabled(!store.lanCastEnabled)
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: store.lanCastEnabled))
+
+                        Text(lanServer.isRunning ? "监听地址：\(lanServer.localAddress)" : "局域网秒推未运行")
+                            .font(.system(size: 20))
+                            .foregroundStyle(lanServer.isRunning ? AppTheme.accent : AppTheme.textMuted)
+                        Spacer()
                     }
 
                     Text("云中TV tvOS 27 原生客户端 · v\(appVersion)")
                         .font(.system(size: 20))
                         .foregroundStyle(AppTheme.textMuted)
                         .padding(.top, 4)
+                }
+                .padding(28)
+                .tvGlassSurface(cornerRadius: 24)
+
+                // 4. Watch Statistics Card
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack {
+                        Text("观影统计（近 7 天）")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(AppTheme.accent)
+                        Spacer()
+                        Text("今日 \(WatchStatsHelper.formatDuration(store.watchStats.todaySeconds)) · 本周 \(WatchStatsHelper.formatDuration(store.watchStats.weekSeconds)) · 连续 \(store.watchStats.streakDays) 天")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(AppTheme.textPrimary)
+                    }
+                    if !store.watchStats.last7Days.isEmpty {
+                        let maxSec = max(60, store.watchStats.last7Days.map { $0.seconds }.max() ?? 60)
+                        HStack(alignment: .bottom, spacing: 20) {
+                            ForEach(store.watchStats.last7Days) { day in
+                                VStack(spacing: 8) {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(day.seconds > 0 ? AppTheme.accent : AppTheme.surfaceSoft)
+                                        .frame(height: max(10, CGFloat(day.seconds) / CGFloat(maxSec) * 90))
+                                    Text(day.shortLabel)
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(AppTheme.textMuted)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .frame(height: 126, alignment: .bottom)
+                    }
                 }
                 .padding(28)
                 .tvGlassSurface(cornerRadius: 24)
@@ -255,24 +311,28 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showChangePwdSheet) {
             ChangePasswordSheet { msg in
-                statusBanner = msg
+                AppToastPresenter.shared.success(msg)
             }
         }
         .sheet(isPresented: $showIptvSheet) {
             IptvSourceManagerSheet {
-                statusBanner = "直播源已更新"
+                AppToastPresenter.shared.success("直播源已更新")
             }
+        }
+        .sheet(isPresented: $showSmartImportSheet) {
+            TvSmartImportSheet()
         }
         .sheet(isPresented: $showQrLoginSheet) {
             QrLoginSheet(serverUrl: serverInput) { user in
                 usernameInput = user.username
                 serverInput = store.baseUrl
-                statusBanner = "扫码登录成功：\(user.username)，已自动同步云端数据"
+                AppToastPresenter.shared.success("扫码登录成功：\(user.username)，已自动同步云端数据")
             }
         }
         .onAppear {
             serverInput = store.baseUrl
             usernameInput = store.username.isEmpty ? "admin" : store.username
+            Task { await store.refreshWatchStatsFromCloud() }
         }
     }
 
@@ -372,6 +432,70 @@ struct ChangePasswordSheet: View {
             dismiss()
         } catch {
             errorText = "修改失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+struct TvSmartImportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: AppStore
+
+    @State private var inputText: String = ""
+    @State private var customName: String = ""
+    @State private var isWorking: Bool = false
+    @State private var message: String = ""
+
+    private var detectedKind: SmartImportKind {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUrl = (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")) && !trimmed.contains("\n")
+        return SmartImportHelper.detectKind(content: isUrl ? "" : trimmed, sourceUrl: isUrl ? trimmed : "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("智能导入中心（自动识别直播源 / EPG / 备份）")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(AppTheme.accent)
+
+                Text("识别类型：\(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "等待输入" : detectedKind.rawValue)")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(AppTheme.textPrimary)
+
+                TextField("可选直播源名称（如：家里光纤源）", text: $customName)
+                TextField("粘贴 M3U/TXT 链接、EPG XML 链接或 JSON", text: $inputText)
+
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.system(size: 20))
+                        .foregroundStyle(AppTheme.gold)
+                }
+
+                HStack(spacing: 20) {
+                    Button(isWorking ? "导入中..." : "一键识别并导入") {
+                        Task {
+                            isWorking = true
+                            let (ok, msg) = await store.performSmartImport(input: inputText, customName: customName)
+                            isWorking = false
+                            message = msg
+                            if ok {
+                                AppToastPresenter.shared.success(msg)
+                                dismiss()
+                            } else {
+                                AppToastPresenter.shared.error(msg)
+                            }
+                        }
+                    }
+                    .buttonStyle(GlassActionButtonStyle(prominent: true))
+                    .disabled(isWorking)
+
+                    Button("关闭") { dismiss() }
+                        .buttonStyle(GlassActionButtonStyle())
+                }
+                Spacer()
+            }
+            .padding(56)
+            .background(AppTheme.bgGradient.ignoresSafeArea())
         }
     }
 }

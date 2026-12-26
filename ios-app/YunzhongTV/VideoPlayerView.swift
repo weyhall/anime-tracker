@@ -438,6 +438,7 @@ struct VodPlayerView: View {
     @State private var failedSourceKeys: Set<String> = []
     @State private var scrobbledEps: Set<Int> = []
     @State private var lastSavedAt: Date = .distantPast
+    @State private var pendingWatchSec: Int = 0
     @State private var outroTriggeredForEp: Int = -1
     @State private var didFinalize: Bool = false
 
@@ -1796,6 +1797,14 @@ struct VodPlayerView: View {
                 bufferStallSince = nil
             }
             updateNowPlayingInfo()
+            if isPlaying && !isBuffering {
+                pendingWatchSec += 1
+                if pendingWatchSec >= 60 {
+                    let delta = pendingWatchSec
+                    pendingWatchSec = 0
+                    store.recordWatchDuration(seconds: delta, mediaType: mediaItem.mediaType)
+                }
+            }
             syncProgress(force: false)
         }
 
@@ -1948,7 +1957,9 @@ struct VodPlayerView: View {
             skipIntro: skipCfg.skipIntro,
             skipOutro: skipCfg.skipOutro
         )
+        let lease = force ? BackgroundTaskLease(name: "YunzhongSyncProgress") : nil
         Task {
+            defer { lease?.end() }
             await ApiClient.shared.savePlayProgress(p)
             if force {
                 DispatchQueue.main.async {
@@ -1961,6 +1972,10 @@ struct VodPlayerView: View {
     private func finalizePlaybackIfNeeded() {
         guard !didFinalize else { return }
         didFinalize = true
+        if pendingWatchSec >= 5 {
+            store.recordWatchDuration(seconds: pendingWatchSec, mediaType: mediaItem.mediaType)
+            pendingWatchSec = 0
+        }
         hideControlsTask?.cancel()
         bannerTask?.cancel()
         startupWatchdogTask?.cancel()

@@ -126,7 +126,9 @@ import {
   fetchAndParseEpg,
   fetchDanmakuForMedia,
   fetchTheIntroDbSkipTimes,
+  getWatchStatsSummary,
   pollDevicePairCode,
+  recordWatchStatsPing,
   renderMobilePairHtml,
   saveTvPushPayload,
 } from "./enhance.js";
@@ -146,7 +148,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261226-1";
+const ASSET_VER = "20261226-2";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1336,6 +1338,22 @@ async function handleRequest(request, env, ctx) {
           "Cache-Control": "no-store, no-cache, must-revalidate",
           Pragma: "no-cache",
         });
+      }
+
+      if (pathname === "/api/watch-stats" && method === "GET") {
+        const dateParam = (url.searchParams.get("date") || "").trim();
+        const data = await getWatchStatsSummary(env, user.uid, dateParam);
+        return jsonResponse(data, 200, { "Cache-Control": "no-store" });
+      }
+
+      if (pathname === "/api/watch-stats/ping" && method === "POST") {
+        const body = (await parseJsonBody(request)) || {};
+        const data = await recordWatchStatsPing(env, user.uid, {
+          deltaSec: body.deltaSec,
+          mediaType: body.mediaType,
+          date: body.date,
+        });
+        return jsonResponse(data, 200, { "Cache-Control": "no-store" });
       }
 
       if (pathname === "/api/skip-times" && method === "GET") {

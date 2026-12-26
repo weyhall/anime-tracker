@@ -769,6 +769,16 @@ struct MediaDetailView: View {
 
     private func probeTopSources() {
         let candidates = Array(sources.prefix(3)).filter { !probedSourceKeys.contains($0.uniqueKey) && !$0.episodes.isEmpty }
+        guard !candidates.isEmpty else { return }
+        let coalescer = MainActorCoalescer<[String: StreamProbeInfo]>(
+            minIntervalMs: 120,
+            merge: { old, new in old.merging(new) { _, latest in latest } },
+            apply: { merged in
+                for (k, v) in merged {
+                    sourceProbeMap[k] = v
+                }
+            }
+        )
         for sr in candidates {
             probedSourceKeys.insert(sr.uniqueKey)
             guard let urlStr = sr.episodes.first?.url, !urlStr.isEmpty else { continue }
@@ -776,7 +786,7 @@ struct MediaDetailView: View {
             let task = Task {
                 let info = await ApiClient.shared.probeStreamQuality(urlString: urlStr)
                 guard !Task.isCancelled else { return }
-                sourceProbeMap[key] = info
+                coalescer.submit([key: info])
             }
             probeTasks.append(task)
         }
@@ -880,16 +890,24 @@ struct MediaDetailView: View {
     }
 
     private func pushToTv() async {
+        // 1. Try direct zero-latency LAN push to discovered/configured Apple TV first
+        let lanOk = await LanCastClient.shared.pushMedia(item, manualHost: store.lanTvManualHost)
+        if lanOk {
+            Haptics.success()
+            AppToastPresenter.shared.success("局域网秒推成功：《\(item.title)》")
+            return
+        }
+        // 2. Seamlessly fall back to cloud relay push when logged in
         guard store.isLoggedIn else {
-            showTransientStatus("请先登录账号后再推送到电视")
+            AppToastPresenter.shared.warning("未发现局域网电视，请先登录账号使用云端推送")
             return
         }
         do {
             try await ApiClient.shared.pushMediaToTv(item)
             Haptics.success()
-            showTransientStatus("已推送到电视：「\(item.title)」")
+            AppToastPresenter.shared.success("已云端推送到电视：《\(item.title)》")
         } catch {
-            showTransientStatus("推送失败：\(error.localizedDescription)")
+            AppToastPresenter.shared.error("推送失败：\(error.localizedDescription)")
         }
     }
 

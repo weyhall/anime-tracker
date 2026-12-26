@@ -1506,3 +1506,208 @@ enum LocalM3u8Cleaner {
         return (out.joined(separator: "\n"), removedCount, false)
     }
 }
+
+// MARK: - Smart Import Helper (Leaflow-inspired)
+
+enum SmartImportKind: String {
+    case iptvPlaylist = "IPTV 直播源"
+    case epgXml = "XMLTV EPG 节目单"
+    case backupJson = "云中TV 配置备份"
+    case unknown = "未识别格式"
+}
+
+enum SmartImportHelper {
+    static func detectKind(content: String, sourceUrl: String = "") -> SmartImportKind {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerContent = trimmed.lowercased()
+        let lowerUrl = sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            if let data = trimmed.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                if obj is [[String: Any]] {
+                    return .backupJson
+                }
+                if let dict = obj as? [String: Any],
+                   dict["iptvSources"] != nil || dict["sources"] != nil || dict["epgUrl"] != nil || dict["items"] != nil {
+                    return .backupJson
+                }
+            }
+        }
+
+        if lowerContent.contains("<tv") || lowerContent.contains("<programme") || lowerUrl.contains("epg") || lowerUrl.hasSuffix(".xml") || lowerUrl.hasSuffix(".xml.gz") {
+            return .epgXml
+        }
+
+        if lowerContent.contains("#extm3u") || lowerContent.contains("#extinf") || lowerContent.contains("#genre#") || lowerUrl.hasSuffix(".m3u") || lowerUrl.hasSuffix(".m3u8") || lowerUrl.hasSuffix(".txt") {
+            return .iptvPlaylist
+        }
+
+        if lowerUrl.hasPrefix("http://") || lowerUrl.hasPrefix("https://") {
+            return .iptvPlaylist
+        }
+        return .unknown
+    }
+
+    static func parseImportDeepLink(_ url: URL) -> (src: String, name: String)? {
+        guard url.scheme?.lowercased() == "yunzhongtv",
+              (url.host ?? "").lowercased() == "import",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let src = comps.queryItems?.first(where: { $0.name == "src" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !src.isEmpty else {
+            return nil
+        }
+        let name = comps.queryItems?.first(where: { $0.name == "name" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (src, name)
+    }
+
+    static func parseBackupConfig(_ data: Data) -> (iptvSources: [IptvSource], epgUrl: String?)? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        var sources: [IptvSource] = []
+        if let arr = (obj["iptvSources"] as? [[String: Any]]) ?? (obj["sources"] as? [[String: Any]]) {
+            for item in arr {
+                let u = jsonString(item, "url")
+                if u.isEmpty { continue }
+                let id = jsonString(item, "id", fallback: UUID().uuidString)
+                let name = jsonString(item, "name", fallback: "导入直播源")
+                let ua = jsonString(item, "userAgent")
+                let ref = jsonString(item, "referer")
+                sources.append(IptvSource(id: id, name: name, url: u, userAgent: ua, referer: ref))
+            }
+        }
+        let epg = jsonString(obj, "epgUrl")
+        if sources.isEmpty && epg.isEmpty {
+            return nil
+        }
+        return (sources, epg.isEmpty ? nil : epg)
+    }
+}
+
+// MARK: - Daily Watch Statistics (Leaflow-inspired)
+
+struct DailyWatchBucket: Codable, Hashable, Identifiable {
+    var id: String { date }
+    var date: String
+    var seconds: Int = 0
+    var anime: Int = 0
+    var movie: Int = 0
+    var tv: Int = 0
+    var short: Int = 0
+    var live: Int = 0
+
+    var shortLabel: String {
+        date.count >= 10 ? String(date.suffix(5)) : date
+    }
+
+    mutating func add(seconds delta: Int, mediaType: String) {
+        let clamped = max(0, delta)
+        seconds += clamped
+        switch mediaType.lowercased() {
+        case "movie": movie += clamped
+        case "tv": tv += clamped
+        case "short": short += clamped
+        case "live": live += clamped
+        default: anime += clamped
+        }
+    }
+}
+
+struct WatchStatsSummary: Hashable {
+    var todaySeconds: Int = 0
+    var weekSeconds: Int = 0
+    var totalSeconds: Int = 0
+    var streakDays: Int = 0
+    var last7Days: [DailyWatchBucket] = []
+    var byType: [String: Int] = [:]
+
+    static func fromDict(_ o: [String: Any]?) -> WatchStatsSummary? {
+        guard let o = o else { return nil }
+        var s = WatchStatsSummary()
+        s.todaySeconds = jsonInt(o, "todaySeconds")
+        s.weekSeconds = jsonInt(o, "weekSeconds")
+        s.totalSeconds = jsonInt(o, "totalSeconds")
+        s.streakDays = jsonInt(o, "streakDays")
+        if let arr = o["last7Days"] as? [[String: Any]] {
+            s.last7Days = arr.map {
+                DailyWatchBucket(date: jsonString($0, "date"), seconds: jsonInt($0, "seconds"))
+            }
+        }
+        if let bt = o["byType"] as? [String: Any] {
+            for k in ["anime", "movie", "tv", "short", "live"] {
+                s.byType[k] = jsonInt(bt, k)
+            }
+        }
+        return s
+    }
+}
+
+enum WatchStatsHelper {
+    static func todayKey(from date: Date = Date()) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df.string(from: date)
+    }
+
+    private static func shiftDateKey(_ ymd: String, days: Int) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        guard let dt = df.date(from: ymd),
+              let shifted = Calendar(identifier: .gregorian).date(byAdding: .day, value: days, to: dt) else {
+            return ymd
+        }
+        return df.string(from: shifted)
+    }
+
+    static func summarize(buckets: [String: DailyWatchBucket], today: String = todayKey()) -> WatchStatsSummary {
+        var total = 0
+        var byType: [String: Int] = ["anime": 0, "movie": 0, "tv": 0, "short": 0, "live": 0]
+        for b in buckets.values {
+            total += max(0, b.seconds)
+            byType["anime", default: 0] += b.anime
+            byType["movie", default: 0] += b.movie
+            byType["tv", default: 0] += b.tv
+            byType["short", default: 0] += b.short
+            byType["live", default: 0] += b.live
+        }
+        var last7: [DailyWatchBucket] = []
+        var weekSec = 0
+        for offset in (-6)...0 {
+            let dk = shiftDateKey(today, days: offset)
+            let b = buckets[dk] ?? DailyWatchBucket(date: dk)
+            weekSec += b.seconds
+            last7.append(b)
+        }
+        let todaySec = buckets[today]?.seconds ?? 0
+        var streak = 0
+        var cursor = todaySec >= 30 ? today : shiftDateKey(today, days: -1)
+        for _ in 0..<90 {
+            if let b = buckets[cursor], b.seconds >= 30 {
+                streak += 1
+                cursor = shiftDateKey(cursor, days: -1)
+            } else {
+                break
+            }
+        }
+        return WatchStatsSummary(
+            todaySeconds: todaySec,
+            weekSeconds: weekSec,
+            totalSeconds: total,
+            streakDays: streak,
+            last7Days: last7,
+            byType: byType
+        )
+    }
+
+    static func formatDuration(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return "\(s)秒" }
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        if h > 0 { return m > 0 ? "\(h)小时\(m)分" : "\(h)小时" }
+        return "\(m)分钟"
+    }
+}

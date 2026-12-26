@@ -332,6 +332,8 @@ struct VodPlayerView: View {
     @State private var timeObserver: Any? = nil
     @State private var endObserver: NSObjectProtocol? = nil
     @State private var lastSavedAt: Date = .distantPast
+    @State private var pendingWatchSec: Int = 0
+    @State private var skipSourceLabel: String = ""
     @State private var outroTriggeredForEp = -1
     @State private var didFinalize = false
     @State private var itemStatusObs: NSKeyValueObservation? = nil
@@ -941,8 +943,11 @@ struct VodPlayerView: View {
 
     private func loadSkipTimesForActiveEpisode() {
         skipSegments = []
+        skipSourceLabel = ""
         introAutoSkippedEp = -1
-        guard store.isLoggedIn, mediaItem.tmdbId > 0 else { return }
+        let cleanTitle = mediaItem.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanOrig = mediaItem.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.isLoggedIn, (mediaItem.tmdbId > 0 || !cleanTitle.isEmpty || !cleanOrig.isEmpty) else { return }
         let isMovie = mediaItem.mediaType == "movie" || mediaItem.tmdbType == "movie"
         let season = isMovie
             ? 0
@@ -954,11 +959,26 @@ struct VodPlayerView: View {
         let tmdbId = mediaItem.tmdbId
         let mType = isMovie ? "movie" : "tv"
         Task {
-            let list = await ApiClient.shared.fetchSkipTimes(tmdbId: tmdbId, mediaType: mType, season: season, episode: epNum)
+            let result = await ApiClient.shared.fetchSkipTimes(
+                tmdbId: tmdbId,
+                title: cleanTitle,
+                originalTitle: cleanOrig,
+                mediaType: mType,
+                season: season,
+                episode: epNum
+            )
             guard epIdx == targetEpIdx else { return }
-            skipSegments = list
-            if !list.isEmpty {
-                pushVodDiag("TheIntroDB 命中 \(list.count) 段")
+            skipSegments = result.segments
+            if result.source == "aniskip" {
+                skipSourceLabel = "AniSkip"
+            } else if result.source == "theintrodb" {
+                skipSourceLabel = "TheIntroDB"
+            } else {
+                skipSourceLabel = ""
+            }
+            if !result.segments.isEmpty {
+                let srcName = skipSourceLabel.isEmpty ? "社区数据库" : skipSourceLabel
+                pushVodDiag("\(srcName) 命中 \(result.segments.count) 段")
             }
         }
     }
@@ -1006,15 +1026,16 @@ struct VodPlayerView: View {
                         triggerAutoScrobbleIfNeeded(epNum: activeEpNumber)
                     }
                     let skipCfg = store.effectiveSkipConfig(for: mediaItem.progressKey)
-                    if skipCfg.skipIntro > 0 && introAutoSkippedEp != epIdx,
-                       let dbIntro = skipSegments.first(where: { $0.type == "intro" && ($0.endSec ?? 0) > $0.startSec }),
+                    if (store.smartSkipEnabled || skipCfg.skipIntro > 0) && introAutoSkippedEp != epIdx,
+                       let dbIntro = skipSegments.first(where: { ($0.type == "intro" || $0.type == "recap") && ($0.endSec ?? 0) > $0.startSec }),
                        let introEnd = dbIntro.endSec,
                        currentPos >= dbIntro.startSec && currentPos < introEnd - 1 {
                         introAutoSkippedEp = epIdx
                         player.seek(to: CMTime(seconds: introEnd, preferredTimescale: 600))
                         currentPos = introEnd
-                        pushVodDiag("TheIntroDB 精准跳过片头 → \(Int(introEnd))s")
-                        showBanner("TheIntroDB 已精准跳过片头")
+                        let srcName = skipSourceLabel.isEmpty ? "社区精准" : skipSourceLabel
+                        pushVodDiag("\(srcName) 精准跳过\(dbIntro.label) → \(Int(introEnd))s")
+                        showBanner("\(srcName) 已精准跳过\(dbIntro.label)")
                     }
                     let hasNext = (activeSource?.episodes.count ?? 0) > epIdx + 1
                     let remain = dur - currentPos
@@ -1026,14 +1047,15 @@ struct VodPlayerView: View {
                     let dbCredits = skipSegments.first(where: { $0.type == "credits" })
                     let hitDbCredits = dbCredits != nil && currentPos >= (dbCredits?.startSec ?? Double.greatestFiniteMagnitude)
                     let hitFixedOutro = dbCredits == nil && skipCfg.skipOutro > 0 && dur > Double(skipCfg.skipOutro + 30) && currentPos >= dur - Double(skipCfg.skipOutro)
-                    if skipCfg.skipOutro > 0 && mediaItem.mediaType != "movie",
+                    if (store.smartSkipEnabled || skipCfg.skipOutro > 0) && mediaItem.mediaType != "movie",
                        outroTriggeredForEp != epIdx,
                        (hitDbCredits || hitFixedOutro) {
                         outroTriggeredForEp = epIdx
                         triggerAutoScrobbleIfNeeded(epNum: activeEpNumber)
                         if hasNext {
                             epIdx += 1
-                            showBanner(hitDbCredits ? "TheIntroDB 已跳过片尾，切至下一集" : "已自动跳过片尾，切至下一集")
+                            let srcName = skipSourceLabel.isEmpty ? "社区精准" : skipSourceLabel
+                            showBanner(hitDbCredits ? "\(srcName) 已跳过片尾，切至下一集" : "已自动跳过片尾，切至下一集")
                             playCurrent(resumeSec: 0)
                             return
                         }
@@ -1053,6 +1075,14 @@ struct VodPlayerView: View {
                 }
             } else {
                 bufferStallSince = nil
+            }
+            if player.timeControlStatus == .playing {
+                pendingWatchSec += 2
+                if pendingWatchSec >= 60 {
+                    let delta = pendingWatchSec
+                    pendingWatchSec = 0
+                    store.recordWatchDuration(seconds: delta, mediaType: mediaItem.mediaType)
+                }
             }
             syncProgress(force: false)
         }
@@ -1111,7 +1141,9 @@ struct VodPlayerView: View {
             skipIntro: skipCfg.skipIntro,
             skipOutro: skipCfg.skipOutro
         )
+        let lease = force ? BackgroundTaskLease(name: "YunzhongSyncProgressTV") : nil
         Task {
+            defer { lease?.end() }
             await ApiClient.shared.savePlayProgress(p)
             if force {
                 DispatchQueue.main.async {
@@ -1124,6 +1156,10 @@ struct VodPlayerView: View {
     private func finalizePlaybackIfNeeded() {
         guard !didFinalize else { return }
         didFinalize = true
+        if pendingWatchSec >= 5 {
+            store.recordWatchDuration(seconds: pendingWatchSec, mediaType: mediaItem.mediaType)
+            pendingWatchSec = 0
+        }
         let pos = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentPos
         currentPos = pos
         syncProgress(force: true)
