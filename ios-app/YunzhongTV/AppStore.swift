@@ -512,7 +512,7 @@ final class AppStore: ObservableObject {
             if urlKind == .epgXml {
                 setIptvEpgUrl(raw)
                 if isLoggedIn {
-                    _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: raw)
+                    _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, merge: true, epgUrl: raw)
                 }
                 return (true, "已智能配置 EPG 节目单链接")
             }
@@ -526,7 +526,7 @@ final class AppStore: ObservableObject {
             if isHttpUrl {
                 setIptvEpgUrl(raw)
                 if isLoggedIn {
-                    _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: raw)
+                    _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, merge: true, epgUrl: raw)
                 }
                 return (true, "已智能配置 EPG 节目单")
             }
@@ -543,7 +543,7 @@ final class AppStore: ObservableObject {
                 setIptvEpgUrl(epg)
             }
             if isLoggedIn {
-                _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: iptvEpgUrl)
+                _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, merge: true, epgUrl: iptvEpgUrl)
             }
             return (true, "已恢复 \(parsed.iptvSources.count) 个直播源配置")
         case .iptvPlaylist:
@@ -555,7 +555,7 @@ final class AppStore: ObservableObject {
                 : customName.trimmingCharacters(in: .whitespacesAndNewlines)
             addOrUpdateLocalIptv(id: nil, name: srcName, url: raw)
             if isLoggedIn {
-                _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, epgUrl: iptvEpgUrl)
+                _ = try? await ApiClient.shared.syncIptvSources(sources: iptvSources, activeId: activeIptvSourceId, merge: true, epgUrl: iptvEpgUrl)
             }
             return (true, "已智能导入直播源「\(srcName)」")
         case .unknown:
