@@ -341,9 +341,96 @@ final class SystemVolumeController: ObservableObject {
     func setVolume(_ value: Float) {
         let clamped = max(0.0, min(1.0, value))
         DispatchQueue.main.async { [weak self] in
-            self?.slider?.setValue(clamped, animated: false)
-            self?.slider?.sendActions(for: .valueChanged)
+            if let active = self?.slider ?? MainRootContainerViewController.shared?.activeVolumeSlider {
+                active.setValue(clamped, animated: false)
+                active.sendActions(for: .valueChanged)
+            }
         }
+    }
+}
+
+@MainActor
+final class VolumeButtonMonitor: ObservableObject {
+    @Published var hudVolume: Float? = nil
+    private var observation: NSKeyValueObservation? = nil
+    private var dismissTask: Task<Void, Never>? = nil
+    private var hasReceivedInitial: Bool = false
+    private var suppressUntil: Date = .distantPast
+
+    func start() {
+        guard observation == nil else { return }
+        hasReceivedInitial = false
+        let session = AVAudioSession.sharedInstance()
+        observation = session.observe(\.outputVolume, options: [.new]) { [weak self] s, _ in
+            let vol = s.outputVolume
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if !self.hasReceivedInitial {
+                    self.hasReceivedInitial = true
+                    return
+                }
+                if Date() < self.suppressUntil {
+                    return
+                }
+                self.show(volume: vol)
+            }
+        }
+    }
+
+    func stop() {
+        observation?.invalidate()
+        observation = nil
+        dismissTask?.cancel()
+        dismissTask = nil
+        hudVolume = nil
+    }
+
+    func suppressNextChange() {
+        suppressUntil = Date().addingTimeInterval(0.35)
+    }
+
+    private func show(volume: Float) {
+        let clamped = max(0, min(1, volume))
+        withAnimation(.easeOut(duration: 0.14)) {
+            hudVolume = clamped
+        }
+        dismissTask?.cancel()
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                self?.hudVolume = nil
+            }
+        }
+    }
+}
+
+private struct LandscapeVolumeHudPill: View {
+    let volume: Float
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: volume <= 0.01 ? "speaker.slash.fill" : (volume < 0.4 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(width: 112, height: 5)
+                Capsule()
+                    .fill(AppTheme.accent)
+                    .frame(width: max(4, 112 * CGFloat(max(0, min(1, volume)))), height: 5)
+            }
+            Text("\(Int(round(volume * 100)))%")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(.white)
+                .frame(width: 34, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(Color.black.opacity(0.8)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+        .allowsHitTesting(false)
     }
 }
 
@@ -385,6 +472,7 @@ struct VodPlayerView: View {
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PiPControllerHolder()
     @StateObject private var volumeController = SystemVolumeController()
+    @StateObject private var volumeMonitor = VolumeButtonMonitor()
     @StateObject private var m3u8Loader = LocalM3u8ResourceLoader()
     @ObservedObject private var orientationState = OrientationState.shared
     @GestureState private var isHoldingFastForward: Bool = false
@@ -726,6 +814,54 @@ struct VodPlayerView: View {
                         .transition(.opacity)
                     }
                 }
+
+                // Landscape physical-button Volume HUD (rotates with player canvas)
+                if let vol = volumeMonitor.hudVolume {
+                    VStack {
+                        LandscapeVolumeHudPill(volume: vol)
+                            .padding(.top, topSafePad + 6)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+
+                // In-canvas right-side landscape drawers (never portrait bottom sheets!)
+                if showEpisodesSheet || showSourcesSheet || showSkipSheet {
+                    ZStack(alignment: .trailing) {
+                        Color.black.opacity(0.45)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showEpisodesSheet = false
+                                    showSourcesSheet = false
+                                    showSkipSheet = false
+                                }
+                                scheduleAutoHide()
+                            }
+
+                        let drawerWidth = min(380, max(270, canvasSize.width * 0.46))
+                        Group {
+                            if showEpisodesSheet {
+                                episodesDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
+                            } else if showSourcesSheet {
+                                sourcesDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
+                            } else {
+                                skipSettingsDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
+                            }
+                        }
+                        .frame(width: drawerWidth, height: canvasSize.height)
+                        .background(Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.95))
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.14))
+                                .frame(width: 1)
+                        }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+                    .zIndex(50)
+                }
                 }
                 .frame(width: canvasSize.width, height: canvasSize.height)
                 .clipped()
@@ -742,6 +878,7 @@ struct VodPlayerView: View {
             didFinalize = false
             attachObservers()
             setupRemoteCommands()
+            volumeMonitor.start()
             playCurrent(resumeSec: initialPosition)
             scheduleAutoHide()
         }
@@ -751,6 +888,7 @@ struct VodPlayerView: View {
             startupWatchdogTask?.cancel()
             seekHudTask?.cancel()
             m3u8Loader.cancelAll()
+            volumeMonitor.stop()
             detachObservers()
             clearRemoteCommands()
             UIApplication.shared.isIdleTimerDisabled = false
@@ -759,15 +897,6 @@ struct VodPlayerView: View {
             if onClose == nil {
                 OrientationManager.lockPortraitIfPhone()
             }
-        }
-        .sheet(isPresented: $showEpisodesSheet) {
-            episodesSheetView
-        }
-        .sheet(isPresented: $showSourcesSheet) {
-            sourcesSheetView
-        }
-        .sheet(isPresented: $showSkipSheet) {
-            skipSettingsSheet
         }
     }
 
@@ -1064,219 +1193,262 @@ struct VodPlayerView: View {
         }
     }
 
-    // MARK: - Sheets
+    // MARK: - Landscape Side Drawers
 
-    private var episodesSheetView: some View {
-        NavigationStack {
-            let watchedSet = store.watchedEpisodes(for: mediaItem.progressKey)
-            VStack(spacing: 0) {
-                if let sr = activeSource {
-                    let chunks = sr.episodes.count > 48
-                        ? PlaySourceResult.buildEpisodeChunks(total: sr.episodes.count, chunkSize: 50)
-                        : []
-                    let safeChunkIdx = chunks.isEmpty ? 0 : max(0, min(selectedSheetChunk, chunks.count - 1))
-                    let start = chunks.isEmpty ? 0 : chunks[safeChunkIdx].startIndex
-                    let end = chunks.isEmpty ? sr.episodes.count : chunks[safeChunkIdx].endIndex
-                    let basePairs = (start..<end).map { ($0, sr.episodes[$0]) }
-                    let visiblePairs = reverseSheetEpisodes ? Array(basePairs.reversed()) : basePairs
+    private func drawerHeader(title: String, onClose: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer()
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+        }
+    }
 
-                    if !chunks.isEmpty || sr.episodes.count > 1 {
-                        HStack(spacing: 10) {
-                            if !chunks.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-                                        ForEach(chunks) { chunk in
-                                            Button(chunk.label) {
-                                                selectedSheetChunk = chunk.id
-                                                Haptics.selection()
-                                            }
-                                            .buttonStyle(MobilePillButtonStyle(selected: chunk.id == safeChunkIdx))
+    private func episodesDrawerView(topPad: CGFloat, bottomPad: CGFloat, trailingPad: CGFloat) -> some View {
+        let watchedSet = store.watchedEpisodes(for: mediaItem.progressKey)
+        return VStack(alignment: .leading, spacing: 10) {
+            drawerHeader(title: "选集（\(activeSource?.displayName ?? "")）") {
+                showEpisodesSheet = false
+                scheduleAutoHide()
+            }
+
+            if let sr = activeSource {
+                let chunks = sr.episodes.count > 48
+                    ? PlaySourceResult.buildEpisodeChunks(total: sr.episodes.count, chunkSize: 50)
+                    : []
+                let safeChunkIdx = chunks.isEmpty ? 0 : max(0, min(selectedSheetChunk, chunks.count - 1))
+                let start = chunks.isEmpty ? 0 : chunks[safeChunkIdx].startIndex
+                let end = chunks.isEmpty ? sr.episodes.count : chunks[safeChunkIdx].endIndex
+                let basePairs = (start..<end).map { ($0, sr.episodes[$0]) }
+                let visiblePairs = reverseSheetEpisodes ? Array(basePairs.reversed()) : basePairs
+
+                if !chunks.isEmpty || sr.episodes.count > 1 {
+                    HStack(spacing: 8) {
+                        if !chunks.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(chunks) { chunk in
+                                        Button(chunk.label) {
+                                            selectedSheetChunk = chunk.id
+                                            Haptics.selection()
                                         }
+                                        .buttonStyle(MobilePillButtonStyle(selected: chunk.id == safeChunkIdx))
                                     }
                                 }
-                            } else {
-                                Spacer()
                             }
-                            Button(reverseSheetEpisodes ? "倒序" : "正序") {
-                                reverseSheetEpisodes.toggle()
-                                Haptics.selection()
-                            }
-                            .buttonStyle(MobilePillButtonStyle(selected: reverseSheetEpisodes))
+                        } else {
+                            Spacer()
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                    }
-
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                                ForEach(visiblePairs, id: \.0) { idx, ep in
-                                    let num = PlaySourceResult.extractEpisodeNumber(ep.label)
-                                    let epNum = num > 0 ? num : (idx + 1)
-                                    let isWatched = watchedSet.contains(epNum)
-                                    Button {
-                                        showEpisodesSheet = false
-                                        epIdx = idx
-                                        playCurrent(resumeSec: 0)
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Text(ep.label).lineLimit(1)
-                                            if isWatched {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(idx == epIdx ? .white : AppTheme.accent)
-                                            }
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                    }
-                                    .buttonStyle(MobilePillButtonStyle(selected: idx == epIdx))
-                                    .id(idx)
-                                }
-                            }
-                            .padding(16)
+                        Button(reverseSheetEpisodes ? "倒序" : "正序") {
+                            reverseSheetEpisodes.toggle()
+                            Haptics.selection()
                         }
-                        .onAppear {
-                            selectedSheetChunk = sr.episodes.count > 48
-                                ? PlaySourceResult.chunkIndex(forEpisodeIndex: epIdx, total: sr.episodes.count, chunkSize: 50)
-                                : 0
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                                proxy.scrollTo(epIdx, anchor: .center)
-                            }
-                        }
+                        .buttonStyle(MobilePillButtonStyle(selected: reverseSheetEpisodes))
                     }
                 }
-            }
-            .background(AppTheme.bgGradient.ignoresSafeArea())
-            .navigationTitle("选集（\(activeSource?.displayName ?? "")）")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { showEpisodesSheet = false }
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                            ForEach(visiblePairs, id: \.0) { idx, ep in
+                                let num = PlaySourceResult.extractEpisodeNumber(ep.label)
+                                let epNum = num > 0 ? num : (idx + 1)
+                                let isWatched = watchedSet.contains(epNum)
+                                Button {
+                                    showEpisodesSheet = false
+                                    epIdx = idx
+                                    playCurrent(resumeSec: 0)
+                                    scheduleAutoHide()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text(ep.label)
+                                            .font(.system(size: 12, weight: idx == epIdx ? .bold : .medium))
+                                            .lineLimit(1)
+                                        if isWatched {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(idx == epIdx ? .white : AppTheme.accent)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(MobilePillButtonStyle(selected: idx == epIdx))
+                                .id(idx)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .onAppear {
+                        selectedSheetChunk = sr.episodes.count > 48
+                            ? PlaySourceResult.chunkIndex(forEpisodeIndex: epIdx, total: sr.episodes.count, chunkSize: 50)
+                            : 0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            proxy.scrollTo(epIdx, anchor: .center)
+                        }
+                    }
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .padding(.top, topPad + 6)
+        .padding(.bottom, bottomPad)
+        .padding(.leading, 14)
+        .padding(.trailing, trailingPad)
     }
 
-    private var sourcesSheetView: some View {
-        NavigationStack {
+    private func sourcesDrawerView(topPad: CGFloat, bottomPad: CGFloat, trailingPad: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            drawerHeader(title: "切换播放线路") {
+                showSourcesSheet = false
+                scheduleAutoHide()
+            }
             ScrollViewReader { proxy in
-                List {
-                    ForEach(Array(sources.enumerated()), id: \.offset) { idx, sr in
-                        Button {
-                            showSourcesSheet = false
-                            switchSource(to: idx)
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(sr.displayName)
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(idx == sourceIdx ? AppTheme.accent : AppTheme.textPrimary)
-                                    Text("\(sr.episodes.count) 集" + (sr.formattedLatency.isEmpty ? "" : " · \(sr.formattedLatency)"))
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(AppTheme.textMuted)
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(Array(sources.enumerated()), id: \.offset) { idx, sr in
+                            Button {
+                                showSourcesSheet = false
+                                switchSource(to: idx)
+                                scheduleAutoHide()
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(sr.displayName)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(idx == sourceIdx ? AppTheme.accent : .white)
+                                        Text("\(sr.episodes.count) 集" + (sr.formattedLatency.isEmpty ? "" : " · \(sr.formattedLatency)"))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.6))
+                                    }
+                                    Spacer()
+                                    if idx == sourceIdx {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(AppTheme.accent)
+                                    }
                                 }
-                                Spacer()
-                                if idx == sourceIdx {
-                                    Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
-                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(idx == sourceIdx ? AppTheme.accent.opacity(0.18) : Color.white.opacity(0.06))
+                                )
                             }
+                            .id(idx)
                         }
-                        .id(idx)
                     }
                 }
                 .onAppear { proxy.scrollTo(sourceIdx, anchor: .center) }
             }
-            .navigationTitle("切换播放线路")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { showSourcesSheet = false }
-                }
-            }
         }
-        .presentationDetents([.medium, .large])
+        .padding(.top, topPad + 6)
+        .padding(.bottom, bottomPad)
+        .padding(.leading, 14)
+        .padding(.trailing, trailingPad)
     }
 
-    private var skipSettingsSheet: some View {
-        NavigationStack {
-            let curCfg = store.effectiveSkipConfig(for: mediaItem.progressKey)
-            Form {
-                Section("社区精准跳片头/尾") {
-                    Toggle("自动跳过片头/片尾（TheIntroDB / AniSkip）", isOn: Binding(
-                        get: { store.smartSkipEnabled },
-                        set: { store.setSmartSkipEnabled($0) }
-                    ))
-                    if skipLoading {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .scaleEffect(0.85)
-                            Text("正在查询本集精准时间...")
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.textMuted)
-                        }
-                    } else if !skipSegments.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
+    private func skipSettingsDrawerView(topPad: CGFloat, bottomPad: CGFloat, trailingPad: CGFloat) -> some View {
+        let curCfg = store.effectiveSkipConfig(for: mediaItem.progressKey)
+        return VStack(alignment: .leading, spacing: 10) {
+            drawerHeader(title: "片头 / 片尾设置") {
+                showSkipSheet = false
+                scheduleAutoHide()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("社区精准自动跳过", isOn: Binding(
+                            get: { store.smartSkipEnabled },
+                            set: { store.setSmartSkipEnabled($0) }
+                        ))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .tint(AppTheme.accent)
+
+                        if skipLoading {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.75).tint(AppTheme.accent)
+                                Text("正在查询本集精准时间...")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                        } else if !skipSegments.isEmpty {
                             Text("来源：\(skipSourceLabel.isEmpty ? "社区数据库" : skipSourceLabel)")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.accent)
                             ForEach(skipSegments) { seg in
                                 let rangeText = seg.endSec.map { "\(formatClock(seg.startSec))–\(formatClock($0))" } ?? "\(formatClock(seg.startSec))–片尾"
                                 Text("\(seg.label)：\(rangeText)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.white)
                             }
+                        } else {
+                            Text("本集暂无社区精准时间（可使用下方手动设置）")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
                         }
-                    } else {
-                        Text("本集暂无社区精准时间（可使用下方手动设置）")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.textMuted)
+
+                        Button("重新获取社区时间") {
+                            loadSkipTimesForActiveEpisode()
+                        }
+                        .buttonStyle(MobilePillButtonStyle())
                     }
-                    Button("重新获取社区时间") {
-                        loadSkipTimesForActiveEpisode()
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("手动默认：片头 \(curCfg.skipIntro)s · 片尾 \(curCfg.skipOutro)s")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.7))
+
+                        Button("快进 +85 秒") {
+                            seekBy(85)
+                            showBanner("已快进 85 秒")
+                            showSkipSheet = false
+                        }
+                        .buttonStyle(MobilePillButtonStyle())
+
+                        Button("设当前位置为跳片头（\(Int(currentPos))s）") {
+                            store.setShowSkipOverride(for: mediaItem.progressKey, intro: max(0, Int(currentPos)))
+                            syncProgress(force: true)
+                            showBanner("已设为跳片头 \(Int(currentPos))s")
+                            showSkipSheet = false
+                        }
+                        .buttonStyle(MobilePillButtonStyle())
+
+                        Button("设剩余时长为跳片尾") {
+                            guard currentDur > currentPos else { return }
+                            let remain = max(0, min(600, Int(currentDur - currentPos)))
+                            store.setShowSkipOverride(for: mediaItem.progressKey, outro: remain)
+                            syncProgress(force: true)
+                            showBanner("已设为跳片尾 \(remain)s")
+                            showSkipSheet = false
+                        }
+                        .buttonStyle(MobilePillButtonStyle())
+
+                        Button("恢复全局默认") {
+                            store.clearShowSkipOverride(for: mediaItem.progressKey)
+                            showBanner("已恢复全局默认跳片头/尾")
+                            showSkipSheet = false
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.danger)
+                        .padding(.top, 2)
                     }
-                }
-                Section("本剧手动默认设置") {
-                    Text("跳片头：\(curCfg.skipIntro) 秒 · 跳片尾：\(curCfg.skipOutro) 秒")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.textMuted)
-                }
-                Section("快捷操作") {
-                    Button("快进 +85 秒") {
-                        seekBy(85)
-                        showBanner("已快进 85 秒")
-                        showSkipSheet = false
-                    }
-                    Button("设当前位置为本剧跳片头（\(Int(currentPos))s）") {
-                        store.setShowSkipOverride(for: mediaItem.progressKey, intro: max(0, Int(currentPos)))
-                        syncProgress(force: true)
-                        showBanner("已设为跳片头 \(Int(currentPos))s")
-                        showSkipSheet = false
-                    }
-                    Button("设剩余时长为本剧跳片尾") {
-                        guard currentDur > currentPos else { return }
-                        let remain = max(0, min(600, Int(currentDur - currentPos)))
-                        store.setShowSkipOverride(for: mediaItem.progressKey, outro: remain)
-                        syncProgress(force: true)
-                        showBanner("已设为跳片尾 \(remain)s")
-                        showSkipSheet = false
-                    }
-                    Button("恢复全局默认", role: .destructive) {
-                        store.clearShowSkipOverride(for: mediaItem.progressKey)
-                        showBanner("已恢复全局默认跳片头/尾")
-                        showSkipSheet = false
-                    }
-                }
-            }
-            .navigationTitle("片头 / 片尾设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { showSkipSheet = false }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .padding(.top, topPad + 6)
+        .padding(.bottom, bottomPad)
+        .padding(.leading, 14)
+        .padding(.trailing, trailingPad)
     }
 
     // MARK: - Gestures
@@ -1317,6 +1489,7 @@ struct VodPlayerView: View {
         case .volume:
             let delta = Float(-value.translation.height / max(1, size.height * 0.65))
             let next = max(0, min(1, dragStartVolume + delta))
+            volumeMonitor.suppressNextChange()
             volumeController.setVolume(next)
             gestureHudIcon = "speaker.wave.2.fill"
             gestureHudText = "音量 \(Int(next * 100))%"
@@ -2033,6 +2206,7 @@ struct IptvPlayerView: View {
 
     @State private var player = AVPlayer()
     @StateObject private var pipHolder = PiPControllerHolder()
+    @StateObject private var volumeMonitor = VolumeButtonMonitor()
     @ObservedObject private var orientationState = OrientationState.shared
     @State private var exitSwipeHint: String? = nil
     @State private var channelIdx: Int
@@ -2269,6 +2443,51 @@ struct IptvPlayerView: View {
                         .background(LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
                     }
                 }
+
+                // Landscape physical-button Volume HUD (rotates with live player canvas)
+                if let vol = volumeMonitor.hudVolume {
+                    VStack {
+                        LandscapeVolumeHudPill(volume: vol)
+                            .padding(.top, topSafePad + 6)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+
+                // In-canvas right-side landscape drawers for IPTV channels & 7-day catch-up
+                if showChannelsSheet || showCatchupSheet {
+                    ZStack(alignment: .trailing) {
+                        Color.black.opacity(0.45)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showChannelsSheet = false
+                                    showCatchupSheet = false
+                                }
+                                scheduleAutoHide()
+                            }
+
+                        let drawerWidth = min(380, max(270, canvasSize.width * 0.46))
+                        Group {
+                            if showCatchupSheet {
+                                iptvCatchupDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
+                            } else {
+                                iptvChannelsDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
+                            }
+                        }
+                        .frame(width: drawerWidth, height: canvasSize.height)
+                        .background(Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.95))
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.14))
+                                .frame(width: 1)
+                        }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+                    .zIndex(50)
+                }
                 }
                 .frame(width: canvasSize.width, height: canvasSize.height)
                 .clipped()
@@ -2279,6 +2498,7 @@ struct IptvPlayerView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .onAppear {
                 attachTimeControlObserver()
+                volumeMonitor.start()
                 playCurrentChannel()
                 scheduleAutoHide()
             }
@@ -2293,6 +2513,7 @@ struct IptvPlayerView: View {
             statusObs?.invalidate()
             timeControlObs?.invalidate()
             timeControlObs = nil
+            volumeMonitor.stop()
             player.pause()
             player.replaceCurrentItem(with: nil)
             UIApplication.shared.isIdleTimerDisabled = false
@@ -2301,12 +2522,32 @@ struct IptvPlayerView: View {
                 OrientationManager.lockPortraitIfPhone()
             }
         }
-        .sheet(isPresented: $showCatchupSheet) {
-            NavigationStack {
-                List {
+    }
+
+    private func iptvCatchupDrawerView(topPad: CGFloat, bottomPad: CGFloat, trailingPad: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("7天回看 / 时移")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Button {
+                    showCatchupSheet = false
+                    scheduleAutoHide()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
                     if let ch = activeChannel, let cuCfg = ch.catchup(at: lineIdx), ch.urls.indices.contains(lineIdx) {
                         let base = ch.urls[lineIdx]
-                        Section("快捷时移") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("快捷时移")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
                             ForEach([("回看 30 分钟前", 1800.0), ("回看 1 小时前", 3600.0), ("回看 2 小时前", 7200.0), ("昨天此时", 86400.0)], id: \.0) { item in
                                 Button(item.0) {
                                     let now = Date().timeIntervalSince1970
@@ -2317,6 +2558,7 @@ struct IptvPlayerView: View {
                                         playCurrentChannel()
                                     }
                                 }
+                                .buttonStyle(MobilePillButtonStyle())
                             }
                             if catchupUrl != nil {
                                 Button("回到实时直播") {
@@ -2325,16 +2567,22 @@ struct IptvPlayerView: View {
                                     catchupLabel = nil
                                     playCurrentChannel()
                                 }
-                                .foregroundStyle(AppTheme.accent)
+                                .buttonStyle(MobilePillButtonStyle(selected: true))
                             }
                         }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
 
                         let past = store.pastPrograms(for: ch.name, days: cuCfg.days)
-                        Section("历史节目单（近 \(cuCfg.days) 天）") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("历史节目单（近 \(cuCfg.days) 天）")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
                             if past.isEmpty {
                                 Text("暂无历史 EPG 节目单，可直接使用上方快捷时移。")
                                     .font(.caption)
-                                    .foregroundStyle(AppTheme.textMuted)
+                                    .foregroundStyle(.white.opacity(0.55))
                             } else {
                                 ForEach(past.prefix(60)) { prog in
                                     Button {
@@ -2348,77 +2596,102 @@ struct IptvPlayerView: View {
                                         HStack {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(prog.title)
-                                                    .font(.system(size: 14, weight: .semibold))
-                                                    .foregroundStyle(AppTheme.textPrimary)
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(.white)
                                                     .lineLimit(1)
                                                 Text(formatCatchupRange(start: prog.start, end: prog.end))
                                                     .font(.caption2)
-                                                    .foregroundStyle(AppTheme.textMuted)
+                                                    .foregroundStyle(.white.opacity(0.6))
                                             }
                                             Spacer()
                                             Image(systemName: "clock.arrow.circlepath")
                                                 .foregroundStyle(AppTheme.accent)
                                         }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8)
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
                                     }
                                 }
                             }
                         }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
                     } else {
                         Text("当前频道未提供 M3U catchup 回看模板。")
-                            .foregroundStyle(AppTheme.textMuted)
-                    }
-                }
-                .navigationTitle("7天回看 / 时移")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("关闭") { showCatchupSheet = false }
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
                     }
                 }
             }
-            .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showChannelsSheet) {
-            NavigationStack {
-                ScrollViewReader { proxy in
-                    List {
+        .padding(.top, topPad + 6)
+        .padding(.bottom, bottomPad)
+        .padding(.leading, 14)
+        .padding(.trailing, trailingPad)
+    }
+
+    private func iptvChannelsDrawerView(topPad: CGFloat, bottomPad: CGFloat, trailingPad: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("切换频道")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Button {
+                    showChannelsSheet = false
+                    scheduleAutoHide()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 6) {
                         ForEach(Array(channels.enumerated()), id: \.offset) { idx, ch in
                             Button {
                                 showChannelsSheet = false
                                 channelIdx = idx
                                 lineIdx = 0
+                                catchupUrl = nil
+                                catchupLabel = nil
                                 playCurrentChannel()
+                                scheduleAutoHide()
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(ch.name)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(idx == channelIdx ? AppTheme.accent : AppTheme.textPrimary)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(idx == channelIdx ? AppTheme.accent : .white)
                                         Text(ch.group)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(AppTheme.textMuted)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.6))
                                     }
                                     Spacer()
                                     if idx == channelIdx {
                                         Image(systemName: "play.fill").foregroundStyle(AppTheme.accent)
                                     }
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(idx == channelIdx ? AppTheme.accent.opacity(0.18) : Color.white.opacity(0.06))
+                                )
                             }
                             .id(idx)
                         }
                     }
-                    .onAppear { proxy.scrollTo(channelIdx, anchor: .center) }
                 }
-                .navigationTitle("切换频道")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("完成") { showChannelsSheet = false }
-                    }
-                }
+                .onAppear { proxy.scrollTo(channelIdx, anchor: .center) }
             }
-            .presentationDetents([.medium, .large])
         }
+        .padding(.top, topPad + 6)
+        .padding(.bottom, bottomPad)
+        .padding(.leading, 14)
+        .padding(.trailing, trailingPad)
     }
 
     private var iptvDiagRows: [(String, String)] {

@@ -112,6 +112,11 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 16.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.4.1 彻底重构单窗口 UIKit 生命周期（横屏状态栏/音量条/侧边抽屉）
+            - **纯 UIKit 单窗口架构（`@main IosAppDelegate` + `IosSceneDelegate` + `MainRootContainerViewController`）**：彻底移除导致 iOS 26 状态栏常驻与方向锁死的 SwiftUI `WindowGroup` 包装与第二 `UIWindow`；由单个 `.normal` 窗口根容器 100% 接管 `prefersStatusBarHidden`、`prefersHomeIndicatorAutoHidden` 与 `supportedInterfaceOrientations`
+            - **横屏物理音量键 HUD**：播放期间在主窗口挂载离屏 `MPVolumeView` 接管系统竖屏侧边音量条，通过 `AVAudioSession.outputVolume` KVO 在横屏画布顶部居中绘制横向音量进度 HUD
+            - **播放内全量侧边横屏抽屉**：移除点播（选集/换线/片头片尾设置）与直播（切换频道/7天回看）的全部系统竖屏底部 `.sheet`，改为与视频画布同轴旋转的右侧毛玻璃抽屉
+
             ### v3.4.0 借鉴 Leaflow 六大原生架构升级
             - **海报 ImageIO 降采样 + 并发闸门 + SHA-256 磁盘 LRU 缓存**：新增零依赖 `AsyncPermitGate` 与 `DiskImageLRUCache`（120MB 自动淘汰），大幅降低滚动掉帧与内存占用
             - **全局统一四级 Toast 提示（`AppToastPresenter`）**：成功/信息/警告/错误统一灵动浮层提示，取代零散页面 banner

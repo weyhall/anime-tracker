@@ -1,24 +1,24 @@
 import SwiftUI
 
-@main
-struct YunzhongTVApp: App {
-    @UIApplicationDelegateAdaptor(IosAppDelegate.self) private var appDelegate
+struct RootTabHostView: View {
     @StateObject private var store = AppStore()
 
-    var body: some Scene {
-        WindowGroup {
-            RootTabView()
-                .environmentObject(store)
-                .preferredColorScheme(.dark)
-                .tint(AppTheme.accent)
-                .onOpenURL { url in
-                    handleDeepLink(url)
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .yunzhongQuickAction)) { note in
-                    guard let action = note.object as? String else { return }
-                    handleQuickAction(action)
-                }
-        }
+    var body: some View {
+        RootTabView()
+            .environmentObject(store)
+            .preferredColorScheme(.dark)
+            .tint(AppTheme.accent)
+            .onOpenURL { url in
+                handleDeepLink(url)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .yunzhongDeepLink)) { note in
+                guard let url = note.object as? URL else { return }
+                handleDeepLink(url)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .yunzhongQuickAction)) { note in
+                guard let action = note.object as? String else { return }
+                handleQuickAction(action)
+            }
     }
 
     private func handleDeepLink(_ url: URL) {

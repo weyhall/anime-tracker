@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -8,11 +9,18 @@ import UIKit
 final class OrientationState: ObservableObject {
     static let shared = OrientationState()
     /// Automatically turns true ONLY when the OS refuses hardware landscape rotation
-    /// (e.g. Control Center Portrait Orientation Lock on iPhone or iOS scene quirk).
+    /// (e.g. Control Center Portrait Orientation Lock on iPhone or host container quirk).
     /// Immediately resets to false the moment hardware landscape activates or user exits.
     @Published var softLandscapeActive: Bool = false
     /// Records the last requestGeometryUpdate error for stream diagnostics visibility.
     @Published var lastGeometryError: String = ""
+}
+
+// MARK: - App Notifications
+
+extension Notification.Name {
+    static let yunzhongQuickAction = Notification.Name("yunzhongQuickAction")
+    static let yunzhongDeepLink = Notification.Name("yunzhongDeepLink")
 }
 
 // MARK: - Recursive Orientation Manager
@@ -20,6 +28,8 @@ final class OrientationState: ObservableObject {
 enum OrientationManager {
     static var mask: UIInterfaceOrientationMask = UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
     static var preferredPresentationOrientation: UIInterfaceOrientation = .portrait
+    static var isPlayerActive: Bool = false
+
     private static var fallbackCheckWorkItem: DispatchWorkItem?
     private static var retryWorkItem: DispatchWorkItem?
 
@@ -41,6 +51,7 @@ enum OrientationManager {
 
         vc.setNeedsUpdateOfSupportedInterfaceOrientations()
         vc.setNeedsStatusBarAppearanceUpdate()
+        vc.setNeedsUpdateOfHomeIndicatorAutoHidden()
         for child in vc.children {
             notifyAllViewControllers(from: child, visited: &visited)
         }
@@ -119,8 +130,9 @@ enum OrientationManager {
         }
 
         refreshAllOrientationMasks(in: windowScene)
+        MainRootContainerViewController.shared?.refreshSystemChrome()
 
-        let issueRequest: () -> Void = {
+        let requestBlock = {
             windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
                 let msg = error.localizedDescription
                 Task { @MainActor in
@@ -147,8 +159,10 @@ enum OrientationManager {
             }
         }
 
-        DispatchQueue.main.async {
-            issueRequest()
+        if Thread.isMainThread {
+            requestBlock()
+        } else {
+            DispatchQueue.main.async(execute: requestBlock)
         }
 
         if wantsLandscape {
@@ -225,14 +239,23 @@ enum OrientationManager {
     }
 }
 
-// MARK: - Plain UIViewController Container (Full Status Bar & Orientation Authority on iOS 16–26)
+// MARK: - Single-Window UIKit Root Container (100% Status Bar, Home Indicator & Rotation Authority)
 
-final class PlayerContainerViewController: UIViewController {
-    private let hostingController: UIHostingController<AnyView>
+final class MainRootContainerViewController: UIViewController {
+    static weak var shared: MainRootContainerViewController?
+
+    private let mainHostVC: UIHostingController<AnyView>
+    private var playerHostVC: UIHostingController<AnyView>? = nil
+    private var hiddenVolumeView: MPVolumeView? = nil
+
+    var activeVolumeSlider: UISlider? {
+        hiddenVolumeView?.subviews.first(where: { $0 is UISlider }) as? UISlider
+    }
 
     init(rootView: AnyView) {
-        self.hostingController = UIHostingController(rootView: rootView)
+        self.mainHostVC = UIHostingController(rootView: rootView)
         super.init(nibName: nil, bundle: nil)
+        MainRootContainerViewController.shared = self
     }
 
     @available(*, unavailable)
@@ -244,10 +267,21 @@ final class PlayerContainerViewController: UIViewController {
     override var childForStatusBarStyle: UIViewController? { nil }
     override var childForHomeIndicatorAutoHidden: UIViewController? { nil }
 
-    override var prefersStatusBarHidden: Bool { true }
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
-    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
-    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    override var prefersStatusBarHidden: Bool {
+        OrientationManager.isPlayerActive
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        .lightContent
+    }
+
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation {
+        .fade
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        OrientationManager.isPlayerActive
+    }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         OrientationManager.mask
@@ -257,48 +291,103 @@ final class PlayerContainerViewController: UIViewController {
         OrientationManager.preferredPresentationOrientation
     }
 
-    override var shouldAutorotate: Bool { true }
+    override var shouldAutorotate: Bool {
+        true
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
 
-        addChild(hostingController)
-        hostingController.view.backgroundColor = .black
-        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(hostingController.view)
+        addChild(mainHostVC)
+        mainHostVC.view.backgroundColor = .black
+        mainHostVC.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(mainHostVC.view)
         NSLayoutConstraint.activate([
-            hostingController.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            hostingController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            hostingController.view.topAnchor.constraint(equalTo: view.topAnchor),
-            hostingController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            mainHostVC.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            mainHostVC.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            mainHostVC.view.topAnchor.constraint(equalTo: view.topAnchor),
+            mainHostVC.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        hostingController.didMove(toParent: self)
+        mainHostVC.didMove(toParent: self)
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
+    func refreshSystemChrome() {
         setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
         setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        setNeedsStatusBarAppearanceUpdate()
-        setNeedsUpdateOfHomeIndicatorAutoHidden()
-        setNeedsUpdateOfSupportedInterfaceOrientations()
+    func presentPlayer(_ playerView: AnyView, initialLandscape: Bool) {
+        guard playerHostVC == nil else { return }
+
+        OrientationState.shared.softLandscapeActive = false
+        OrientationState.shared.lastGeometryError = ""
+        OrientationManager.isPlayerActive = true
+
+        // Mount an offscreen MPVolumeView directly in the active key window hierarchy
+        // so iOS suppresses the native portrait side Volume HUD while hardware buttons adjust volume.
+        if hiddenVolumeView == nil {
+            let vol = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 120, height: 40))
+            vol.alpha = 0.01
+            vol.isHidden = false
+            vol.showsRouteButton = false
+            vol.isUserInteractionEnabled = false
+            view.addSubview(vol)
+            hiddenVolumeView = vol
+        }
+
+        let host = UIHostingController(rootView: playerView)
+        host.view.backgroundColor = .black
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        host.didMove(toParent: self)
+        playerHostVC = host
+
+        if initialLandscape {
+            OrientationManager.prepareForLandscapePresentation()
+        }
+        refreshSystemChrome()
+        if initialLandscape {
+            OrientationManager.enterLandscape(allowSoftFallback: true)
+        }
+    }
+
+    func dismissPlayer(completion: (() -> Void)? = nil) {
+        OrientationState.shared.softLandscapeActive = false
+        OrientationState.shared.lastGeometryError = ""
+
+        if let host = playerHostVC {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            playerHostVC = nil
+        }
+
+        if let vol = hiddenVolumeView {
+            vol.removeFromSuperview()
+            hiddenVolumeView = nil
+        }
+
+        OrientationManager.isPlayerActive = false
+        refreshSystemChrome()
+        OrientationManager.lockPortraitIfPhone()
+        completion?()
     }
 }
 
-// MARK: - Dedicated UIWindow Player Presenter (Isolated from SwiftUI Root Hosting Controller)
+// MARK: - Player Presenter Facade
 
 @MainActor
 final class PlayerPresentationManager {
     static let shared = PlayerPresentationManager()
-    private var playerWindow: UIWindow?
-    private weak var previousKeyWindow: UIWindow?
-
     private init() {}
 
     func present<Content: View>(
@@ -306,75 +395,32 @@ final class PlayerPresentationManager {
         store: AppStore,
         @ViewBuilder content: (@escaping () -> Void) -> Content
     ) {
-        if playerWindow != nil {
-            return
-        }
-
-        guard let scene = OrientationManager.activeWindowScene() else {
-            return
-        }
-
-        previousKeyWindow = OrientationManager.activeKeyWindow(in: scene)
-        OrientationState.shared.softLandscapeActive = false
-        OrientationState.shared.lastGeometryError = ""
-
-        if initialLandscape {
-            OrientationManager.prepareForLandscapePresentation()
-        }
-
+        guard let root = MainRootContainerViewController.shared else { return }
         let closeAction: () -> Void = {
             PlayerPresentationManager.shared.dismiss()
         }
-
-        let rootView = content(closeAction)
+        let wrapped = content(closeAction)
             .environmentObject(store)
             .preferredColorScheme(.dark)
             .tint(AppTheme.accent)
             .statusBarHidden(true)
             .persistentSystemOverlays(.hidden)
 
-        let containerVC = PlayerContainerViewController(rootView: AnyView(rootView))
-        containerVC.modalPresentationStyle = .fullScreen
-        containerVC.modalPresentationCapturesStatusBarAppearance = true
-
-        let win = UIWindow(windowScene: scene)
-        win.windowLevel = .normal + 1
-        win.backgroundColor = .black
-        win.rootViewController = containerVC
-        playerWindow = win
-        win.makeKeyAndVisible()
-
-        containerVC.setNeedsStatusBarAppearanceUpdate()
-        containerVC.setNeedsUpdateOfHomeIndicatorAutoHidden()
-        containerVC.setNeedsUpdateOfSupportedInterfaceOrientations()
-
-        if initialLandscape {
-            OrientationManager.enterLandscape(allowSoftFallback: true)
-        }
+        root.presentPlayer(AnyView(wrapped), initialLandscape: initialLandscape)
     }
 
     func dismiss(completion: (() -> Void)? = nil) {
-        OrientationState.shared.softLandscapeActive = false
-        OrientationState.shared.lastGeometryError = ""
-
-        if let win = playerWindow {
-            win.isHidden = true
-            win.rootViewController = nil
-            playerWindow = nil
+        if let root = MainRootContainerViewController.shared {
+            root.dismissPlayer(completion: completion)
+        } else {
+            OrientationManager.isPlayerActive = false
+            OrientationManager.lockPortraitIfPhone()
+            completion?()
         }
-
-        if let prev = previousKeyWindow {
-            prev.makeKeyAndVisible()
-            prev.rootViewController?.setNeedsStatusBarAppearanceUpdate()
-            previousKeyWindow = nil
-        }
-
-        OrientationManager.lockPortraitIfPhone()
-        completion?()
     }
 }
 
-// MARK: - Audio Session & Clean AppDelegate
+// MARK: - Audio Session Helper
 
 func setPlaybackAudioSession(active: Bool) {
     let session = AVAudioSession.sharedInstance()
@@ -387,24 +433,27 @@ func setPlaybackAudioSession(active: Bool) {
     }
 }
 
-extension Notification.Name {
-    static let yunzhongQuickAction = Notification.Name("yunzhongQuickAction")
-}
+// MARK: - Native UIKit Entry Point (@main AppDelegate + SceneDelegate)
 
-final class IosAppDelegate: NSObject, UIApplicationDelegate {
+@main
+final class IosAppDelegate: UIResponder, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        // Default to .ambient so launching the app never interrupts user's background music.
         try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [])
         registerQuickActions(application)
-        if let shortcut = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcut.type)
-            }
-        }
         return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let cfg = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        cfg.delegateClass = IosSceneDelegate.self
+        return cfg
     }
 
     func application(
@@ -412,15 +461,6 @@ final class IosAppDelegate: NSObject, UIApplicationDelegate {
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
         OrientationManager.mask
-    }
-
-    func application(
-        _ application: UIApplication,
-        performActionFor shortcutItem: UIApplicationShortcutItem,
-        completionHandler: @escaping (Bool) -> Void
-    ) {
-        NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcutItem.type)
-        completionHandler(true)
     }
 
     private func registerQuickActions(_ application: UIApplication) {
@@ -450,5 +490,50 @@ final class IosAppDelegate: NSObject, UIApplicationDelegate {
                 icon: UIApplicationShortcutIcon(systemImageName: "bookmark.fill")
             )
         ]
+    }
+}
+
+final class IosSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let win = UIWindow(windowScene: windowScene)
+        win.windowLevel = .normal
+        win.overrideUserInterfaceStyle = .dark
+        win.backgroundColor = .black
+        win.rootViewController = MainRootContainerViewController(rootView: AnyView(RootTabHostView()))
+        self.window = win
+        win.makeKeyAndVisible()
+
+        if let shortcut = connectionOptions.shortcutItem {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcut.type)
+            }
+        }
+        if let url = connectionOptions.urlContexts.first?.url {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                NotificationCenter.default.post(name: .yunzhongDeepLink, object: url)
+            }
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        if let url = URLContexts.first?.url {
+            NotificationCenter.default.post(name: .yunzhongDeepLink, object: url)
+        }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        NotificationCenter.default.post(name: .yunzhongQuickAction, object: shortcutItem.type)
+        completionHandler(true)
     }
 }
