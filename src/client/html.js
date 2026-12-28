@@ -18,7 +18,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;700&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap" />
-  <script>(function(){try{var s=localStorage.getItem("anime_theme");document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:"dark");}catch(e){document.documentElement.setAttribute("data-theme","dark");}})();</script>
+  <script>(function(){try{var s=localStorage.getItem("anime_theme");document.documentElement.setAttribute("data-theme",(s==="dark"||s==="light")?s:"dark");var p=localStorage.getItem("anime_palette");var ok={aurora:1,cyber:1,sunset:1,sakura:1,ocean:1};document.documentElement.setAttribute("data-palette",ok[p]?p:"aurora");}catch(e){document.documentElement.setAttribute("data-theme","dark");document.documentElement.setAttribute("data-palette","aurora");}})();</script>
   <link rel="stylesheet" href="/assets/app.css?v=${assetVer}" />
 </head>
 <body>
@@ -70,6 +70,35 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
         <button id="calendarQuickBtn" type="button" class="icon-btn" title="追番放送日历" aria-label="追番放送日历">
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
         </button>
+
+        <div id="paletteWrap" class="menu-wrap palette-wrap">
+          <button id="paletteBtn" type="button" class="icon-btn palette-btn" title="切换多彩主题色板" aria-label="切换多彩主题色板">
+            <span class="palette-btn-dot" aria-hidden="true"></span>
+          </button>
+          <div id="paletteMenu" class="dropdown-menu palette-menu hidden" role="menu" aria-label="主题色板">
+            <div class="palette-menu-title">多彩主题色板</div>
+            <button type="button" class="dropdown-item palette-option" data-palette="aurora">
+              <span class="palette-swatches"><i style="background:#17cf97"></i><i style="background:#0bc5da"></i><i style="background:#8b5cf6"></i></span>
+              <span>极光霓虹</span>
+            </button>
+            <button type="button" class="dropdown-item palette-option" data-palette="cyber">
+              <span class="palette-swatches"><i style="background:#a855f7"></i><i style="background:#ec4899"></i><i style="background:#38bdf8"></i></span>
+              <span>赛博电紫</span>
+            </button>
+            <button type="button" class="dropdown-item palette-option" data-palette="sunset">
+              <span class="palette-swatches"><i style="background:#fb923c"></i><i style="background:#f43f5e"></i><i style="background:#facc15"></i></span>
+              <span>落日橘粉</span>
+            </button>
+            <button type="button" class="dropdown-item palette-option" data-palette="sakura">
+              <span class="palette-swatches"><i style="background:#f472b6"></i><i style="background:#c084fc"></i><i style="background:#38bdf8"></i></span>
+              <span>樱花晴空</span>
+            </button>
+            <button type="button" class="dropdown-item palette-option" data-palette="ocean">
+              <span class="palette-swatches"><i style="background:#06b6d4"></i><i style="background:#3b82f6"></i><i style="background:#fb7185"></i></span>
+              <span>深海珊瑚</span>
+            </button>
+          </div>
+        </div>
 
         <button id="themeBtn" class="icon-btn" title="切换深浅色主题" aria-label="切换主题">
           <svg id="themeIcon" class="ico" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>

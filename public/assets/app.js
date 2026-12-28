@@ -332,11 +332,37 @@
       cardsGrid.classList.toggle("poster-wall", viewMode === "poster");
     }
 
+    const VALID_PALETTES = ["aurora", "cyber", "sunset", "sakura", "ocean"];
+    const PALETTE_LABELS = {
+      aurora: "极光霓虹",
+      cyber: "赛博电紫",
+      sunset: "落日橘粉",
+      sakura: "樱花晴空",
+      ocean: "深海珊瑚",
+    };
+
+    function applyPalette(palette, persist = false) {
+      const next = VALID_PALETTES.includes(palette) ? palette : "aurora";
+      document.documentElement.setAttribute("data-palette", next);
+      document.querySelectorAll("#paletteMenu .palette-option").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.palette === next);
+      });
+      if (persist) {
+        try { localStorage.setItem("anime_palette", next); } catch {}
+        showToast("已切换主题色板：" + (PALETTE_LABELS[next] || next), { level: "success", duration: 1800 });
+      }
+    }
+
     function initTheme() {
       let stored = null;
-      try { stored = localStorage.getItem("anime_theme"); } catch {}
+      let storedPalette = null;
+      try {
+        stored = localStorage.getItem("anime_theme");
+        storedPalette = localStorage.getItem("anime_palette");
+      } catch {}
       const saved = stored === "dark" || stored === "light" ? stored : "dark";
       document.documentElement.setAttribute("data-theme", saved);
+      applyPalette(storedPalette || "aurora", false);
       updateThemeIcon();
       updateViewButtons();
     }
@@ -620,6 +646,7 @@
 
       const isRanking = activeChannel === "ranking";
       const isIptv = activeChannel === "iptv";
+      document.documentElement.setAttribute("data-channel", activeChannel);
       if (!isIptv) stopWebIptvPlayer();
       subViewTabs.classList.toggle("hidden", isRanking || isIptv);
       document.querySelector(".channel-bar").classList.toggle("mobile-hidden", isRanking || isIptv);
@@ -8068,17 +8095,39 @@
     });
     document.getElementById("themeBtn").addEventListener("click", toggleTheme);
 
+    const paletteMenu = document.getElementById("paletteMenu");
+    const paletteBtn = document.getElementById("paletteBtn");
+    if (paletteBtn && paletteMenu) {
+      paletteBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        moreMenu.classList.add("hidden");
+        paletteMenu.classList.toggle("hidden");
+      });
+      paletteMenu.querySelectorAll(".palette-option").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          applyPalette(btn.dataset.palette || "aurora", true);
+          paletteMenu.classList.add("hidden");
+        });
+      });
+    }
+
     userChip.addEventListener("click", (e) => {
       e.stopPropagation();
+      paletteMenu?.classList.add("hidden");
       moreMenu.classList.toggle("hidden");
     });
     document.getElementById("moreMenuBtn").addEventListener("click", (e) => {
       e.stopPropagation();
+      paletteMenu?.classList.add("hidden");
       moreMenu.classList.toggle("hidden");
     });
     document.addEventListener("click", (e) => {
       if (!moreMenu.contains(e.target)) {
         moreMenu.classList.add("hidden");
+      }
+      if (paletteMenu && !paletteMenu.contains(e.target) && e.target !== paletteBtn) {
+        paletteMenu.classList.add("hidden");
       }
     });
 
