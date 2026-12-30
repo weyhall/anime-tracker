@@ -24,6 +24,7 @@ import okhttp3.Response;
 
 public class IptvStore {
     public static final String MERGED_SOURCE_ID = "__all__";
+    public static final IptvModels.IptvLineHealth LINE_HEALTH = new IptvModels.IptvLineHealth();
     private static final String PREF_NAME = "tv_iptv_prefs_v1";
     private final SharedPreferences prefs;
     private final OkHttpClient httpClient;
@@ -34,6 +35,7 @@ public class IptvStore {
         public final List<IptvModels.IptvSource> sources = new ArrayList<>();
         public String activeId = "";
         public String epgUrl = "";
+        public IptvModels.IptvChannelRules rules = new IptvModels.IptvChannelRules();
     }
 
     public IptvStore(Context context, ApiClient apiClient) {
@@ -185,6 +187,57 @@ public class IptvStore {
 
     public void setEpgUrl(String epgUrl) {
         prefs.edit().putString("epg_url", epgUrl == null ? "" : epgUrl.trim()).apply();
+    }
+
+    public IptvModels.IptvChannelRules getChannelRules() {
+        try {
+            String raw = prefs.getString("iptv_rules_v1", "");
+            if (raw != null && !raw.trim().isEmpty()) {
+                return IptvModels.IptvChannelRules.fromJson(new JSONObject(raw));
+            }
+        } catch (Exception ignored) {
+        }
+        return new IptvModels.IptvChannelRules();
+    }
+
+    public void saveChannelRules(IptvModels.IptvChannelRules rules) {
+        IptvModels.IptvChannelRules safe = rules == null ? new IptvModels.IptvChannelRules() : rules;
+        prefs.edit().putString("iptv_rules_v1", safe.toJson().toString()).apply();
+    }
+
+    public boolean isMinimalLiveMode() {
+        return prefs.getBoolean("minimal_live_mode", false);
+    }
+
+    public void setMinimalLiveMode(boolean enabled) {
+        prefs.edit().putBoolean("minimal_live_mode", enabled).apply();
+    }
+
+    public String getSubtitleStylePreset() {
+        String p = prefs.getString("subtitle_style_preset", "standard");
+        if ("yellow".equals(p) || "large".equals(p)) return p;
+        return "standard";
+    }
+
+    public void setSubtitleStylePreset(String preset) {
+        String clean = ("yellow".equals(preset) || "large".equals(preset)) ? preset : "standard";
+        prefs.edit().putString("subtitle_style_preset", clean).apply();
+    }
+
+    public int getFontScaleLevel() {
+        int lvl = prefs.getInt("tv_font_scale_level", 0);
+        return Math.max(0, Math.min(2, lvl));
+    }
+
+    public void setFontScaleLevel(int level) {
+        prefs.edit().putInt("tv_font_scale_level", Math.max(0, Math.min(2, level))).apply();
+    }
+
+    public float getFontScaleFactor() {
+        int lvl = getFontScaleLevel();
+        if (lvl == 1) return 1.15f;
+        if (lvl == 2) return 1.3f;
+        return 1.0f;
     }
 
     public String getPlaylistEpgUrl(String sourceId) {

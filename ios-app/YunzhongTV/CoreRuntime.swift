@@ -472,3 +472,53 @@ struct AppToastOverlay: View {
         .allowsHitTesting(false)
     }
 }
+
+// MARK: - Diagnostic Log Ring Buffer (HulTV-inspired)
+
+final class DiagnosticLogStore: @unchecked Sendable {
+    static let shared = DiagnosticLogStore()
+    private let lock = NSLock()
+    private var entries: [String] = []
+    private let maxEntries = 120
+
+    private init() {}
+
+    func log(_ category: String, _ message: String) {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "HH:mm:ss"
+        let line = "[\(df.string(from: Date()))] [\(category)] \(message)"
+        lock.lock()
+        entries.append(line)
+        if entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
+        }
+        lock.unlock()
+    }
+
+    func buildReport(appName: String = "云中TV iOS") -> String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let os = UIDevice.current.systemVersion
+        let model = UIDevice.current.model
+        let memMB = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0)
+        lock.lock()
+        let snapshot = entries
+        lock.unlock()
+        var lines = [
+            "=== \(appName) 诊断日志 ===",
+            "版本: \(ver) (\(build))",
+            "设备: \(model) / iOS \(os)",
+            "内存: \(Int(memMB)) MB",
+            "导出时间: \(ISO8601DateFormatter().string(from: Date()))",
+            "日志条数: \(snapshot.count)",
+            "---"
+        ]
+        if snapshot.isEmpty {
+            lines.append("暂无诊断记录。")
+        } else {
+            lines.append(contentsOf: snapshot.reversed())
+        }
+        return lines.joined(separator: "\n")
+    }
+}

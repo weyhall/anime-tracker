@@ -1562,10 +1562,49 @@ export function normalizeIptvSourcesPayload(raw) {
   }
   const epgUrlRaw = typeof obj.epgUrl === "string" ? obj.epgUrl.trim().slice(0, 1000) : "";
   const epgUrl = epgUrlRaw && /^https?:\/\//i.test(epgUrlRaw) ? epgUrlRaw : "";
+
+  const normalizeKwList = (arr, maxLen = 40, maxChars = 32) => {
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const rawItem of arr) {
+      const s = sanitizeText(String(rawItem || ""), maxChars).trim();
+      if (!s) continue;
+      const k = s.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(s);
+      if (out.length >= maxLen) break;
+    }
+    return out;
+  };
+
+  const hideKeywords = normalizeKwList(obj.hideKeywords, 40, 32);
+  const epgKeywords = normalizeKwList(obj.epgKeywords, 30, 32);
+  const customGroups = [];
+  if (Array.isArray(obj.customGroups)) {
+    const seenGroups = new Set();
+    for (const rawRule of obj.customGroups) {
+      if (!rawRule || typeof rawRule !== "object") continue;
+      const group = sanitizeText(String(rawRule.group || ""), 24).trim();
+      if (!group) continue;
+      const gk = group.toLowerCase();
+      if (seenGroups.has(gk)) continue;
+      const keywords = normalizeKwList(rawRule.keywords, 20, 32);
+      if (keywords.length === 0) continue;
+      seenGroups.add(gk);
+      customGroups.push({ group, keywords });
+      if (customGroups.length >= 20) break;
+    }
+  }
+
   return {
     sources,
     activeId,
     epgUrl,
+    hideKeywords,
+    customGroups,
+    epgKeywords,
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
   };
 }

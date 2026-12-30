@@ -292,10 +292,35 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
           <div class="iptv-src-head">
             <div class="iptv-src-title-wrap">
               <h3>云端同步直播源</h3>
-              <span class="iptv-src-sub">在此添加或切换后，电视端（Android TV）打开 IPTV 直播将自动同步</span>
+              <span class="iptv-src-sub">在此添加或切换后，电视端（Apple TV / Android TV）与 iOS 打开 IPTV 直播将自动同步</span>
             </div>
-            <button type="button" id="iptvRefreshBtn">刷新歌单</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="iptvToggleXtreamBtn">Xtream 接入</button>
+              <button type="button" id="iptvToggleRulesBtn">频道规则 / 追节目</button>
+              <button type="button" id="iptvToggleHighlightsBtn">热播节目单</button>
+              <button type="button" id="iptvRefreshBtn">刷新歌单</button>
+            </div>
           </div>
+          <form id="iptvXtreamForm" class="iptv-xtream-form hidden">
+            <input id="iptvXtNameInput" type="text" placeholder="备注名称（可选，如：Xtream 源）" maxlength="40" />
+            <input id="iptvXtServerInput" type="text" placeholder="服务器地址（如 http://example.com:8080）" />
+            <input id="iptvXtUserInput" type="text" placeholder="用户名" />
+            <input id="iptvXtPassInput" type="password" placeholder="密码" />
+            <button type="submit" id="iptvXtSaveBtn" class="primary">生成并同步</button>
+          </form>
+          <div id="iptvRulesPanel" class="iptv-rules-panel hidden">
+            <div class="iptv-rules-row">
+              <label>屏蔽关键词（逗号分隔）<input id="iptvHideKwInput" type="text" placeholder="例：购物,测试,回放" /></label>
+              <label>追节目 EPG 关键词（逗号分隔）<input id="iptvEpgKwInput" type="text" placeholder="例：欧冠,F1,新闻联播,纪录片" /></label>
+            </div>
+            <label>自定义分组规则（每行一条：<code>分组名=词1,词2</code>）
+              <textarea id="iptvCustomGroupsInput" rows="2" placeholder="4K精选=4K,UHD,2160&#10;常看体育=CCTV-5,体育,五星"></textarea>
+            </label>
+            <div style="display:flex;justify-content:flex-end;gap:8px">
+              <button type="button" id="iptvSaveRulesBtn" class="primary">保存并云端同步规则</button>
+            </div>
+          </div>
+          <div id="iptvHighlightsPanel" class="iptv-highlights-panel hidden"></div>
           <form id="iptvAddSourceForm" class="iptv-add-form">
             <input id="iptvSrcNameInput" type="text" placeholder="名称（如：家庭直播源）" maxlength="40" />
             <input id="iptvSrcUrlInput" type="url" placeholder="粘贴 M3U / M3U8 / #genre# TXT 订阅链接（https://... 或 http://...）" maxlength="1000" required />
@@ -321,6 +346,8 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
               <div class="iptv-stage-actions">
                 <button type="button" id="iptvBackLiveBtn" class="hidden primary" title="退出回看并回到实时直播">回到直播</button>
                 <button type="button" id="iptvCatchupBtn" class="hidden" title="7天回看 / 时移节目单">回看</button>
+                <button type="button" id="iptvSubStyleBtn" title="切换字幕样式（标准 / 黄字黑边 / 大号高对比）">字幕样式</button>
+                <button type="button" id="iptvAiTranslateBtn" title="使用 Cloudflare AI 翻译当前字幕或节目名称">AI 译词</button>
                 <button type="button" id="iptvDiagBtn" class="hidden" title="流诊断信息面板">诊断</button>
                 <button type="button" id="iptvFavChannelBtn" class="hidden" title="收藏/取消收藏当前频道">☆ 收藏</button>
                 <button type="button" id="iptvReloadStreamBtn" class="hidden">重新加载</button>
@@ -330,6 +357,7 @@ export function renderHtml(bootstrap = null, assetVer = "", safeJsonForScript = 
             <div class="iptv-video-box">
               <video id="iptvVideo" controls playsinline></video>
               <div id="iptvDiagPanel" class="stream-diag-panel hidden"></div>
+              <div id="iptvSoftStatus" class="iptv-soft-status hidden"></div>
               <div id="iptvOverlay" class="iptv-overlay">点击右侧频道开始观看直播</div>
             </div>
             <div id="iptvLinesBar" class="iptv-lines-bar hidden"></div>

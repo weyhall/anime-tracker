@@ -126,4 +126,54 @@ public class IptvParserTest {
         String flussUrl = IptvModels.buildCatchupUrl(ch.urls.get(1), ch.getCatchupForLine(1), 1700000000L, 1700003600L, 1700010000L);
         Assert.assertEquals("https://live.b.example/cctv1.m3u8?utc=1700000000&lutc=1700010000", flussUrl);
     }
+
+    @Test
+    public void buildsXtreamUrlsAppliesRulesHighlightsAndLineHealth() {
+        IptvModels.XtreamUrls xt = IptvParser.buildXtreamUrls("example.com:8080/", "u 1", "p&2");
+        Assert.assertNotNull(xt);
+        Assert.assertTrue(xt.playlistUrl.contains("/get.php?username=u%201&password=p%262"));
+        Assert.assertTrue(xt.epgUrl.contains("/xmltv.php?"));
+
+        List<IptvModels.IptvChannel> list = new java.util.ArrayList<IptvModels.IptvChannel>();
+        IptvModels.IptvChannel c1 = new IptvModels.IptvChannel();
+        c1.name = "CCTV-5 4K";
+        c1.group = "央视";
+        c1.urls.add("https://a/1.m3u8");
+        IptvModels.IptvChannel c2 = new IptvModels.IptvChannel();
+        c2.name = "快乐购物";
+        c2.group = "购物";
+        c2.urls.add("https://a/2.m3u8");
+        list.add(c1);
+        list.add(c2);
+
+        IptvModels.IptvChannelRules rules = new IptvModels.IptvChannelRules();
+        rules.hideKeywords.add("购物");
+        rules.customGroups.addAll(IptvModels.IptvChannelRules.parseCustomGroupsText("4K体育=4K"));
+        rules.epgKeywords.add("欧冠");
+
+        List<IptvModels.IptvChannel> out = IptvParser.applyChannelRules(list, rules);
+        Assert.assertEquals(1, out.size());
+        Assert.assertEquals("4K体育", out.get(0).group);
+
+        java.util.Map<String, List<IptvModels.EpgProgram>> epg = new java.util.HashMap<String, List<IptvModels.EpgProgram>>();
+        IptvModels.EpgProgram p = new IptvModels.EpgProgram();
+        p.title = "欧冠决赛直播";
+        p.startSec = 1000L;
+        p.stopSec = 5000L;
+        List<IptvModels.EpgProgram> progs = new java.util.ArrayList<IptvModels.EpgProgram>();
+        progs.add(p);
+        epg.put("cctv54k", progs);
+
+        List<IptvModels.EpgHighlightItem> hls = IptvParser.findEpgHighlights(out, epg, rules.epgKeywords, 2000L);
+        Assert.assertEquals(1, hls.size());
+        Assert.assertTrue(hls.get(0).isFollowed && hls.get(0).isLive);
+
+        IptvModels.IptvLineHealth health = new IptvModels.IptvLineHealth();
+        health.recordFailure("https://a/line0.m3u8");
+        health.recordFailure("https://a/line0.m3u8");
+        List<String> urls = new java.util.ArrayList<String>();
+        urls.add("https://a/line0.m3u8");
+        urls.add("https://a/line1.m3u8");
+        Assert.assertEquals(1, health.bestLineIndex("k", urls, 0));
+    }
 }

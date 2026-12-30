@@ -112,6 +112,12 @@ jobs:
           body: |
             云中TV **100% 原生 SwiftUI + AVKit iOS 客户端**（未签名 `arm64`，基于 Xcode 26 / iOS 26 SDK 编译，兼容 **iOS 16.0–26.0** 及 iPhone / iPad，v${{ env.IOS_VERSION }}）：
 
+            ### v3.5.0 借鉴 HulTV 六大播控与直播体验升级
+            - **软冻结缓冲 + 智能健康线路追踪**：缓冲/弱网重连时保留上一帧画面并显示毛玻璃状态胶囊；`IptvLineHealthTracker` 自动记录失败次数并优先起播健康备用线路
+            - **Xtream Codes 快速添加 & 云端频道规则**：支持 `get.php` / `xmltv.php` 一键生成订阅与 EPG，并云端同步 `hideKeywords` / `customGroups` / `epgKeywords`
+            - **热播/追节目面板 & 三位频道号**：新增「热播与追节目」一键直达面板，频道列表与播放器顶部显示 `001` 等三位台号
+            - **字幕样式预设、内嵌音轨/字幕选择 & Workers AI 翻译**：播放器横屏抽屉新增「音轨字幕」面板（标准白字/黄字黑边/大号高对比 `AVTextStyleRule`、`.legible`/`.audible` 切换与 Cloudflare Workers AI 台词翻译）
+
             ### v3.4.1 彻底重构单窗口 UIKit 生命周期（横屏状态栏/音量条/侧边抽屉）
             - **纯 UIKit 单窗口架构（`@main IosAppDelegate` + `IosSceneDelegate` + `MainRootContainerViewController`）**：彻底移除导致 iOS 26 状态栏常驻与方向锁死的 SwiftUI `WindowGroup` 包装与第二 `UIWindow`；由单个 `.normal` 窗口根容器 100% 接管 `prefersStatusBarHidden`、`prefersHomeIndicatorAutoHidden` 与 `supportedInterfaceOrientations`
             - **横屏物理音量键 HUD**：播放期间在主窗口挂载离屏 `MPVolumeView` 接管系统竖屏侧边音量条，通过 `AVAudioSession.outputVolume` KVO 在横屏画布顶部居中绘制横向音量进度 HUD

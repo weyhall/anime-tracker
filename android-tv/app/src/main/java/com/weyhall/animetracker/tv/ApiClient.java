@@ -1087,6 +1087,7 @@ public class ApiClient {
                 if (s != null) out.sources.add(s);
             }
         }
+        out.rules = IptvModels.IptvChannelRules.fromJson(res);
         return out;
     }
 
@@ -1141,6 +1142,17 @@ public class ApiClient {
             final boolean merge,
             final Callback<IptvStore.CloudIptvPayload> cb
     ) {
+        syncIptvSources(sources, activeId, merge, null, null, cb);
+    }
+
+    public void syncIptvSources(
+            final List<IptvModels.IptvSource> sources,
+            final String activeId,
+            final boolean merge,
+            final String epgUrl,
+            final IptvModels.IptvChannelRules rules,
+            final Callback<IptvStore.CloudIptvPayload> cb
+    ) {
         executor.execute(new Runnable() {
             @Override
             public void run() {
@@ -1155,6 +1167,15 @@ public class ApiClient {
                     body.put("sources", arr);
                     body.put("activeId", activeId == null ? "" : activeId);
                     body.put("merge", merge);
+                    if (epgUrl != null) {
+                        body.put("epgUrl", epgUrl);
+                    }
+                    if (rules != null) {
+                        JSONObject rj = rules.toJson();
+                        body.put("hideKeywords", rj.optJSONArray("hideKeywords"));
+                        body.put("customGroups", rj.optJSONArray("customGroups"));
+                        body.put("epgKeywords", rj.optJSONArray("epgKeywords"));
+                    }
                     JSONObject res = executeJson("PUT", "/api/iptv/sources", body);
                     postSuccess(cb, parseCloudIptvPayload(res));
                 } catch (Exception e) {

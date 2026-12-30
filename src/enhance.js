@@ -1197,3 +1197,88 @@ export async function getWatchStatsSummary(env, uid, todayStr = "") {
   const map = existing && typeof existing.days === "object" && existing.days ? existing.days : {};
   return summarizeWatchStats(map, todayStr);
 }
+
+/* ---------------- 6. Xtream Codes, Channel Rules & AI Subtitle Translate ---------------- */
+
+export function buildXtreamUrls(server, username, password) {
+  let base = String(server || "").trim();
+  const user = String(username || "").trim();
+  const pass = String(password || "").trim();
+  if (!base || !user || !pass) return null;
+  if (!/^https?:\/\//i.test(base)) base = `http://${base}`;
+  base = base.replace(/\/+$/, "");
+  try {
+    const parsed = new URL(base);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const originPath = base.replace(/\/(player_api|get|xmltv)\.php.*$/i, "");
+    const u = encodeURIComponent(user);
+    const p = encodeURIComponent(pass);
+    return {
+      playlistUrl: `${originPath}/get.php?username=${u}&password=${p}&type=m3u_plus&output=ts`,
+      epgUrl: `${originPath}/xmltv.php?username=${u}&password=${p}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function applyIptvChannelRules(channels, { hideKeywords = [], customGroups = [] } = {}) {
+  const list = Array.isArray(channels) ? channels : [];
+  const hides = (Array.isArray(hideKeywords) ? hideKeywords : [])
+    .map((k) => String(k || "").trim().toLowerCase())
+    .filter(Boolean);
+  const groups = (Array.isArray(customGroups) ? customGroups : [])
+    .filter((r) => r && r.group && Array.isArray(r.keywords))
+    .map((r) => ({
+      group: String(r.group).trim(),
+      keywords: r.keywords.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean),
+    }))
+    .filter((r) => r.group && r.keywords.length > 0);
+
+  if (hides.length === 0 && groups.length === 0) return list;
+  const out = [];
+  for (const ch of list) {
+    if (!ch) continue;
+    const hay = `${ch.name || ""} ${ch.group || ""}`.toLowerCase();
+    if (hides.some((k) => hay.includes(k))) continue;
+    let mappedGroup = ch.group || "未分组";
+    for (const rule of groups) {
+      if (rule.keywords.some((k) => hay.includes(k))) {
+        mappedGroup = rule.group;
+        break;
+      }
+    }
+    out.push(mappedGroup === ch.group ? ch : { ...ch, group: mappedGroup });
+  }
+  return out;
+}
+
+export async function translateSubtitleText(env, { text, targetLang = "zh", sourceLang = "" } = {}) {
+  const cleanText = String(text || "").trim().slice(0, 500);
+  if (!cleanText) {
+    return { ok: false, error: "缺少待翻译字幕文本" };
+  }
+  const target = /^[a-z]{2}(-[A-Z]{2})?$/.test(String(targetLang || "").trim())
+    ? String(targetLang).trim().toLowerCase().slice(0, 2)
+    : "zh";
+  const source = /^[a-z]{2}$/.test(String(sourceLang || "").trim().toLowerCase())
+    ? String(sourceLang).trim().toLowerCase()
+    : "en";
+  if (!env?.AI || typeof env.AI.run !== "function") {
+    return { ok: false, error: "当前 Worker 未绑定 Cloudflare Workers AI" };
+  }
+  try {
+    const res = await env.AI.run("@cf/meta/m2m100-1.2b", {
+      text: cleanText,
+      source_lang: source,
+      target_lang: target,
+    });
+    const translated = String(res?.translated_text || "").trim();
+    if (!translated) {
+      return { ok: false, error: "AI 未返回翻译结果" };
+    }
+    return { ok: true, sourceText: cleanText, translatedText: translated, targetLang: target };
+  } catch (err) {
+    return { ok: false, error: err?.message || "AI 翻译失败" };
+  }
+}

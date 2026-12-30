@@ -262,6 +262,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         systemSurface = findViewById(R.id.vodSystemSurface);
         systemSurface.getHolder().addCallback(this);
         playerView = findViewById(R.id.playerView);
+        applyVodSubtitleStyle(playerView, getSharedPreferences("tv_iptv_prefs_v1", MODE_PRIVATE).getString("subtitle_style_preset", "standard"));
         danmakuOverlay = findViewById(R.id.danmakuOverlay);
         if (danmakuOverlay != null) {
             danmakuOverlay.setTimeProvider(new DanmakuOverlayView.TimeProvider() {
@@ -409,6 +410,28 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private boolean isAutoScrobbleEnabled() {
         return vodPrefs.getBoolean(KEY_AUTO_SCROBBLE, true);
+    }
+
+    private static void applyVodSubtitleStyle(StyledPlayerView view, String preset) {
+        if (view == null || view.getSubtitleView() == null) return;
+        int fg = android.graphics.Color.WHITE;
+        int bg = android.graphics.Color.argb(140, 0, 0, 0);
+        float scale = 1.0f;
+        if ("yellow".equals(preset)) {
+            fg = android.graphics.Color.rgb(255, 224, 64);
+            bg = android.graphics.Color.argb(175, 0, 0, 0);
+            scale = 1.15f;
+        } else if ("large".equals(preset)) {
+            fg = android.graphics.Color.WHITE;
+            bg = android.graphics.Color.argb(210, 0, 0, 0);
+            scale = 1.38f;
+        }
+        view.getSubtitleView().setStyle(new com.google.android.exoplayer2.ui.CaptionStyleCompat(
+                fg, bg, android.graphics.Color.TRANSPARENT,
+                com.google.android.exoplayer2.ui.CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                android.graphics.Color.BLACK, null));
+        view.getSubtitleView().setFractionalTextSize(
+                com.google.android.exoplayer2.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scale);
     }
 
     private void updateEnhancedButtonsLabel() {
@@ -1009,6 +1032,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             @Override
             public void onPlayerError(PlaybackException error) {
                 Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
+                LanTransferServer.DiagnosticLogBuffer.log("VOD", "Exo失败：" + mediaTitle + " " + (ep != null ? ep.label : "") + " " + error.getMessage());
                 if ("exo_sw".equals(activeExoFlavor) && !triedExoSwFallbackToHw) {
                     triedExoSwFallbackToHw = true;
                     long resumePos = Math.max(pendingSeekMs, getCurrentPlaybackPositionMs());
@@ -1096,6 +1120,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         syncProgressToServer(true, seekMs);
         Models.PlayEpisode ep = playSource.episodes.get(currentEpIndex);
         pushVodDiag("起播 " + playSource.sourceName + " · " + ep.label);
+        LanTransferServer.DiagnosticLogBuffer.log("VOD", "起播 " + mediaTitle + " · " + playSource.sourceName + " · " + ep.label);
         String engine = resolveEffectiveEngine(ep.url);
         startEpisodeWithEngine(ep, seekMs, engine);
         buildDrawer();

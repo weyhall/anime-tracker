@@ -515,6 +515,10 @@ struct VodPlayerView: View {
     @State private var skipLoading: Bool = false
     @State private var introAutoSkippedEp: Int = -1
     @State private var showDiagPanel: Bool = false
+    @State private var showTracksDrawer: Bool = false
+    @State private var aiTranslateText: String = ""
+    @State private var aiTranslateResult: String = ""
+    @State private var aiTranslating: Bool = false
     @State private var diagLogs: [StreamDiagnosticEntry] = []
     @State private var bufferStallSince: Date? = nil
     @State private var softReloadedForStall: Bool = false
@@ -827,7 +831,7 @@ struct VodPlayerView: View {
                 }
 
                 // In-canvas right-side landscape drawers (never portrait bottom sheets!)
-                if showEpisodesSheet || showSourcesSheet || showSkipSheet {
+                if showEpisodesSheet || showSourcesSheet || showSkipSheet || showTracksDrawer {
                     ZStack(alignment: .trailing) {
                         Color.black.opacity(0.45)
                             .contentShape(Rectangle())
@@ -836,6 +840,7 @@ struct VodPlayerView: View {
                                     showEpisodesSheet = false
                                     showSourcesSheet = false
                                     showSkipSheet = false
+                                    showTracksDrawer = false
                                 }
                                 scheduleAutoHide()
                             }
@@ -846,6 +851,8 @@ struct VodPlayerView: View {
                                 episodesDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
                             } else if showSourcesSheet {
                                 sourcesDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
+                            } else if showTracksDrawer {
+                                tracksDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
                             } else {
                                 skipSettingsDrawerView(topPad: topSafePad, bottomPad: bottomSafePad, trailingPad: trailingSafePad)
                             }
@@ -1149,6 +1156,15 @@ struct VodPlayerView: View {
                     }
 
                     Button {
+                        showTracksDrawer = true
+                        scheduleAutoHide()
+                    } label: {
+                        Text("音轨字幕")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+
+                    Button {
                         showSourcesSheet = true
                     } label: {
                         Text("换线")
@@ -1343,6 +1359,121 @@ struct VodPlayerView: View {
                     }
                 }
                 .onAppear { proxy.scrollTo(sourceIdx, anchor: .center) }
+            }
+        }
+        .padding(.top, topPad + 6)
+        .padding(.bottom, bottomPad)
+        .padding(.leading, 14)
+        .padding(.trailing, trailingPad)
+    }
+
+    private func tracksDrawerView(topPad: CGFloat, bottomPad: CGFloat, trailingPad: CGFloat) -> some View {
+        let item = player.currentItem
+        let legibleGroup = item?.asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
+        let audibleGroup = item?.asset.mediaSelectionGroup(forMediaCharacteristic: .audible)
+        let curLegible = legibleGroup.flatMap { item?.currentMediaSelection.selectedMediaOption(in: $0) }
+        let curAudible = audibleGroup.flatMap { item?.currentMediaSelection.selectedMediaOption(in: $0) }
+        let stylePresets: [(String, String)] = [("standard", "标准白字"), ("yellow", "黄字黑边"), ("large", "大号高对比")]
+        return VStack(alignment: .leading, spacing: 10) {
+            drawerHeader(title: "字幕样式 / 音轨与 AI 翻译") {
+                showTracksDrawer = false
+                scheduleAutoHide()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("字幕样式预设")
+                            .font(.caption.bold())
+                            .foregroundStyle(AppTheme.accent)
+                        HStack(spacing: 8) {
+                            ForEach(stylePresets, id: \.0) { code, label in
+                                Button(label) {
+                                    store.setSubtitleStylePreset(code)
+                                    if let it = player.currentItem {
+                                        applySubtitleStylePreset(to: it, preset: code)
+                                    }
+                                    showBanner("字幕样式：\(label)")
+                                }
+                                .buttonStyle(MobilePillButtonStyle(selected: store.subtitleStylePreset == code))
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
+
+                    if let group = legibleGroup, !group.options.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("内嵌字幕轨")
+                                .font(.caption.bold())
+                                .foregroundStyle(AppTheme.accent)
+                            Button("关闭字幕") {
+                                item?.select(nil, in: group)
+                                showBanner("已关闭内嵌字幕")
+                            }
+                            .buttonStyle(MobilePillButtonStyle(selected: curLegible == nil))
+                            ForEach(Array(group.options.enumerated()), id: \.offset) { _, opt in
+                                Button(opt.displayName) {
+                                    item?.select(opt, in: group)
+                                    if let it = player.currentItem {
+                                        applySubtitleStylePreset(to: it, preset: store.subtitleStylePreset)
+                                    }
+                                    showBanner("字幕：\(opt.displayName)")
+                                }
+                                .buttonStyle(MobilePillButtonStyle(selected: curLegible == opt))
+                            }
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
+                    }
+
+                    if let group = audibleGroup, !group.options.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("音轨选择")
+                                .font(.caption.bold())
+                                .foregroundStyle(AppTheme.accent)
+                            ForEach(Array(group.options.enumerated()), id: \.offset) { _, opt in
+                                Button(opt.displayName) {
+                                    item?.select(opt, in: group)
+                                    showBanner("音轨：\(opt.displayName)")
+                                }
+                                .buttonStyle(MobilePillButtonStyle(selected: curAudible == opt))
+                            }
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("AI 字幕台词翻译（Workers AI）")
+                            .font(.caption.bold())
+                            .foregroundStyle(AppTheme.accent)
+                        TextField("输入或粘贴外语台词", text: $aiTranslateText)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 13))
+                        Button(aiTranslating ? "翻译中..." : "翻译为简体中文") {
+                            let q = aiTranslateText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !q.isEmpty else { return }
+                            aiTranslating = true
+                            Task {
+                                let res = await ApiClient.shared.translateSubtitle(text: q, targetLang: "zh")
+                                aiTranslating = false
+                                aiTranslateResult = res ?? "翻译失败或当前节点未启用 Workers AI"
+                            }
+                        }
+                        .buttonStyle(MobilePillButtonStyle(selected: true))
+                        .disabled(aiTranslating)
+                        if !aiTranslateResult.isEmpty {
+                            Text(aiTranslateResult)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.35)))
+                        }
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
+                }
             }
         }
         .padding(.top, topPad + 6)
@@ -1716,6 +1847,8 @@ struct VodPlayerView: View {
         }
 
         setPlaybackAudioSession(active: true)
+        applySubtitleStylePreset(to: item, preset: store.subtitleStylePreset)
+        DiagnosticLogStore.shared.log("VOD", "起播 \(mediaItem.title) · \(sr.displayName) · \(ep.label)")
         UIApplication.shared.isIdleTimerDisabled = store.keepScreenAwake
         player.preventsDisplaySleepDuringVideoPlayback = store.keepScreenAwake
         outroTriggeredForEp = -1
@@ -2219,6 +2352,10 @@ struct IptvPlayerView: View {
     @State private var showChannelsSheet: Bool = false
     @State private var showCatchupSheet: Bool = false
     @State private var showDiagPanel: Bool = false
+    @State private var showTracksDrawer: Bool = false
+    @State private var aiTranslateText: String = ""
+    @State private var aiTranslateResult: String = ""
+    @State private var aiTranslating: Bool = false
     @State private var diagLogs: [StreamDiagnosticEntry] = []
     @State private var catchupUrl: String? = nil
     @State private var catchupLabel: String? = nil
@@ -2235,6 +2372,8 @@ struct IptvPlayerView: View {
         self.onClose = onClose
         _channelIdx = State(initialValue: max(0, min(initialIndex, max(0, channels.count - 1))))
     }
+
+    @State private var didSelectInitialHealthyLine: Bool = false
 
     private var activeChannel: IptvChannel? {
         guard channels.indices.contains(channelIdx) else { return nil }
@@ -2290,10 +2429,27 @@ struct IptvPlayerView: View {
                         }
 
                 if isBuffering {
-                    ProgressView()
-                        .scaleEffect(1.3)
-                        .tint(AppTheme.accent)
-                        .allowsHitTesting(false)
+                    VStack {
+                        HStack {
+                            Spacer()
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .scaleEffect(0.8)
+                                    .tint(AppTheme.accent)
+                                Text(reconnectCount > 0 ? "弱网重连 \(reconnectCount)/2 · 保留末帧" : "正在缓冲 · 保留画面")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, topSafePad + 54)
+                    .padding(.trailing, trailingSafePad)
+                    .allowsHitTesting(false)
                 }
 
                 if let banner = exitSwipeHint ?? statusBanner {
@@ -2349,7 +2505,7 @@ struct IptvPlayerView: View {
                                 let epg = store.currentAndNextProgram(for: ch.name)
                                 let srcTag = ch.sourceName(at: lineIdx)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(ch.name + (catchupLabel.map { " · 回看：\($0)" } ?? ""))
+                                    Text(String(format: "%03d  %@", channelIdx + 1, ch.name) + (catchupLabel.map { " · 回看：\($0)" } ?? ""))
                                         .font(.system(size: 16, weight: .bold))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
@@ -2497,6 +2653,10 @@ struct IptvPlayerView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .onAppear {
+                if !didSelectInitialHealthyLine, let ch = activeChannel {
+                    didSelectInitialHealthyLine = true
+                    lineIdx = store.lineHealth.bestLineIndex(channelKey: ch.favKey, urls: ch.urls, fallback: 0)
+                }
                 attachTimeControlObserver()
                 volumeMonitor.start()
                 playCurrentChannel()
@@ -2810,21 +2970,31 @@ struct IptvPlayerView: View {
         pushIptvDiag("\(catchupUrl == nil ? "播放" : "回看") \(ch.name) 线\(lineIdx + 1)")
         guard let item = makeStreamItem(urlString: targetUrl, customHeaders: ch.headers(at: lineIdx), isLiveStream: true) else {
             isBuffering = false
+            store.lineHealth.recordFailure(url: targetUrl)
+            DiagnosticLogStore.shared.log("IPTV", "无效流地址：\(ch.name)")
             showBanner("直播流地址无效")
             return
         }
         setPlaybackAudioSession(active: true)
+        applySubtitleStylePreset(to: item, preset: store.subtitleStylePreset)
+        DiagnosticLogStore.shared.log("IPTV", "\(catchupUrl == nil ? "播放" : "回看") \(ch.name) 线\(lineIdx + 1)")
         UIApplication.shared.isIdleTimerDisabled = store.keepScreenAwake
         item.preferredForwardBufferDuration = 1.5
+        let playedUrl = targetUrl
+        let playedKey = ch.favKey
+        let playedLine = lineIdx
         statusObs = item.observe(\.status, options: [.new]) { observed, _ in
             if observed.status == .readyToPlay {
                 DispatchQueue.main.async {
                     isBuffering = false
                     stallSince = nil
                     reconnectCount = 0
+                    store.lineHealth.recordSuccess(channelKey: playedKey, lineIndex: playedLine, url: playedUrl)
                 }
             } else if observed.status == .failed {
                 DispatchQueue.main.async {
+                    store.lineHealth.recordFailure(url: playedUrl)
+                    DiagnosticLogStore.shared.log("IPTV", "流失败：\(ch.name) 线\(playedLine + 1)")
                     handleIptvReconnectOrFailover(reason: "流加载失败")
                 }
             }
@@ -2858,7 +3028,11 @@ struct IptvPlayerView: View {
     private func stepChannel(_ delta: Int) {
         guard !channels.isEmpty else { return }
         channelIdx = (channelIdx + delta + channels.count) % channels.count
-        lineIdx = 0
+        if let ch = activeChannel {
+            lineIdx = store.lineHealth.bestLineIndex(channelKey: ch.favKey, urls: ch.urls, fallback: 0)
+        } else {
+            lineIdx = 0
+        }
         catchupUrl = nil
         catchupLabel = nil
         playCurrentChannel()
@@ -2898,5 +3072,34 @@ struct IptvPlayerView: View {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
             if statusBanner == text { statusBanner = nil }
         }
+    }
+}
+
+private func applySubtitleStylePreset(to item: AVPlayerItem, preset: String) {
+    let fg: [Double]
+    let bg: [Double]
+    let size: Double
+    switch preset {
+    case "yellow":
+        fg = [1.0, 1.0, 0.88, 0.25]
+        bg = [0.68, 0.0, 0.0, 0.0]
+        size = 115
+    case "large":
+        fg = [1.0, 1.0, 1.0, 1.0]
+        bg = [0.82, 0.0, 0.0, 0.0]
+        size = 140
+    default:
+        fg = [1.0, 1.0, 1.0, 1.0]
+        bg = [0.55, 0.0, 0.0, 0.0]
+        size = 100
+    }
+    let attrs: [String: Any] = [
+        kCMTextMarkupAttribute_ForegroundColorARGB as String: fg,
+        kCMTextMarkupAttribute_BackgroundColorARGB as String: bg,
+        kCMTextMarkupAttribute_RelativeFontSize as String: size,
+        kCMTextMarkupAttribute_CharacterEdgeStyle as String: kCMTextMarkupCharacterEdgeStyle_DropShadow as String
+    ]
+    if let rule = AVTextStyleRule(textMarkupAttributes: attrs) {
+        item.textStyleRules = [rule]
     }
 }

@@ -440,4 +440,186 @@ public final class IptvParser {
         }
         return "直播频道";
     }
+
+    public static IptvModels.XtreamUrls buildXtreamUrls(String server, String username, String password) {
+        if (server == null || username == null || password == null) return null;
+        String base = server.trim();
+        String user = username.trim();
+        String pass = password.trim();
+        if (base.isEmpty() || user.isEmpty() || pass.isEmpty()) return null;
+        String low = base.toLowerCase(java.util.Locale.US);
+        if (!low.startsWith("http://") && !low.startsWith("https://")) {
+            base = "http://" + base;
+        }
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        String[] suffixes = new String[]{"/player_api.php", "/get.php", "/xmltv.php"};
+        for (String suffix : suffixes) {
+            int idx = base.toLowerCase(java.util.Locale.US).indexOf(suffix);
+            if (idx > 0) {
+                base = base.substring(0, idx);
+            }
+        }
+        try {
+            String encU = java.net.URLEncoder.encode(user, "UTF-8").replace("+", "%20");
+            String encP = java.net.URLEncoder.encode(pass, "UTF-8").replace("+", "%20");
+            return new IptvModels.XtreamUrls(
+                    base + "/get.php?username=" + encU + "&password=" + encP + "&type=m3u_plus&output=ts",
+                    base + "/xmltv.php?username=" + encU + "&password=" + encP
+            );
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static List<IptvModels.IptvChannel> applyChannelRules(
+            List<IptvModels.IptvChannel> channels,
+            IptvModels.IptvChannelRules rules
+    ) {
+        if (channels == null) return new ArrayList<IptvModels.IptvChannel>();
+        if (rules == null || rules.isEmpty()) return new ArrayList<IptvModels.IptvChannel>(channels);
+        List<String> hides = new ArrayList<String>();
+        if (rules.hideKeywords != null) {
+            for (String kw : rules.hideKeywords) {
+                if (kw != null && !kw.trim().isEmpty()) {
+                    hides.add(kw.trim().toLowerCase(java.util.Locale.US));
+                }
+            }
+        }
+        List<IptvModels.CustomGroupRule> groups = new ArrayList<IptvModels.CustomGroupRule>();
+        if (rules.customGroups != null) {
+            for (IptvModels.CustomGroupRule g : rules.customGroups) {
+                if (g == null || g.group == null || g.group.trim().isEmpty() || g.keywords == null || g.keywords.isEmpty()) continue;
+                List<String> kws = new ArrayList<String>();
+                for (String kw : g.keywords) {
+                    if (kw != null && !kw.trim().isEmpty()) {
+                        kws.add(kw.trim().toLowerCase(java.util.Locale.US));
+                    }
+                }
+                if (!kws.isEmpty()) groups.add(new IptvModels.CustomGroupRule(g.group.trim(), kws));
+            }
+        }
+        if (hides.isEmpty() && groups.isEmpty()) return new ArrayList<IptvModels.IptvChannel>(channels);
+        List<IptvModels.IptvChannel> out = new ArrayList<IptvModels.IptvChannel>(channels.size());
+        for (IptvModels.IptvChannel src : channels) {
+            if (src == null) continue;
+            String hay = ((src.name == null ? "" : src.name) + " " + (src.group == null ? "" : src.group)).toLowerCase(java.util.Locale.US);
+            boolean hidden = false;
+            for (String kw : hides) {
+                if (hay.contains(kw)) {
+                    hidden = true;
+                    break;
+                }
+            }
+            if (hidden) continue;
+            String nextGroup = src.group;
+            for (IptvModels.CustomGroupRule rule : groups) {
+                boolean matched = false;
+                for (String kw : rule.keywords) {
+                    if (hay.contains(kw)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) {
+                    nextGroup = rule.group;
+                    break;
+                }
+            }
+            IptvModels.IptvChannel copy = new IptvModels.IptvChannel();
+            copy.name = src.name;
+            copy.group = nextGroup;
+            copy.logo = src.logo;
+            copy.tvgId = src.tvgId;
+            copy.userAgent = src.userAgent;
+            copy.referer = src.referer;
+            copy.urls = src.urls;
+            copy.urlUserAgents = src.urlUserAgents;
+            copy.urlReferers = src.urlReferers;
+            copy.urlSourceNames = src.urlSourceNames;
+            copy.urlCatchups = src.urlCatchups;
+            out.add(copy);
+        }
+        return out;
+    }
+
+    public static List<IptvModels.EpgHighlightItem> findEpgHighlights(
+            List<IptvModels.IptvChannel> channels,
+            Map<String, List<IptvModels.EpgProgram>> epgMap,
+            List<String> followedKeywords,
+            long nowSec
+    ) {
+        List<IptvModels.EpgHighlightItem> out = new ArrayList<IptvModels.EpgHighlightItem>();
+        if (channels == null || channels.isEmpty() || epgMap == null || epgMap.isEmpty()) return out;
+        List<String> followed = new ArrayList<String>();
+        if (followedKeywords != null) {
+            for (String kw : followedKeywords) {
+                if (kw != null && !kw.trim().isEmpty()) {
+                    followed.add(kw.trim().toLowerCase(java.util.Locale.US));
+                }
+            }
+        }
+        String[] curated = new String[]{"体育", "足球", "篮球", "欧冠", "英超", "f1", "新闻", "纪录片", "电影"};
+        for (IptvModels.IptvChannel ch : channels) {
+            if (ch == null) continue;
+            List<IptvModels.EpgProgram> progs = null;
+            String k1 = IptvModels.normalizeEpgKey(ch.tvgId);
+            if (!k1.isEmpty()) progs = epgMap.get(k1);
+            if (progs == null || progs.isEmpty()) {
+                String k2 = IptvModels.normalizeEpgKey(ch.name);
+                if (!k2.isEmpty()) progs = epgMap.get(k2);
+            }
+            if (progs == null || progs.isEmpty()) continue;
+            IptvModels.EpgProgram live = null;
+            for (IptvModels.EpgProgram p : progs) {
+                if (p != null && p.startSec <= nowSec && nowSec < p.stopSec) {
+                    live = p;
+                    break;
+                }
+            }
+            if (live != null) {
+                String hay = ((live.title == null ? "" : live.title) + " " + (ch.name == null ? "" : ch.name)).toLowerCase(java.util.Locale.US);
+                boolean isFol = containsAny(hay, followed);
+                boolean isCur = false;
+                for (String c : curated) {
+                    if (hay.contains(c)) {
+                        isCur = true;
+                        break;
+                    }
+                }
+                if (isFol || isCur) {
+                    out.add(new IptvModels.EpgHighlightItem(ch, live, isFol, true));
+                }
+            } else if (!followed.isEmpty()) {
+                long limit = nowSec + 6L * 3600L;
+                for (IptvModels.EpgProgram p : progs) {
+                    if (p != null && p.startSec > nowSec && p.startSec <= limit && p.title != null
+                            && containsAny(p.title.toLowerCase(java.util.Locale.US), followed)) {
+                        out.add(new IptvModels.EpgHighlightItem(ch, p, true, false));
+                        break;
+                    }
+                }
+            }
+        }
+        java.util.Collections.sort(out, new java.util.Comparator<IptvModels.EpgHighlightItem>() {
+            @Override
+            public int compare(IptvModels.EpgHighlightItem a, IptvModels.EpgHighlightItem b) {
+                if (a.isFollowed != b.isFollowed) return a.isFollowed ? -1 : 1;
+                if (a.isLive != b.isLive) return a.isLive ? -1 : 1;
+                if (a.program.startSec < b.program.startSec) return -1;
+                if (a.program.startSec > b.program.startSec) return 1;
+                return 0;
+            }
+        });
+        return out;
+    }
+
+    private static boolean containsAny(String hay, List<String> keywords) {
+        if (hay == null || keywords == null) return false;
+        for (String kw : keywords) {
+            if (hay.contains(kw)) return true;
+        }
+        return false;
+    }
 }

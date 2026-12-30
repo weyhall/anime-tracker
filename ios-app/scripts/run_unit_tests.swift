@@ -200,6 +200,24 @@ struct TestRunner {
         expect(ws.todaySeconds == 1800 && ws.weekSeconds == 3000 && ws.streakDays == 2 && ws.last7Days.count == 7, "WatchStatsHelper summarizes 7-day window and streak")
         expect(WatchStatsHelper.formatDuration(3900) == "1小时5分", "WatchStatsHelper formats hours and minutes")
 
+        // 14. HulTV-inspired Xtream URLs, Channel Rules, EPG Highlights & Line Health
+        let xt = IptvParser.buildXtreamUrls(server: "example.com:8080/", username: "u 1", password: "p&2")
+        expect(xt != nil && xt!.playlistUrl.contains("/get.php?username=u%201&password=p%262") && xt!.epgUrl.contains("/xmltv.php?"), "buildXtreamUrls builds encoded playlist and EPG URLs")
+        let ruleChs = [
+            IptvChannel(name: "CCTV-5 4K", group: "央视", urls: ["https://a/1.m3u8"]),
+            IptvChannel(name: "快乐购物", group: "购物", urls: ["https://a/2.m3u8"])
+        ]
+        let rules = IptvChannelRules(hideKeywords: ["购物"], customGroups: [IptvCustomGroupRule(group: "4K体育", keywords: ["4K"])], epgKeywords: ["欧冠"])
+        let filteredChs = IptvParser.applyChannelRules(ruleChs, rules: rules)
+        expect(filteredChs.count == 1 && filteredChs[0].group == "4K体育", "applyChannelRules hides shopping and groups 4K")
+        let hlEpg: [String: [EpgProgram]] = ["cctv54k": [EpgProgram(start: 1000, end: 5000, title: "欧冠决赛直播")]]
+        let hls = IptvParser.findEpgHighlights(channels: filteredChs, epgMap: hlEpg, followedKeywords: ["欧冠"], nowSec: 2000)
+        expect(hls.count == 1 && hls[0].isFollowed && hls[0].isLive, "findEpgHighlights matches followed live programme")
+        let tracker = IptvLineHealthTracker()
+        tracker.recordFailure(url: "https://a/line0.m3u8")
+        tracker.recordFailure(url: "https://a/line0.m3u8")
+        expect(tracker.bestLineIndex(channelKey: "k", urls: ["https://a/line0.m3u8", "https://a/line1.m3u8"]) == 1, "IptvLineHealthTracker prefers healthy backup line")
+
         print("Summary: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

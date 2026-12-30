@@ -1,3 +1,4 @@
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct MyLibraryRoute: Hashable {
@@ -17,6 +18,7 @@ struct SettingsView: View {
     @State private var showChangePwdSheet = false
     @State private var showIptvSheet = false
     @State private var showQrLoginSheet = false
+    @State private var showQrTransferSheet = false
     @State private var showSmartImportSheet = false
     @State private var navPath = NavigationPath()
     @ObservedObject private var lanServer = LanCastServer.shared
@@ -252,9 +254,38 @@ struct SettingsView: View {
                         }
                         .buttonStyle(FilterPillButtonStyle(selected: store.lanCastEnabled))
 
+                        Button("扫码传源 / 导日志") {
+                            showQrTransferSheet = true
+                        }
+                        .buttonStyle(GlassActionButtonStyle())
+                        .disabled(!lanServer.isRunning)
+
                         Text(lanServer.isRunning ? "监听地址：\(lanServer.localAddress)" : "局域网秒推未运行")
                             .font(.system(size: 20))
                             .foregroundStyle(lanServer.isRunning ? AppTheme.accent : AppTheme.textMuted)
+                        Spacer()
+                    }
+
+                    HStack(spacing: 18) {
+                        let scaleLabels = ["标准", "大号", "超大"]
+                        let curScaleLabel = scaleLabels.indices.contains(store.tvFontScaleLevel) ? scaleLabels[store.tvFontScaleLevel] : "标准"
+                        Button("界面字号：\(curScaleLabel)") {
+                            store.setTvFontScaleLevel((store.tvFontScaleLevel + 1) % 3)
+                        }
+                        .buttonStyle(GlassActionButtonStyle())
+
+                        Button(store.minimalLiveMode ? "极简直播模式：开" : "极简直播模式：关") {
+                            store.setMinimalLiveMode(!store.minimalLiveMode)
+                        }
+                        .buttonStyle(FilterPillButtonStyle(selected: store.minimalLiveMode))
+
+                        let subLabels = ["standard": "标准白字", "yellow": "黄字黑边", "large": "大号高对比"]
+                        Button("字幕样式：\(subLabels[store.subtitleStylePreset] ?? "标准白字")") {
+                            let order = ["standard", "yellow", "large"]
+                            let idx = order.firstIndex(of: store.subtitleStylePreset) ?? 0
+                            store.setSubtitleStylePreset(order[(idx + 1) % order.count])
+                        }
+                        .buttonStyle(GlassActionButtonStyle())
                         Spacer()
                     }
 
@@ -328,6 +359,9 @@ struct SettingsView: View {
                 serverInput = store.baseUrl
                 AppToastPresenter.shared.success("扫码登录成功：\(user.username)，已自动同步云端数据")
             }
+        }
+        .sheet(isPresented: $showQrTransferSheet) {
+            TvQrTransferSheet(baseAddress: lanServer.localAddress)
         }
         .onAppear {
             serverInput = store.baseUrl
@@ -497,5 +531,80 @@ struct TvSmartImportSheet: View {
             .padding(56)
             .background(AppTheme.bgGradient.ignoresSafeArea())
         }
+    }
+}
+
+struct TvQrTransferSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let baseAddress: String
+
+    private var uploadUrl: String { "\(baseAddress)/upload" }
+    private var logsUrl: String { "\(baseAddress)/logs" }
+
+    var body: some View {
+        NavigationStack {
+            HStack(spacing: 56) {
+                VStack(spacing: 16) {
+                    Text("手机扫码传直播源")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(AppTheme.accent)
+                    if let img = makeQr(uploadUrl) {
+                        Image(uiImage: img)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 280, height: 280)
+                            .padding(16)
+                            .background(RoundedRectangle(cornerRadius: 20).fill(.white))
+                    }
+                    Text(uploadUrl)
+                        .font(.system(size: 18, design: .monospaced))
+                        .foregroundStyle(AppTheme.textMuted)
+                    Text("支持 M3U / TXT 订阅、Xtream Codes 与 EPG 链接")
+                        .font(.system(size: 18))
+                        .foregroundStyle(AppTheme.textPrimary)
+                }
+
+                VStack(spacing: 16) {
+                    Text("扫码导出诊断日志")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(AppTheme.gold)
+                    if let img = makeQr(logsUrl) {
+                        Image(uiImage: img)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 280, height: 280)
+                            .padding(16)
+                            .background(RoundedRectangle(cornerRadius: 20).fill(.white))
+                    }
+                    Text(logsUrl)
+                        .font(.system(size: 18, design: .monospaced))
+                        .foregroundStyle(AppTheme.textMuted)
+                    Text("手机浏览器可查看、复制或下载 .txt 诊断报告")
+                        .font(.system(size: 18))
+                        .foregroundStyle(AppTheme.textPrimary)
+                }
+            }
+            .padding(56)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppTheme.bgGradient.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func makeQr(_ content: String) -> UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(content.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        let ctx = CIContext()
+        guard let cg = ctx.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }

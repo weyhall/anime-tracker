@@ -23,12 +23,18 @@ public class IptvAdapter extends RecyclerView.Adapter<IptvAdapter.ChannelVH> {
     private final List<IptvModels.IptvChannel> items = new ArrayList<>();
     private final Set<String> favorites = new HashSet<>();
     private java.util.Map<String, List<IptvModels.EpgProgram>> epgMap = null;
+    private float fontScale = 1.0f;
     private final ImageLoader imageLoader;
     private final OnChannelActionListener listener;
 
     public IptvAdapter(ImageLoader imageLoader, OnChannelActionListener listener) {
         this.imageLoader = imageLoader;
         this.listener = listener;
+    }
+
+    public void setFontScale(float scale) {
+        this.fontScale = Math.max(0.85f, Math.min(1.45f, scale));
+        notifyDataSetChanged();
     }
 
     public void setEpgMap(java.util.Map<String, List<IptvModels.EpgProgram>> epgMap) {
@@ -64,7 +70,9 @@ public class IptvAdapter extends RecyclerView.Adapter<IptvAdapter.ChannelVH> {
     @Override
     public void onBindViewHolder(@NonNull final ChannelVH h, int position) {
         final IptvModels.IptvChannel ch = items.get(position);
-        h.name.setText(ch.name);
+        h.name.setText(String.format(java.util.Locale.US, "%03d  %s", position + 1, ch.name));
+        h.name.setTextSize(15f * fontScale);
+        h.meta.setTextSize(12f * fontScale);
         int lineCount = ch.urls != null ? ch.urls.size() : 0;
         IptvModels.EpgNowNext epg = IptvModels.lookupEpg(epgMap, ch);
         String cuTag = ch.supportsCatchup() ? " · 回看" : "";

@@ -14,17 +14,22 @@ struct IptvView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String? = nil
     @State private var showManagerSheet = false
+    @State private var showHighlightsSheet = false
     @State private var launchPayload: IptvLaunchPayload? = nil
     @State private var hasLoadedOnce: Bool = false
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 26), count: 4)
+
+    private var visibleChannels: [IptvChannel] {
+        IptvParser.applyChannelRules(channels, rules: store.iptvRules)
+    }
 
     private var groups: [String] {
         var list = ["全部"]
         if !store.recentIptvKeys.isEmpty { list.append("最近观看") }
         if !store.iptvFavorites.isEmpty { list.append("收藏") }
         var seen = Set<String>(list)
-        for ch in channels where !ch.group.isEmpty && !seen.contains(ch.group) {
+        for ch in visibleChannels where !ch.group.isEmpty && !seen.contains(ch.group) {
             seen.insert(ch.group)
             list.append(ch.group)
         }
@@ -32,16 +37,17 @@ struct IptvView: View {
     }
 
     private var filteredChannels: [IptvChannel] {
+        let pool = visibleChannels
         let base: [IptvChannel]
         if selectedGroup == "全部" {
-            base = channels
+            base = pool
         } else if selectedGroup == "最近观看" {
-            let map = Dictionary(channels.map { ($0.favKey, $0) }, uniquingKeysWith: { a, _ in a })
+            let map = Dictionary(pool.map { ($0.favKey, $0) }, uniquingKeysWith: { a, _ in a })
             base = store.recentIptvKeys.compactMap { map[$0] }
         } else if selectedGroup == "收藏" {
-            base = channels.filter { store.iptvFavorites.contains($0.favKey) }
+            base = pool.filter { store.iptvFavorites.contains($0.favKey) }
         } else {
-            base = channels.filter { $0.group == selectedGroup }
+            base = pool.filter { $0.group == selectedGroup }
         }
         let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !kw.isEmpty else { return base }
@@ -57,16 +63,23 @@ struct IptvView: View {
                             .font(.system(size: 40, weight: .bold))
                             .foregroundStyle(AppTheme.textPrimary)
                         if store.activeIptvSourceId == AppStore.mergedIptvSourceId && store.iptvSources.count >= 2 {
-                            Text("当前源：全部源（合并 · \(channels.count) 台）\(store.isLoggedIn ? " · 云端已同步" : "")")
-                                .font(.system(size: 21))
+                            Text("当前源：全部源（合并 · \(visibleChannels.count) 台）\(store.isLoggedIn ? " · 云端已同步" : "")")
+                                .font(.system(size: 21 * store.tvFontScale))
                                 .foregroundStyle(AppTheme.textMuted)
                         } else if let active = store.activeIptvSource() {
-                            Text("当前源：\(active.name)（\(channels.count) 台）\(store.isLoggedIn ? " · 云端已同步" : "")")
-                                .font(.system(size: 21))
+                            Text("当前源：\(active.name)（\(visibleChannels.count) 台）\(store.isLoggedIn ? " · 云端已同步" : "")")
+                                .font(.system(size: 21 * store.tvFontScale))
                                 .foregroundStyle(AppTheme.textMuted)
                         }
                     }
                     Spacer()
+                    Button {
+                        showHighlightsSheet = true
+                    } label: {
+                        Label("热播/追节目", systemImage: "flame")
+                    }
+                    .buttonStyle(GlassActionButtonStyle())
+
                     Button {
                         showManagerSheet = true
                     } label: {
@@ -90,15 +103,15 @@ struct IptvView: View {
                         HStack(spacing: 14) {
                             ForEach(groups, id: \.self) { g in
                                 let cnt: Int = {
-                                    if g == "全部" { return channels.count }
+                                    if g == "全部" { return visibleChannels.count }
                                     if g == "最近观看" {
-                                        let set = Set(channels.map { $0.favKey })
+                                        let set = Set(visibleChannels.map { $0.favKey })
                                         return store.recentIptvKeys.filter { set.contains($0) }.count
                                     }
                                     if g == "收藏" {
-                                        return channels.filter { store.iptvFavorites.contains($0.favKey) }.count
+                                        return visibleChannels.filter { store.iptvFavorites.contains($0.favKey) }.count
                                     }
-                                    return channels.filter { $0.group == g }.count
+                                    return visibleChannels.filter { $0.group == g }.count
                                 }()
                                 Button("\(g) (\(cnt))") {
                                     selectedGroup = g
@@ -140,8 +153,14 @@ struct IptvView: View {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack(spacing: 10) {
                                         IptvLogoView(logoUrl: ch.logo)
+                                        Text(String(format: "%03d", idx + 1))
+                                            .font(.system(size: 17 * store.tvFontScale, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(.black)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(RoundedRectangle(cornerRadius: 6).fill(AppTheme.accent))
                                         Text(ch.group)
-                                            .font(.system(size: 18, weight: .medium))
+                                            .font(.system(size: 18 * store.tvFontScale, weight: .medium))
                                             .foregroundStyle(AppTheme.accent)
                                             .lineLimit(1)
                                         Spacer()
@@ -150,11 +169,11 @@ struct IptvView: View {
                                                 .foregroundStyle(AppTheme.gold)
                                         }
                                         Text("\(ch.urls.count) 线\(ch.supportsCatchup ? " · 回看" : "")")
-                                            .font(.system(size: 17))
+                                            .font(.system(size: 17 * store.tvFontScale))
                                             .foregroundStyle(AppTheme.textMuted)
                                     }
                                     Text(ch.name)
-                                        .font(.system(size: 25, weight: .bold))
+                                        .font(.system(size: 25 * store.tvFontScale, weight: .bold))
                                         .foregroundStyle(AppTheme.textPrimary)
                                         .lineLimit(1)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,6 +216,15 @@ struct IptvView: View {
             .padding(.vertical, 36)
         }
         .background(AppTheme.bgGradient.ignoresSafeArea())
+        .sheet(isPresented: $showHighlightsSheet) {
+            TvIptvHighlightsSheet(channels: visibleChannels) { targetCh in
+                showHighlightsSheet = false
+                let pool = visibleChannels
+                if let idx = pool.firstIndex(where: { $0.favKey == targetCh.favKey }) {
+                    launchPayload = IptvLaunchPayload(channels: pool, index: idx)
+                }
+            }
+        }
         .sheet(isPresented: $showManagerSheet) {
             IptvSourceManagerSheet {
                 selectedGroup = "全部"
@@ -278,6 +306,13 @@ struct IptvSourceManagerSheet: View {
     @State private var uaInput: String = ""
     @State private var refererInput: String = ""
     @State private var epgInput: String = ""
+    @State private var xtServerInput: String = ""
+    @State private var xtUserInput: String = ""
+    @State private var xtPassInput: String = ""
+    @State private var xtNameInput: String = ""
+    @State private var hideKeywordsInput: String = ""
+    @State private var customGroupsInput: String = ""
+    @State private var epgKeywordsInput: String = ""
     @State private var editingId: String? = nil
     @State private var hintText: String? = nil
     @State private var isBusy: Bool = false
@@ -327,6 +362,42 @@ struct IptvSourceManagerSheet: View {
                                 .font(.system(size: 20))
                                 .foregroundStyle(AppTheme.accent)
                         }
+                    }
+                    .padding(28)
+                    .tvGlassSurface(cornerRadius: 24)
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Xtream Codes 快速添加")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        HStack(spacing: 14) {
+                            TextField("服务器（http://host:8080）", text: $xtServerInput)
+                            TextField("备注名称（可选）", text: $xtNameInput)
+                        }
+                        HStack(spacing: 14) {
+                            TextField("用户名", text: $xtUserInput)
+                            SecureField("密码", text: $xtPassInput)
+                        }
+                        Button("生成订阅并保存") {
+                            Task { await saveXtreamSource() }
+                        }
+                        .buttonStyle(GlassActionButtonStyle(prominent: true))
+                        .disabled(isBusy)
+                    }
+                    .padding(28)
+                    .tvGlassSurface(cornerRadius: 24)
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("频道规则与追节目（云端同步）")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        TextField("屏蔽关键词（逗号分隔，如：购物,测试）", text: $hideKeywordsInput)
+                        TextField("追节目关键词（逗号分隔，如：欧冠,英超,新闻）", text: $epgKeywordsInput)
+                        TextField("自定义分组（格式：体育=CCTV5,五星体育；分号分隔多条）", text: $customGroupsInput)
+                        Button("保存并同步频道规则") {
+                            Task { await saveRules() }
+                        }
+                        .buttonStyle(GlassActionButtonStyle(prominent: true))
                     }
                     .padding(28)
                     .tvGlassSurface(cornerRadius: 24)
@@ -441,8 +512,58 @@ struct IptvSourceManagerSheet: View {
             .navigationTitle("管理 IPTV 直播源")
             .onAppear {
                 epgInput = store.iptvEpgUrl
+                hideKeywordsInput = store.iptvRules.hideKeywords.joined(separator: ", ")
+                epgKeywordsInput = store.iptvRules.epgKeywords.joined(separator: ", ")
+                customGroupsInput = store.iptvRules.customGroups.map { "\($0.group)=\($0.keywords.joined(separator: ","))" }.joined(separator: "; ")
             }
         }
+    }
+
+    private func saveXtreamSource() async {
+        guard let urls = IptvParser.buildXtreamUrls(server: xtServerInput, username: xtUserInput, password: xtPassInput) else {
+            hintText = "请填写有效的 Xtream 服务器、用户名和密码"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        let label = xtNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Xtream(\(xtUserInput.trimmingCharacters(in: .whitespacesAndNewlines)))"
+            : xtNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.addOrUpdateLocalIptv(id: nil, name: label, url: urls.playlistUrl)
+        if store.iptvEpgUrl.isEmpty {
+            store.setIptvEpgUrl(urls.epgUrl)
+            epgInput = urls.epgUrl
+        }
+        if store.isLoggedIn {
+            if let cloud = try? await ApiClient.shared.syncIptvSources(sources: store.iptvSources, activeId: store.activeIptvSourceId, merge: true, epgUrl: store.iptvEpgUrl, rules: store.iptvRules) {
+                store.applyIptvSources(cloud.sources, activeId: cloud.activeId, epgUrl: cloud.epgUrl)
+            }
+        }
+        xtServerInput = ""
+        xtUserInput = ""
+        xtPassInput = ""
+        xtNameInput = ""
+        hintText = "已添加 Xtream 源「\(label)」并配置 EPG"
+        onChanged()
+    }
+
+    private func saveRules() async {
+        let split: (String) -> [String] = { raw in
+            raw.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        let normalizedGroups = customGroupsInput
+            .replacingOccurrences(of: "；", with: "\n")
+            .replacingOccurrences(of: ";", with: "\n")
+        let next = IptvChannelRules(
+            hideKeywords: split(hideKeywordsInput),
+            customGroups: IptvChannelRules.parseCustomGroupsText(normalizedGroups),
+            epgKeywords: split(epgKeywordsInput)
+        )
+        await store.saveIptvRules(next)
+        hintText = store.isLoggedIn ? "频道规则已保存并同步至云端" : "频道规则已保存到本地"
+        onChanged()
     }
 
     private func saveSource() async {
@@ -511,6 +632,80 @@ struct IptvSourceManagerSheet: View {
             }
         }
         onChanged()
+    }
+}
+
+struct TvIptvHighlightsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: AppStore
+    let channels: [IptvChannel]
+    let onTune: (IptvChannel) -> Void
+
+    private var highlights: [EpgHighlightItem] {
+        IptvParser.findEpgHighlights(
+            channels: channels,
+            epgMap: store.epgCache,
+            followedKeywords: store.iptvRules.epgKeywords
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if highlights.isEmpty {
+                        Text("暂无匹配的热播或追节目。可在「管理直播源」添加 EPG 地址与追节目关键词。")
+                            .font(.system(size: 22))
+                            .foregroundStyle(AppTheme.textMuted)
+                            .padding(.top, 40)
+                    } else {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 20), count: 2), spacing: 20) {
+                            ForEach(highlights) { item in
+                                Button {
+                                    onTune(item.channel)
+                                } label: {
+                                    HStack(spacing: 16) {
+                                        IptvLogoView(logoUrl: item.channel.logo)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            HStack(spacing: 8) {
+                                                Text(item.isFollowed ? "追节目" : "热播")
+                                                    .font(.system(size: 16, weight: .bold))
+                                                    .foregroundStyle(.black)
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 2)
+                                                    .background(Capsule().fill(item.isFollowed ? AppTheme.gold : AppTheme.accent))
+                                                Text(item.isLive ? "直播中" : "即将播出")
+                                                    .font(.system(size: 16))
+                                                    .foregroundStyle(AppTheme.textMuted)
+                                            }
+                                            Text(item.program.title)
+                                                .font(.system(size: 22, weight: .bold))
+                                                .foregroundStyle(AppTheme.textPrimary)
+                                                .lineLimit(1)
+                                            Text(item.channel.name)
+                                                .font(.system(size: 18))
+                                                .foregroundStyle(AppTheme.accent)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(20)
+                                    .background(RoundedRectangle(cornerRadius: 18).fill(AppTheme.surface))
+                                }
+                                .buttonStyle(.card)
+                            }
+                        }
+                    }
+                }
+                .padding(48)
+            }
+            .background(AppTheme.bgGradient.ignoresSafeArea())
+            .navigationTitle("热播与追节目")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
     }
 }
 

@@ -113,6 +113,12 @@ jobs:
           body: |
             云中TV **tvOS 27 Apple TV 原生客户端**（未签名 `arm64`，基于 Xcode 27 / tvOS 27 SDK 编译，100% 原生 SwiftUI + AVKit + Liquid Glass，`TVOS_DEPLOYMENT_TARGET = 27.0`，v${{ env.TVOS_VERSION }}）：
 
+            ### v2.5.0 借鉴 HulTV 六大播控与直播体验升级
+            - **软冻结缓冲 + 智能健康线路追踪**：缓冲/弱网重连时保留画面并在右上角显示毛玻璃状态胶囊；`IptvLineHealthTracker` 自动避开失效线路
+            - **手机扫码传源与诊断日志导出**：`LanCastServer`（端口 `18765`）新增 `/upload`、`/upload-source`、`/logs`、`/logs.txt`，设置页提供双二维码一键扫码传 M3U/Xtream/EPG 或导出 `.txt` 日志
+            - **Xtream Codes 快速添加 & 云端频道规则 & 热播追节目**：支持 Xtream 一键生成订阅、云端同步频道屏蔽/自定义分组/追节目关键词与「热播/追节目」面板
+            - **数字快跳频道、极简直播模式、界面字号档位 & 字幕样式预设**：支持数字键盘快跳台号、标准/大号/超大字号切换、极简直播模式与三套 `AVTextStyleRule` 字幕样式
+
             ### v2.4.0 借鉴 Leaflow 六大原生架构升级
             - **海报 ImageIO 降采样 + 并发闸门 + SHA-256 磁盘 LRU 缓存**：新增零依赖 `AsyncPermitGate` 与 `DiskImageLRUCache`（160MB 自动淘汰），4K 大屏浏览更流畅
             - **全局统一四级 Toast 提示 + 后台防杀租约 + 高频节流**：统一 `AppToastPresenter` 通知、`BackgroundTaskLease` 退出同步保活、`MainActorCoalescer` 线路测速合并刷新

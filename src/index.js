@@ -131,6 +131,7 @@ import {
   recordWatchStatsPing,
   renderMobilePairHtml,
   saveTvPushPayload,
+  translateSubtitleText,
 } from "./enhance.js";
 import { buildServiceWorkerJs } from "./pwa.js";
 import { renderHtml } from "./client/html.js";
@@ -148,7 +149,7 @@ import {
   verifyBainiaosheSlider,
 } from "./bainiaoshe.js";
 
-const ASSET_VER = "20261228-1";
+const ASSET_VER = "20261230-1";
 const DUMMY_PBKDF2_SALT = "AAAAAAAAAAAAAAAAAAAAAA";
 const DUMMY_PBKDF2_HASH = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -1549,13 +1550,35 @@ async function handleRequest(request, env, ctx) {
           sources: nextList,
           activeId: savedSource.id,
           epgUrl: nextEpgUrl,
+          hideKeywords: cur.hideKeywords || [],
+          customGroups: cur.customGroups || [],
+          epgKeywords: cur.epgKeywords || [],
         });
         return jsonResponse({ ok: true, source: savedSource, ...saved }, 201);
       }
 
+      if (pathname === "/api/ai/translate-subtitle" && method === "POST") {
+        const body = (await parseJsonBody(request)) || {};
+        const result = await translateSubtitleText(env, {
+          text: body.text,
+          targetLang: body.targetLang,
+          sourceLang: body.sourceLang,
+        });
+        return jsonResponse(result, result.ok ? 200 : 502);
+      }
+
       if (pathname === "/api/iptv/sources" && method === "PUT") {
         const body = await parseJsonBody(request);
-        if (!body || (!Array.isArray(body.sources) && typeof body.epgUrl !== "string")) {
+        if (
+          !body ||
+          (
+            !Array.isArray(body.sources) &&
+            typeof body.epgUrl !== "string" &&
+            !Array.isArray(body.hideKeywords) &&
+            !Array.isArray(body.customGroups) &&
+            !Array.isArray(body.epgKeywords)
+          )
+        ) {
           return jsonResponse({ error: "无效的直播源列表" }, 400);
         }
         const cur = await readUserIptvSources(env, user.uid);
@@ -1611,7 +1634,14 @@ async function handleRequest(request, env, ctx) {
             nextEpgUrl = "";
           }
         }
-        const saved = await writeUserIptvSources(env, user.uid, { sources: merged, activeId, epgUrl: nextEpgUrl });
+        const saved = await writeUserIptvSources(env, user.uid, {
+          sources: merged,
+          activeId,
+          epgUrl: nextEpgUrl,
+          hideKeywords: Array.isArray(body.hideKeywords) ? body.hideKeywords : (cur.hideKeywords || []),
+          customGroups: Array.isArray(body.customGroups) ? body.customGroups : (cur.customGroups || []),
+          epgKeywords: Array.isArray(body.epgKeywords) ? body.epgKeywords : (cur.epgKeywords || []),
+        });
         return jsonResponse({ ok: true, ...saved });
       }
 

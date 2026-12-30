@@ -6578,6 +6578,108 @@
       }
     }
 
+    /* ======================================================================
+       HulTV-inspired IPTV & Subtitle Upgrades (2026-12-30)
+       ====================================================================== */
+    .iptv-xtream-form {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .iptv-rules-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      font-size: 12px;
+    }
+    .iptv-rules-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .iptv-rules-panel label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      color: var(--muted);
+    }
+    .iptv-highlights-panel {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .iptv-hl-chip {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 7px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12px;
+      text-align: left;
+    }
+    .iptv-hl-chip.followed {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .iptv-hl-chip small {
+      color: var(--muted);
+      font-size: 10.5px;
+    }
+    .iptv-soft-status {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 6;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(10, 14, 24, 0.72);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #f8fafc;
+      font-size: 12px;
+      font-weight: 600;
+      pointer-events: none;
+    }
+    .iptv-ch-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      min-width: 26px;
+      text-align: right;
+      flex-shrink: 0;
+    }
+    video.sub-yellow::cue {
+      color: #fde047;
+      background: rgba(0, 0, 0, 0.72);
+      font-size: 110%;
+      text-shadow: 0 1px 4px #000;
+    }
+    video.sub-large::cue {
+      color: #ffffff;
+      background: rgba(0, 0, 0, 0.82);
+      font-size: 135%;
+      font-weight: 700;
+    }
+
 
 
 

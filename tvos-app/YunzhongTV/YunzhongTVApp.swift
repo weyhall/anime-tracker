@@ -101,6 +101,49 @@ struct RootView: View {
                 AppToastPresenter.shared.success("局域网秒推：《\(push.title)》")
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .yunzhongLanSourceUploaded)) { note in
+            guard let dict = note.object as? [String: Any] else { return }
+            let mode = (dict["mode"] as? String ?? "url").lowercased()
+            let name = (dict["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if mode == "xtream" {
+                let server = (dict["server"] as? String ?? "")
+                let user = (dict["username"] as? String ?? "")
+                let pass = (dict["password"] as? String ?? "")
+                guard let urls = IptvParser.buildXtreamUrls(server: server, username: user, password: pass) else {
+                    AppToastPresenter.shared.error("扫码传源：Xtream 参数无效")
+                    return
+                }
+                let label = name.isEmpty ? "Xtream(\(user))" : name
+                store.addOrUpdateLocalIptv(id: nil, name: label, url: urls.playlistUrl)
+                if store.iptvEpgUrl.isEmpty { store.setIptvEpgUrl(urls.epgUrl) }
+                DiagnosticLogStore.shared.log("LAN", "扫码添加 Xtream 源：\(label)")
+                AppToastPresenter.shared.success("已接收 Xtream 直播源：\(label)")
+            } else if mode == "epg" {
+                let url = (dict["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") else { return }
+                store.setIptvEpgUrl(url)
+                DiagnosticLogStore.shared.log("LAN", "扫码更新 EPG：\(url)")
+                AppToastPresenter.shared.success("已接收 EPG 节目单链接")
+            } else {
+                let url = (dict["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://") else { return }
+                let label = name.isEmpty ? "扫码导入源" : name
+                store.addOrUpdateLocalIptv(id: nil, name: label, url: url)
+                DiagnosticLogStore.shared.log("LAN", "扫码添加直播源：\(label)")
+                AppToastPresenter.shared.success("已接收直播源：\(label)")
+            }
+            if store.isLoggedIn {
+                Task {
+                    _ = try? await ApiClient.shared.syncIptvSources(
+                        sources: store.iptvSources,
+                        activeId: store.activeIptvSourceId,
+                        merge: true,
+                        epgUrl: store.iptvEpgUrl,
+                        rules: store.iptvRules
+                    )
+                }
+            }
+        }
         .sheet(item: $pushedMediaItem) { item in
             NavigationStack {
                 MediaDetailView(initialItem: item)

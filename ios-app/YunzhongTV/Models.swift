@@ -1174,6 +1174,7 @@ struct CloudIptvPayload {
     var sources: [IptvSource] = []
     var activeId: String = ""
     var epgUrl: String = ""
+    var rules: IptvChannelRules = IptvChannelRules()
 }
 
 struct SavedAccountProfile: Identifiable, Codable, Hashable {

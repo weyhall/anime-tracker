@@ -17,7 +17,12 @@ final class AppStore: ObservableObject {
     @Published var iptvSources: [IptvSource] = []
     @Published var activeIptvSourceId: String = ""
     @Published var iptvEpgUrl: String = ""
+    @Published var iptvRules: IptvChannelRules = IptvChannelRules()
+    @Published var subtitleStylePreset: String = "standard"
+    @Published var minimalLiveMode: Bool = false
+    @Published var tvFontScaleLevel: Int = 0
     @Published var iptvFavorites: Set<String> = []
+    let lineHealth = IptvLineHealthTracker()
     @Published var recentIptvKeys: [String] = []
     @Published var searchHistory: [String] = []
     @Published var selectedMyCategory: String = "anime"
@@ -37,6 +42,10 @@ final class AppStore: ObservableObject {
     private let keyIptvSources = "tvos_iptv_sources_v1"
     private let keyIptvActive = "tvos_iptv_active_v1"
     private let keyIptvEpg = "tvos_iptv_epg_v1"
+    private let keyIptvRules = "tvos_iptv_rules_v1"
+    private let keySubStyle = "tvos_sub_style_v1"
+    private let keyMinimalLive = "tvos_minimal_live_v1"
+    private let keyTvFontScale = "tvos_font_scale_v1"
     private let keyIptvFavs = "tvos_iptv_favs_v1"
     private let keyIptvRecent = "tvos_iptv_recent_v1"
     private let keySearchHistory = "tvos_search_history_v1"
@@ -66,6 +75,13 @@ final class AppStore: ObservableObject {
         self.danmakuOpacity = savedOp > 0.1 ? savedOp : 0.85
         self.activeIptvSourceId = prefs.string(forKey: keyIptvActive) ?? ""
         self.iptvEpgUrl = prefs.string(forKey: keyIptvEpg) ?? ""
+        self.subtitleStylePreset = prefs.string(forKey: keySubStyle) ?? "standard"
+        self.minimalLiveMode = prefs.bool(forKey: keyMinimalLive)
+        self.tvFontScaleLevel = prefs.integer(forKey: keyTvFontScale)
+        if let data = prefs.data(forKey: keyIptvRules),
+           let decoded = try? JSONDecoder().decode(IptvChannelRules.self, from: data) {
+            self.iptvRules = decoded
+        }
         self.iptvFavorites = Set(prefs.stringArray(forKey: keyIptvFavs) ?? [])
         self.recentIptvKeys = prefs.stringArray(forKey: keyIptvRecent) ?? []
         self.searchHistory = prefs.stringArray(forKey: keySearchHistory) ?? []
@@ -472,14 +488,59 @@ final class AppStore: ObservableObject {
         persistIptvLocal()
     }
 
+    var tvFontScale: CGFloat {
+        switch tvFontScaleLevel {
+        case 1: return 1.12
+        case 2: return 1.24
+        default: return 1.0
+        }
+    }
+
+    func setSubtitleStylePreset(_ preset: String) {
+        subtitleStylePreset = preset
+        prefs.set(preset, forKey: keySubStyle)
+    }
+
+    func setMinimalLiveMode(_ enabled: Bool) {
+        minimalLiveMode = enabled
+        prefs.set(enabled, forKey: keyMinimalLive)
+    }
+
+    func setTvFontScaleLevel(_ level: Int) {
+        tvFontScaleLevel = max(0, min(2, level))
+        prefs.set(tvFontScaleLevel, forKey: keyTvFontScale)
+    }
+
+    func saveIptvRules(_ rules: IptvChannelRules) async {
+        iptvRules = rules
+        if let data = try? JSONEncoder().encode(rules) {
+            prefs.set(data, forKey: keyIptvRules)
+        }
+        if isLoggedIn {
+            _ = try? await ApiClient.shared.syncIptvSources(
+                sources: iptvSources,
+                activeId: activeIptvSourceId,
+                merge: true,
+                epgUrl: iptvEpgUrl,
+                rules: rules
+            )
+        }
+    }
+
     func syncIptvFromCloud() async {
         guard isLoggedIn else { return }
         do {
             let cloud = try await ApiClient.shared.fetchIptvSources()
+            if !cloud.rules.isEmpty {
+                iptvRules = cloud.rules
+                if let data = try? JSONEncoder().encode(cloud.rules) {
+                    prefs.set(data, forKey: keyIptvRules)
+                }
+            }
             let merged = IptvParser.mergeLocalWithCloud(cloud: cloud.sources, local: iptvSources)
             if merged.count > cloud.sources.count {
                 let wantActive = !cloud.activeId.isEmpty ? cloud.activeId : activeIptvSourceId
-                if let synced = try? await ApiClient.shared.syncIptvSources(sources: merged, activeId: wantActive, merge: false, epgUrl: cloud.epgUrl.isEmpty ? iptvEpgUrl : cloud.epgUrl) {
+                if let synced = try? await ApiClient.shared.syncIptvSources(sources: merged, activeId: wantActive, merge: false, epgUrl: cloud.epgUrl.isEmpty ? iptvEpgUrl : cloud.epgUrl, rules: iptvRules) {
                     applyIptvSources(synced.sources, activeId: synced.activeId, epgUrl: synced.epgUrl)
                     return
                 }

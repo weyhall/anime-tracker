@@ -481,6 +481,24 @@ struct VodPlayerView: View {
             ]
         )
 
+        let subStyleMenu = UIMenu(
+            title: "字幕样式",
+            image: UIImage(systemName: "captions.bubble"),
+            children: [
+                ("standard", "标准白字"),
+                ("yellow", "黄字黑边"),
+                ("large", "大号高对比")
+            ].map { code, label in
+                UIAction(title: label, state: store.subtitleStylePreset == code ? .on : .off) { _ in
+                    store.setSubtitleStylePreset(code)
+                    if let it = player.currentItem {
+                        applyTvSubtitleStylePreset(to: it, preset: code)
+                    }
+                    showBanner("字幕样式：\(label)")
+                }
+            }
+        )
+
         let diagAction = UIAction(
             title: showDiagPanel ? "隐藏流诊断" : "流诊断",
             image: UIImage(systemName: showDiagPanel ? "info.circle.fill" : "info.circle")
@@ -492,7 +510,7 @@ struct VodPlayerView: View {
             attributes: [.destructive]
         ) { _ in closePlayer() }
 
-        var items: [UIMenuElement] = [prevAction, nextAction, episodesAction, sourcesAction, speedMenu, ratioAction, danmakuAction, skipMenu, diagAction]
+        var items: [UIMenuElement] = [prevAction, nextAction, episodesAction, sourcesAction, speedMenu, subStyleMenu, ratioAction, danmakuAction, skipMenu, diagAction]
         if let seg = activeSkipSegment {
             items.insert(
                 UIAction(title: "跳过\(seg.label)", image: UIImage(systemName: "forward.fill")) { _ in
@@ -627,6 +645,26 @@ struct VodPlayerView: View {
             }
             .padding(.top, 36)
             .allowsHitTesting(false)
+
+            if isSoftBuffering {
+                HStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(AppTheme.accent)
+                        Text(reconnectCount > 0 ? "弱网重连 \(reconnectCount)/2 · 保留末帧" : "正在缓冲 · 保留画面")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 1))
+                }
+                .padding(.trailing, 48)
+                .padding(.top, 42)
+                .allowsHitTesting(false)
+            }
 
             if showDiagPanel {
                 HStack {
@@ -797,6 +835,8 @@ struct VodPlayerView: View {
         }
 
         configureTvAudioSession()
+        applyTvSubtitleStylePreset(to: item, preset: store.subtitleStylePreset)
+        DiagnosticLogStore.shared.log("VOD", "起播 \(mediaItem.title) · \(sr.displayName) · \(ep.label)")
         player.preventsDisplaySleepDuringVideoPlayback = true
         outroTriggeredForEp = -1
 
@@ -1200,6 +1240,10 @@ struct IptvPlayerView: View {
     @State private var showChannelsSheet = false
     @State private var showCatchupSheet = false
     @State private var showDiagPanel = false
+    @State private var showKeypadSheet = false
+    @State private var digitBuffer = ""
+    @State private var isSoftBuffering = false
+    @State private var didSelectInitialHealthyLine = false
     @State private var diagLogs: [StreamDiagnosticEntry] = []
     @State private var catchupUrl: String? = nil
     @State private var catchupLabel: String? = nil
@@ -1226,7 +1270,7 @@ struct IptvPlayerView: View {
     }
 
     private var iptvSignature: String {
-        "\(channelIdx)|\(lineIdx)|\(activeChannel?.urls.count ?? 0)|\(isActiveFavorite ? 1 : 0)|\(videoGravity.rawValue)|\(showDiagPanel ? 1 : 0)|\(catchupUrl ?? "")"
+        "\(channelIdx)|\(lineIdx)|\(activeChannel?.urls.count ?? 0)|\(isActiveFavorite ? 1 : 0)|\(videoGravity.rawValue)|\(showDiagPanel ? 1 : 0)|\(store.minimalLiveMode ? 1 : 0)|\(catchupUrl ?? "")"
     }
 
     private func buildIptvMenuItems() -> [UIMenuElement] {
@@ -1267,6 +1311,10 @@ struct IptvPlayerView: View {
                 }
             )
         }
+        items.append(UIAction(title: "数字跳台", image: UIImage(systemName: "number.square")) { _ in
+            digitBuffer = ""
+            showKeypadSheet = true
+        })
         items.append(UIAction(title: "频道列表", image: UIImage(systemName: "list.bullet.rectangle")) { _ in showChannelsSheet = true })
         items.append(UIAction(title: "退出播放", image: UIImage(systemName: "xmark.circle"), attributes: [.destructive]) { _ in
             player.pause()
@@ -1280,19 +1328,21 @@ struct IptvPlayerView: View {
             if let ch = activeChannel {
                 let epg = store.currentAndNextProgram(for: ch.name)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(ch.name)
-                        .font(.system(size: 24, weight: .bold))
+                    Text(String(format: "%03d  %@", channelIdx + 1, ch.name))
+                        .font(.system(size: 24 * store.tvFontScale, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    if let cur = epg.current {
-                        Text("正在播：\(cur.title)" + (epg.next.map { "  ·  稍后：\($0.title)" } ?? ""))
-                            .font(.system(size: 18))
-                            .foregroundStyle(AppTheme.accent)
-                            .lineLimit(1)
-                    } else {
-                        Text("\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))")
-                            .font(.system(size: 18))
-                            .foregroundStyle(AppTheme.accent)
+                    if !store.minimalLiveMode {
+                        if let cur = epg.current {
+                            Text("正在播：\(cur.title)" + (epg.next.map { "  ·  稍后：\($0.title)" } ?? ""))
+                                .font(.system(size: 18 * store.tvFontScale))
+                                .foregroundStyle(AppTheme.accent)
+                                .lineLimit(1)
+                        } else {
+                            Text("\(ch.group) · 线路 \(lineIdx + 1)/\(max(1, ch.urls.count))")
+                                .font(.system(size: 18 * store.tvFontScale))
+                                .foregroundStyle(AppTheme.accent)
+                        }
                     }
                 }
             }
@@ -1333,6 +1383,12 @@ struct IptvPlayerView: View {
             Button(showDiagPanel ? "关诊断" : "流诊断") { showDiagPanel.toggle() }
                 .buttonStyle(FilterPillButtonStyle(selected: showDiagPanel))
 
+            Button("数字跳台") {
+                digitBuffer = ""
+                showKeypadSheet = true
+            }
+            .buttonStyle(FilterPillButtonStyle(selected: false))
+
             Button("频道列表") { showChannelsSheet = true }
                 .buttonStyle(FilterPillButtonStyle(selected: false))
 
@@ -1371,6 +1427,26 @@ struct IptvPlayerView: View {
                     .transition(.opacity)
             }
 
+            if isSoftBuffering {
+                HStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(AppTheme.accent)
+                        Text(reconnectCount > 0 ? "弱网重连 \(reconnectCount)/2 · 保留末帧" : "正在缓冲 · 保留画面")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 1))
+                }
+                .padding(.trailing, 48)
+                .padding(.top, 42)
+                .allowsHitTesting(false)
+            }
+
             if showDiagPanel {
                 HStack {
                     tvStreamDiagOverlayView(title: "直播流诊断", rows: iptvDiagRows, logs: diagLogs)
@@ -1382,7 +1458,13 @@ struct IptvPlayerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: statusBanner)
-        .onAppear { playCurrentChannel() }
+        .onAppear {
+            if !didSelectInitialHealthyLine, let ch = activeChannel {
+                didSelectInitialHealthyLine = true
+                lineIdx = store.lineHealth.bestLineIndex(channelKey: ch.favKey, urls: ch.urls, fallback: 0)
+            }
+            playCurrentChannel()
+        }
         .onDisappear {
             watchdogTask?.cancel()
             watchdogTask = nil
@@ -1395,6 +1477,53 @@ struct IptvPlayerView: View {
             watchdogTask = nil
             player.pause()
             dismiss()
+        }
+        .sheet(isPresented: $showKeypadSheet) {
+            NavigationStack {
+                VStack(spacing: 28) {
+                    Text(digitBuffer.isEmpty ? "输入频道号（1 - \(channels.count)）" : digitBuffer)
+                        .font(.system(size: 56, weight: .bold).monospacedDigit())
+                        .foregroundStyle(AppTheme.accent)
+                    let keys: [[String]] = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["清空", "0", "跳转"]]
+                    VStack(spacing: 16) {
+                        ForEach(keys, id: \.self) { row in
+                            HStack(spacing: 16) {
+                                ForEach(row, id: \.self) { k in
+                                    Button(k) {
+                                        if k == "清空" {
+                                            digitBuffer = ""
+                                        } else if k == "跳转" {
+                                            if let num = Int(digitBuffer), num >= 1, num <= channels.count {
+                                                showKeypadSheet = false
+                                                channelIdx = num - 1
+                                                if let ch = activeChannel {
+                                                    lineIdx = store.lineHealth.bestLineIndex(channelKey: ch.favKey, urls: ch.urls, fallback: 0)
+                                                } else {
+                                                    lineIdx = 0
+                                                }
+                                                catchupUrl = nil
+                                                catchupLabel = nil
+                                                playCurrentChannel()
+                                            } else {
+                                                showBanner("频道号超出范围")
+                                            }
+                                        } else if digitBuffer.count < 4 {
+                                            digitBuffer += k
+                                        }
+                                    }
+                                    .font(.system(size: 28, weight: .bold))
+                                    .frame(width: 150, height: 76)
+                                    .buttonStyle(FilterPillButtonStyle(selected: k == "跳转"))
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(52)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(AppTheme.bgGradient.ignoresSafeArea())
+                .navigationTitle("数字快跳频道")
+            }
         }
         .sheet(isPresented: $showCatchupSheet) {
             NavigationStack {
@@ -1583,6 +1712,7 @@ struct IptvPlayerView: View {
                 if Task.isCancelled { break }
                 await MainActor.run {
                     if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                        isSoftBuffering = true
                         if stallSince == nil {
                             stallSince = Date()
                         } else if let since = stallSince, Date().timeIntervalSince(since) >= 10 {
@@ -1590,6 +1720,7 @@ struct IptvPlayerView: View {
                             handleIptvReconnectOrFailover(reason: "缓冲超时")
                         }
                     } else {
+                        isSoftBuffering = false
                         stallSince = nil
                     }
                 }
@@ -1619,20 +1750,32 @@ struct IptvPlayerView: View {
             customHeaders: ch.headers(at: lineIdx),
             isLiveStream: true
         ) else {
+            store.lineHealth.recordFailure(url: targetUrl)
+            DiagnosticLogStore.shared.log("IPTV", "无效流地址：\(ch.name)")
             showBanner("直播流地址无效")
             return
         }
         configureTvAudioSession()
+        applyTvSubtitleStylePreset(to: item, preset: store.subtitleStylePreset)
+        DiagnosticLogStore.shared.log("IPTV", "\(catchupUrl == nil ? "播放" : "回看") \(ch.name) 线\(lineIdx + 1)")
         player.preventsDisplaySleepDuringVideoPlayback = true
         item.preferredForwardBufferDuration = 1.5
+        isSoftBuffering = true
+        let playedUrl = targetUrl
+        let playedKey = ch.favKey
+        let playedLine = lineIdx
         statusObs = item.observe(\.status, options: [.new]) { observed, _ in
             if observed.status == .readyToPlay {
                 DispatchQueue.main.async {
                     stallSince = nil
                     reconnectCount = 0
+                    isSoftBuffering = false
+                    store.lineHealth.recordSuccess(channelKey: playedKey, lineIndex: playedLine, url: playedUrl)
                 }
             } else if observed.status == .failed {
                 DispatchQueue.main.async {
+                    store.lineHealth.recordFailure(url: playedUrl)
+                    DiagnosticLogStore.shared.log("IPTV", "流失败：\(ch.name) 线\(playedLine + 1)")
                     handleIptvReconnectOrFailover(reason: "流加载失败")
                 }
             }
@@ -1645,7 +1788,11 @@ struct IptvPlayerView: View {
     private func stepChannel(_ delta: Int) {
         guard !channels.isEmpty else { return }
         channelIdx = (channelIdx + delta + channels.count) % channels.count
-        lineIdx = 0
+        if let ch = activeChannel {
+            lineIdx = store.lineHealth.bestLineIndex(channelKey: ch.favKey, urls: ch.urls, fallback: 0)
+        } else {
+            lineIdx = 0
+        }
         catchupUrl = nil
         catchupLabel = nil
         playCurrentChannel()
@@ -1667,5 +1814,34 @@ struct IptvPlayerView: View {
             try? await Task.sleep(nanoseconds: 2_600_000_000)
             if statusBanner == text { statusBanner = nil }
         }
+    }
+}
+
+private func applyTvSubtitleStylePreset(to item: AVPlayerItem, preset: String) {
+    let fg: [Double]
+    let bg: [Double]
+    let size: Double
+    switch preset {
+    case "yellow":
+        fg = [1.0, 1.0, 0.88, 0.25]
+        bg = [0.68, 0.0, 0.0, 0.0]
+        size = 115
+    case "large":
+        fg = [1.0, 1.0, 1.0, 1.0]
+        bg = [0.82, 0.0, 0.0, 0.0]
+        size = 140
+    default:
+        fg = [1.0, 1.0, 1.0, 1.0]
+        bg = [0.55, 0.0, 0.0, 0.0]
+        size = 100
+    }
+    let attrs: [String: Any] = [
+        kCMTextMarkupAttribute_ForegroundColorARGB as String: fg,
+        kCMTextMarkupAttribute_BackgroundColorARGB as String: bg,
+        kCMTextMarkupAttribute_RelativeFontSize as String: size,
+        kCMTextMarkupAttribute_CharacterEdgeStyle as String: kCMTextMarkupCharacterEdgeStyle_DropShadow as String
+    ]
+    if let rule = AVTextStyleRule(textMarkupAttributes: attrs) {
+        item.textStyleRules = [rule]
     }
 }

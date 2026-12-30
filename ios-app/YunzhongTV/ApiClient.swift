@@ -803,10 +803,23 @@ final class ApiClient {
 
     private func parseIptvPayload(_ res: [String: Any]) -> CloudIptvPayload {
         let arr = res["sources"] as? [[String: Any]] ?? []
+        let hides = (res["hideKeywords"] as? [String]) ?? []
+        let epgKws = (res["epgKeywords"] as? [String]) ?? []
+        var cGroups: [IptvCustomGroupRule] = []
+        if let rawCG = res["customGroups"] as? [[String: Any]] {
+            for r in rawCG {
+                let g = jsonString(r, "group").trimmingCharacters(in: .whitespacesAndNewlines)
+                let kws = (r["keywords"] as? [String]) ?? []
+                if !g.isEmpty && !kws.isEmpty {
+                    cGroups.append(IptvCustomGroupRule(group: g, keywords: kws))
+                }
+            }
+        }
         return CloudIptvPayload(
             sources: arr.compactMap { IptvSource.fromDict($0) },
             activeId: jsonString(res, "activeId"),
-            epgUrl: jsonString(res, "epgUrl")
+            epgUrl: jsonString(res, "epgUrl"),
+            rules: IptvChannelRules(hideKeywords: hides, customGroups: cGroups, epgKeywords: epgKws)
         )
     }
 
@@ -835,15 +848,30 @@ final class ApiClient {
         return parseIptvPayload(res)
     }
 
-    func syncIptvSources(sources: [IptvSource], activeId: String, merge: Bool, epgUrl: String? = nil) async throws -> CloudIptvPayload {
+    func syncIptvSources(sources: [IptvSource], activeId: String, merge: Bool, epgUrl: String? = nil, rules: IptvChannelRules? = nil) async throws -> CloudIptvPayload {
         var body: [String: Any] = [
             "sources": sources.map { $0.toDict() },
             "activeId": activeId,
             "merge": merge
         ]
         if let epg = epgUrl { body["epgUrl"] = epg }
+        if let r = rules {
+            body["hideKeywords"] = r.hideKeywords
+            body["epgKeywords"] = r.epgKeywords
+            body["customGroups"] = r.customGroups.map { ["group": $0.group, "keywords": $0.keywords] }
+        }
         let res = try await executeJSON(method: "PUT", path: "/api/iptv/sources", body: body)
         return parseIptvPayload(res)
+    }
+
+    func translateSubtitle(text: String, targetLang: String = "zh") async -> String? {
+        guard isLoggedInHint else { return nil }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let body: [String: Any] = ["text": String(clean.prefix(500)), "targetLang": targetLang]
+        guard let res = try? await executeJSON(method: "POST", path: "/api/ai/translate-subtitle", body: body),
+              (res["ok"] as? Bool) == true else { return nil }
+        return (res["translatedText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func deleteIptvSource(id: String) async throws -> CloudIptvPayload {

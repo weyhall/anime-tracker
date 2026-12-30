@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
     private String lastSearchChannel = "anime";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private LanTransferServer lanTransferServer;
     private String lastHandledPushId = "";
     private Runnable pushPollTask;
     private boolean isResumed = false;
@@ -254,9 +255,61 @@ public class MainActivity extends Activity {
         currentNav = NAV_DISC_ANIME_HOT;
         activeDiscoverCollection = "anime_hot";
         activeDiscoverLabel = "年度热门";
+        lanTransferServer = new LanTransferServer(new LanTransferServer.OnSourceUploadedListener() {
+            @Override
+            public void onSourceUploaded(org.json.JSONObject payload) {
+                handleLanSourceUploaded(payload);
+            }
+        });
+        lanTransferServer.start();
+        iptvAdapter.setFontScale(iptvStore.getFontScaleFactor());
         buildNavRail();
         updateUserLabel();
         loadCurrentNav();
+    }
+
+    private void handleLanSourceUploaded(org.json.JSONObject payload) {
+        if (payload == null) return;
+        String mode = payload.optString("mode", "url").trim().toLowerCase(java.util.Locale.US);
+        String name = payload.optString("name", "").trim();
+        if ("xtream".equals(mode)) {
+            String server = payload.optString("server", "");
+            String user = payload.optString("username", "");
+            String pass = payload.optString("password", "");
+            IptvModels.XtreamUrls urls = IptvParser.buildXtreamUrls(server, user, pass);
+            if (urls == null) {
+                Toast.makeText(this, "扫码传源：Xtream 参数无效", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String label = name.isEmpty() ? "Xtream(" + user.trim() + ")" : name;
+            iptvStore.addOrUpdateSource(null, label, urls.playlistUrl);
+            if (iptvStore.getEpgUrl().isEmpty()) {
+                iptvStore.setEpgUrl(urls.epgUrl);
+            }
+            LanTransferServer.DiagnosticLogBuffer.log("LAN", "扫码添加 Xtream 源：" + label);
+            Toast.makeText(this, "已接收 Xtream 直播源：" + label, Toast.LENGTH_LONG).show();
+        } else if ("epg".equals(mode)) {
+            String url = payload.optString("url", "").trim();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+            iptvStore.setEpgUrl(url);
+            LanTransferServer.DiagnosticLogBuffer.log("LAN", "扫码更新 EPG：" + url);
+            Toast.makeText(this, "已接收 EPG 节目单链接", Toast.LENGTH_LONG).show();
+        } else {
+            String url = payload.optString("url", "").trim();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+            String label = name.isEmpty() ? "扫码导入源" : name;
+            iptvStore.addOrUpdateSource(null, label, url);
+            LanTransferServer.DiagnosticLogBuffer.log("LAN", "扫码添加直播源：" + label);
+            Toast.makeText(this, "已接收直播源：" + label, Toast.LENGTH_LONG).show();
+        }
+        if (api.isLoggedInHint()) {
+            api.syncIptvSources(iptvStore.getSources(), iptvStore.getActiveSourceId(), true,
+                    iptvStore.getEpgUrl(), iptvStore.getChannelRules(), null);
+        }
+        if (NAV_IPTV.equals(currentNav)) {
+            selectedIptvGroup = "全部";
+            loadIptvPlaylistFromActive(true);
+        }
     }
 
     @Override
@@ -283,6 +336,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopPushPolling();
+        if (lanTransferServer != null) {
+            lanTransferServer.stop();
+            lanTransferServer = null;
+        }
         super.onDestroy();
     }
 
@@ -948,6 +1005,9 @@ public class MainActivity extends Activity {
                 @Override
                 public void onSuccess(IptvStore.CloudIptvPayload payload) {
                     if (!NAV_IPTV.equals(currentNav)) return;
+                    if (payload.rules != null && !payload.rules.isEmpty()) {
+                        iptvStore.saveChannelRules(payload.rules);
+                    }
                     List<IptvModels.IptvSource> local = iptvStore.getSources();
                     List<IptvModels.IptvSource> merged = IptvStore.mergeLocalWithCloud(payload.sources, local);
                     if (merged.size() > payload.sources.size()) {
@@ -1077,9 +1137,14 @@ public class MainActivity extends Activity {
         });
     }
 
+    private List<IptvModels.IptvChannel> getVisibleIptvChannels() {
+        return IptvParser.applyChannelRules(cachedIptvAll, iptvStore.getChannelRules());
+    }
+
     private void renderIptvGroupsBar() {
         filterBar.removeAllViews();
-        if (cachedIptvAll.isEmpty()) return;
+        List<IptvModels.IptvChannel> visible = getVisibleIptvChannels();
+        if (visible.isEmpty()) return;
         filterScroll.setVisibility(View.VISIBLE);
         final Set<String> favs = iptvStore.getFavorites();
         final List<String> recents = iptvStore.getRecentKeys();
@@ -1087,13 +1152,19 @@ public class MainActivity extends Activity {
         int favCount = 0;
         int recentCount = 0;
         Set<String> groups = new LinkedHashSet<>();
-        for (IptvModels.IptvChannel c : cachedIptvAll) {
+        for (IptvModels.IptvChannel c : visible) {
             String fk = c.favKey();
             if (favs.contains(fk)) favCount++;
             if (recentSet.contains(fk)) recentCount++;
             if (c.group != null && !c.group.isEmpty()) groups.add(c.group);
         }
-        addFilterChip("全部 (" + cachedIptvAll.size() + ")", "全部".equals(selectedIptvGroup), new View.OnClickListener() {
+        addFilterChip("🔥 热播/追节目", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEpgHighlightsDialog();
+            }
+        });
+        addFilterChip("全部 (" + visible.size() + ")", "全部".equals(selectedIptvGroup), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 selectedIptvGroup = "全部";
@@ -1119,7 +1190,7 @@ public class MainActivity extends Activity {
         });
         for (final String g : groups) {
             int cnt = 0;
-            for (IptvModels.IptvChannel c : cachedIptvAll) {
+            for (IptvModels.IptvChannel c : visible) {
                 if (g.equals(c.group)) cnt++;
             }
             addFilterChip(g + " (" + cnt + ")", g.equals(selectedIptvGroup), new View.OnClickListener() {
@@ -1133,13 +1204,54 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showEpgHighlightsDialog() {
+        final List<IptvModels.IptvChannel> visible = getVisibleIptvChannels();
+        long nowSec = System.currentTimeMillis() / 1000L;
+        final List<IptvModels.EpgHighlightItem> highlights = IptvParser.findEpgHighlights(
+                visible, cachedEpgMap, iptvStore.getChannelRules().epgKeywords, nowSec);
+        if (highlights.isEmpty()) {
+            Toast.makeText(this, "暂无匹配的热播或追节目（请配置 EPG 与追节目关键词）", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] labels = new String[highlights.size()];
+        for (int i = 0; i < highlights.size(); i++) {
+            IptvModels.EpgHighlightItem it = highlights.get(i);
+            String tag = it.isFollowed ? "[追节目]" : "[热播]";
+            String state = it.isLive ? "直播中" : "即将播出";
+            labels[i] = tag + " " + state + " · " + it.program.title + "\n" + it.channel.name;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("热播与追节目（点击直达）")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        IptvModels.IptvChannel target = highlights.get(which).channel;
+                        int idx = 0;
+                        String fk = target.favKey();
+                        for (int i = 0; i < visible.size(); i++) {
+                            if (fk.equals(visible.get(i).favKey())) {
+                                idx = i;
+                                break;
+                            }
+                        }
+                        Intent intent = new Intent(MainActivity.this, IptvPlayerActivity.class);
+                        intent.putExtra(IptvPlayerActivity.EXTRA_CHANNELS, new ArrayList<IptvModels.IptvChannel>(visible));
+                        intent.putExtra(IptvPlayerActivity.EXTRA_CHANNEL_INDEX, idx);
+                        startActivity(intent);
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
     private void applyIptvGroupFilter() {
+        List<IptvModels.IptvChannel> visible = getVisibleIptvChannels();
         Set<String> favs = iptvStore.getFavorites();
         List<IptvModels.IptvChannel> filtered = new ArrayList<>();
         if ("最近".equals(selectedIptvGroup)) {
             List<String> recents = iptvStore.getRecentKeys();
             Map<String, IptvModels.IptvChannel> byKey = new HashMap<>();
-            for (IptvModels.IptvChannel c : cachedIptvAll) {
+            for (IptvModels.IptvChannel c : visible) {
                 byKey.put(c.favKey(), c);
             }
             for (String rk : recents) {
@@ -1147,7 +1259,7 @@ public class MainActivity extends Activity {
                 if (hit != null) filtered.add(hit);
             }
         } else {
-            for (IptvModels.IptvChannel c : cachedIptvAll) {
+            for (IptvModels.IptvChannel c : visible) {
                 if ("全部".equals(selectedIptvGroup)) {
                     filtered.add(c);
                 } else if ("收藏".equals(selectedIptvGroup)) {
@@ -1181,7 +1293,7 @@ public class MainActivity extends Activity {
         final boolean hasMerge = sources.size() >= 2;
         final int offset = hasMerge ? 1 : 0;
         String activeId = iptvStore.getActiveSourceId();
-        String[] labels = new String[sources.size() + offset + 2];
+        String[] labels = new String[sources.size() + offset + 5];
         if (hasMerge) {
             labels[0] = (IptvStore.MERGED_SOURCE_ID.equals(activeId) ? "✓ " : "   ")
                     + "全部源（合并同名频道）\n   同时加载全部 " + sources.size() + " 个直播源";
@@ -1191,7 +1303,10 @@ public class MainActivity extends Activity {
             labels[i + offset] = (s.id.equals(activeId) ? "✓ " : "   ") + s.name + "\n   " + s.url;
         }
         labels[sources.size() + offset] = "+ 添加新直播源";
-        labels[sources.size() + offset + 1] = "配置 EPG 节目单地址";
+        labels[sources.size() + offset + 1] = "+ Xtream Codes 快速添加";
+        labels[sources.size() + offset + 2] = "频道规则与追节目设置";
+        labels[sources.size() + offset + 3] = "📱 手机扫码传源 / 导日志";
+        labels[sources.size() + offset + 4] = "配置 EPG 节目单地址";
 
         new AlertDialog.Builder(this)
                 .setTitle("管理 IPTV 直播源（点击切换，可选操作）")
@@ -1213,6 +1328,18 @@ public class MainActivity extends Activity {
                             return;
                         }
                         if (adj == sources.size() + 1) {
+                            showXtreamAddDialog();
+                            return;
+                        }
+                        if (adj == sources.size() + 2) {
+                            showChannelRulesDialog();
+                            return;
+                        }
+                        if (adj == sources.size() + 3) {
+                            showQrTransferDialog();
+                            return;
+                        }
+                        if (adj == sources.size() + 4) {
                             showEditEpgUrlDialog();
                             return;
                         }
@@ -1258,6 +1385,186 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("关闭", null)
                 .show();
+    }
+
+    private void showXtreamAddDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        box.setPadding(pad, pad / 2, pad, pad / 2);
+
+        final EditText etServer = new EditText(this);
+        etServer.setHint("服务器（如 http://host:8080）");
+        etServer.setSingleLine(true);
+        final EditText etUser = new EditText(this);
+        etUser.setHint("用户名");
+        etUser.setSingleLine(true);
+        final EditText etPass = new EditText(this);
+        etPass.setHint("密码");
+        etPass.setSingleLine(true);
+        final EditText etName = new EditText(this);
+        etName.setHint("备注名称（可选）");
+        etName.setSingleLine(true);
+        box.addView(etServer);
+        box.addView(etUser);
+        box.addView(etPass);
+        box.addView(etName);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Xtream Codes 快速添加")
+                .setView(box)
+                .setPositiveButton("生成订阅并保存", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        IptvModels.XtreamUrls urls = IptvParser.buildXtreamUrls(
+                                etServer.getText().toString(),
+                                etUser.getText().toString(),
+                                etPass.getText().toString()
+                        );
+                        if (urls == null) {
+                            Toast.makeText(MainActivity.this, "请填写有效的服务器、用户名和密码", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        String label = etName.getText().toString().trim();
+                        if (label.isEmpty()) label = "Xtream(" + etUser.getText().toString().trim() + ")";
+                        iptvStore.addOrUpdateSource(null, label, urls.playlistUrl);
+                        if (iptvStore.getEpgUrl().isEmpty()) {
+                            iptvStore.setEpgUrl(urls.epgUrl);
+                        }
+                        if (api.isLoggedInHint()) {
+                            api.syncIptvSources(iptvStore.getSources(), iptvStore.getActiveSourceId(), true,
+                                    iptvStore.getEpgUrl(), iptvStore.getChannelRules(), null);
+                        }
+                        selectedIptvGroup = "全部";
+                        currentNav = NAV_IPTV;
+                        buildNavRail();
+                        switchGridMode(true);
+                        loadIptvPlaylistFromActive(true);
+                        Toast.makeText(MainActivity.this, "已添加 Xtream 源「" + label + "」并配置 EPG", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showChannelRulesDialog() {
+        IptvModels.IptvChannelRules cur = iptvStore.getChannelRules();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        box.setPadding(pad, pad / 2, pad, pad / 2);
+
+        final EditText etHide = new EditText(this);
+        etHide.setHint("屏蔽关键词（逗号分隔，如：购物,测试）");
+        etHide.setText(android.text.TextUtils.join(", ", cur.hideKeywords));
+        final EditText etEpgKw = new EditText(this);
+        etEpgKw.setHint("追节目关键词（逗号分隔，如：欧冠,英超,新闻）");
+        etEpgKw.setText(android.text.TextUtils.join(", ", cur.epgKeywords));
+        final EditText etGroups = new EditText(this);
+        etGroups.setHint("自定义分组（格式：体育=CCTV5,五星体育；每行一条）");
+        etGroups.setMinLines(2);
+        etGroups.setText(cur.formatCustomGroupsText());
+        box.addView(etHide);
+        box.addView(etEpgKw);
+        box.addView(etGroups);
+
+        new AlertDialog.Builder(this)
+                .setTitle("频道规则与追节目（云端同步）")
+                .setView(box)
+                .setPositiveButton("保存并应用", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        IptvModels.IptvChannelRules next = new IptvModels.IptvChannelRules();
+                        for (String tok : etHide.getText().toString().split("[,，\\r\\n]+")) {
+                            String t = tok.trim();
+                            if (!t.isEmpty()) next.hideKeywords.add(t);
+                        }
+                        for (String tok : etEpgKw.getText().toString().split("[,，\\r\\n]+")) {
+                            String t = tok.trim();
+                            if (!t.isEmpty()) next.epgKeywords.add(t);
+                        }
+                        next.customGroups.addAll(IptvModels.IptvChannelRules.parseCustomGroupsText(etGroups.getText().toString()));
+                        iptvStore.saveChannelRules(next);
+                        if (api.isLoggedInHint()) {
+                            api.syncIptvSources(iptvStore.getSources(), iptvStore.getActiveSourceId(), true,
+                                    iptvStore.getEpgUrl(), next, null);
+                        }
+                        selectedIptvGroup = "全部";
+                        renderIptvGroupsBar();
+                        applyIptvGroupFilter();
+                        Toast.makeText(MainActivity.this, api.isLoggedInHint() ? "规则已保存并同步云端" : "规则已保存到本地", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showQrTransferDialog() {
+        final String base = lanTransferServer != null ? lanTransferServer.getBaseAddress() : "http://127.0.0.1:18766";
+        final boolean[] showingLogs = new boolean[]{false};
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pad = dp(18);
+        root.setPadding(pad, pad, pad, pad);
+
+        final TextView tvHint = new TextView(this);
+        tvHint.setTextColor(Color.WHITE);
+        tvHint.setTextSize(14f);
+        tvHint.setGravity(Gravity.CENTER);
+        final ImageView ivQr = new ImageView(this);
+        int qrSize = dp(210);
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(qrSize, qrSize);
+        qrLp.topMargin = dp(12);
+        qrLp.bottomMargin = dp(10);
+        ivQr.setLayoutParams(qrLp);
+        ivQr.setBackgroundColor(Color.WHITE);
+        ivQr.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        final TextView tvUrl = new TextView(this);
+        tvUrl.setTextColor(getResources().getColor(R.color.tv_accent));
+        tvUrl.setTextSize(13f);
+        tvUrl.setGravity(Gravity.CENTER);
+
+        final Runnable updateQr = new Runnable() {
+            @Override
+            public void run() {
+                String target = base + (showingLogs[0] ? "/logs" : "/upload");
+                tvHint.setText(showingLogs[0]
+                        ? "手机扫码查看 / 下载电视诊断日志"
+                        : "手机扫码传 M3U / Xtream / EPG 到电视");
+                tvUrl.setText(target);
+                Bitmap bmp = QrCodeHelper.createQrBitmap(target, dp(196));
+                if (bmp != null) ivQr.setImageBitmap(bmp);
+            }
+        };
+        updateQr.run();
+
+        root.addView(tvHint);
+        root.addView(ivQr);
+        root.addView(tvUrl);
+
+        final AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("局域网扫码传源 / 诊断日志")
+                .setView(root)
+                .setNeutralButton("切换：导日志二维码", null)
+                .setNegativeButton("关闭", null)
+                .create();
+        d.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface dialog) {
+                final Button switchBtn = d.getButton(AlertDialog.BUTTON_NEUTRAL);
+                switchBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showingLogs[0] = !showingLogs[0];
+                        switchBtn.setText(showingLogs[0] ? "切换：传源二维码" : "切换：导日志二维码");
+                        updateQr.run();
+                    }
+                });
+            }
+        });
+        d.show();
     }
 
     private void showEditEpgUrlDialog() {
@@ -1773,6 +2080,10 @@ public class MainActivity extends Activity {
         final Button btnAdFilter = view.findViewById(R.id.btnSettingAdFilter);
         final Button btnDanmaku = view.findViewById(R.id.btnSettingDanmaku);
         final Button btnAutoScrobble = view.findViewById(R.id.btnSettingAutoScrobble);
+        final Button btnFontScale = view.findViewById(R.id.btnSettingFontScale);
+        final Button btnMinimalLive = view.findViewById(R.id.btnSettingMinimalLive);
+        final Button btnSubStyle = view.findViewById(R.id.btnSettingSubStyle);
+        Button btnQrTransfer = view.findViewById(R.id.btnSettingQrTransfer);
         Button btnManageIptv = view.findViewById(R.id.btnSettingManageIptv);
         Button btnClearCache = view.findViewById(R.id.btnSettingClearCache);
         TextView tvVersion = view.findViewById(R.id.tvSettingsVersion);
@@ -1810,7 +2121,7 @@ public class MainActivity extends Activity {
         etUser.setText(api.getSavedUsername().isEmpty() ? "admin" : api.getSavedUsername());
         btnChangePwd.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
         btnLogout.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-        String verStr = "2.2.0";
+        String verStr = "2.3.0";
         try {
             verStr = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
@@ -2014,6 +2325,52 @@ public class MainActivity extends Activity {
             }
         });
 
+        final String[] scaleLabels = new String[]{"标准", "大号", "超大"};
+        if (btnFontScale != null) {
+            btnFontScale.setText("界面字号：" + scaleLabels[iptvStore.getFontScaleLevel()]);
+            btnFontScale.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    int next = (iptvStore.getFontScaleLevel() + 1) % 3;
+                    iptvStore.setFontScaleLevel(next);
+                    iptvAdapter.setFontScale(iptvStore.getFontScaleFactor());
+                    btnFontScale.setText("界面字号：" + scaleLabels[next]);
+                }
+            });
+        }
+        if (btnMinimalLive != null) {
+            btnMinimalLive.setText(iptvStore.isMinimalLiveMode() ? "极简直播：开" : "极简直播：关");
+            btnMinimalLive.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean next = !iptvStore.isMinimalLiveMode();
+                    iptvStore.setMinimalLiveMode(next);
+                    btnMinimalLive.setText(next ? "极简直播：开" : "极简直播：关");
+                }
+            });
+        }
+        if (btnSubStyle != null) {
+            btnSubStyle.setText("字幕：" + subStyleLabel(iptvStore.getSubtitleStylePreset()));
+            btnSubStyle.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String cur = iptvStore.getSubtitleStylePreset();
+                    String next = "standard".equals(cur) ? "yellow" : "yellow".equals(cur) ? "large" : "standard";
+                    iptvStore.setSubtitleStylePreset(next);
+                    btnSubStyle.setText("字幕：" + subStyleLabel(next));
+                }
+            });
+        }
+        if (btnQrTransfer != null) {
+            btnQrTransfer.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dialog.dismiss();
+                    showQrTransferDialog();
+                }
+            });
+        }
+
         btnManageIptv.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2039,6 +2396,12 @@ public class MainActivity extends Activity {
         });
 
         dialog.show();
+    }
+
+    private static String subStyleLabel(String preset) {
+        if ("yellow".equals(preset)) return "黄字黑边";
+        if ("large".equals(preset)) return "大号高对比";
+        return "标准白字";
     }
 
     private void showQrLoginDialog(final String serverUrl, final Dialog parentSettingsDialog) {

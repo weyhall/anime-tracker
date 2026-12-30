@@ -35,6 +35,42 @@
         android:textSize="11.5sp"
         android:visibility="gone" />
 
+    <TextView
+        android:id="@+id/tvIptvSoftStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|right"
+        android:layout_marginTop="22dp"
+        android:layout_marginRight="24dp"
+        android:background="#C80E1528"
+        android:paddingLeft="14dp"
+        android:paddingTop="6dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="6dp"
+        android:text="正在缓冲 · 保留画面"
+        android:textColor="#E2E8F0"
+        android:textSize="12.5sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/tvIptvDigitOverlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|right"
+        android:layout_marginTop="64dp"
+        android:layout_marginRight="24dp"
+        android:background="#E00B1020"
+        android:fontFamily="monospace"
+        android:paddingLeft="18dp"
+        android:paddingTop="8dp"
+        android:paddingRight="18dp"
+        android:paddingBottom="8dp"
+        android:textColor="#17CF97"
+        android:textSize="28sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/iptvHudBottom"
         android:layout_width="match_parent"

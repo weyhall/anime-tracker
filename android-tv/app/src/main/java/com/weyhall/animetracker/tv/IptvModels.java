@@ -272,4 +272,207 @@ public final class IptvModels {
         });
         return out;
     }
+
+    public static class CustomGroupRule implements Serializable {
+        public String group = "";
+        public List<String> keywords = new ArrayList<String>();
+
+        public CustomGroupRule() {
+        }
+
+        public CustomGroupRule(String group, List<String> keywords) {
+            this.group = group == null ? "" : group.trim();
+            if (keywords != null) this.keywords.addAll(keywords);
+        }
+    }
+
+    public static class IptvChannelRules implements Serializable {
+        public List<String> hideKeywords = new ArrayList<String>();
+        public List<CustomGroupRule> customGroups = new ArrayList<CustomGroupRule>();
+        public List<String> epgKeywords = new ArrayList<String>();
+
+        public boolean isEmpty() {
+            return (hideKeywords == null || hideKeywords.isEmpty())
+                    && (customGroups == null || customGroups.isEmpty())
+                    && (epgKeywords == null || epgKeywords.isEmpty());
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                org.json.JSONArray h = new org.json.JSONArray();
+                if (hideKeywords != null) {
+                    for (String s : hideKeywords) {
+                        if (s != null && !s.trim().isEmpty()) h.put(s.trim());
+                    }
+                }
+                org.json.JSONArray g = new org.json.JSONArray();
+                if (customGroups != null) {
+                    for (CustomGroupRule r : customGroups) {
+                        if (r == null || r.group == null || r.group.trim().isEmpty()) continue;
+                        org.json.JSONArray kws = new org.json.JSONArray();
+                        if (r.keywords != null) {
+                            for (String kw : r.keywords) {
+                                if (kw != null && !kw.trim().isEmpty()) kws.put(kw.trim());
+                            }
+                        }
+                        if (kws.length() == 0) continue;
+                        JSONObject ro = new JSONObject();
+                        ro.put("group", r.group.trim());
+                        ro.put("keywords", kws);
+                        g.put(ro);
+                    }
+                }
+                org.json.JSONArray e = new org.json.JSONArray();
+                if (epgKeywords != null) {
+                    for (String s : epgKeywords) {
+                        if (s != null && !s.trim().isEmpty()) e.put(s.trim());
+                    }
+                }
+                o.put("hideKeywords", h);
+                o.put("customGroups", g);
+                o.put("epgKeywords", e);
+            } catch (Exception ignored) {
+            }
+            return o;
+        }
+
+        public static IptvChannelRules fromJson(JSONObject o) {
+            IptvChannelRules r = new IptvChannelRules();
+            if (o == null) return r;
+            org.json.JSONArray h = o.optJSONArray("hideKeywords");
+            if (h != null) {
+                for (int i = 0; i < h.length(); i++) {
+                    String s = h.optString(i, "").trim();
+                    if (!s.isEmpty()) r.hideKeywords.add(s);
+                }
+            }
+            org.json.JSONArray g = o.optJSONArray("customGroups");
+            if (g != null) {
+                for (int i = 0; i < g.length(); i++) {
+                    JSONObject ro = g.optJSONObject(i);
+                    if (ro == null) continue;
+                    String gn = ro.optString("group", "").trim();
+                    org.json.JSONArray kws = ro.optJSONArray("keywords");
+                    List<String> list = new ArrayList<String>();
+                    if (kws != null) {
+                        for (int j = 0; j < kws.length(); j++) {
+                            String kw = kws.optString(j, "").trim();
+                            if (!kw.isEmpty()) list.add(kw);
+                        }
+                    }
+                    if (!gn.isEmpty() && !list.isEmpty()) {
+                        r.customGroups.add(new CustomGroupRule(gn, list));
+                    }
+                }
+            }
+            org.json.JSONArray e = o.optJSONArray("epgKeywords");
+            if (e != null) {
+                for (int i = 0; i < e.length(); i++) {
+                    String s = e.optString(i, "").trim();
+                    if (!s.isEmpty()) r.epgKeywords.add(s);
+                }
+            }
+            return r;
+        }
+
+        public static List<CustomGroupRule> parseCustomGroupsText(String text) {
+            List<CustomGroupRule> out = new ArrayList<CustomGroupRule>();
+            if (text == null || text.trim().isEmpty()) return out;
+            String normalized = text.replace('；', '\n').replace(';', '\n');
+            for (String rawLine : normalized.split("\\r?\\n")) {
+                String line = rawLine.trim();
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String group = line.substring(0, eq).trim();
+                String rhs = line.substring(eq + 1);
+                List<String> kws = new ArrayList<String>();
+                for (String tok : rhs.split("[,，]")) {
+                    String kw = tok.trim();
+                    if (!kw.isEmpty()) kws.add(kw);
+                }
+                if (!group.isEmpty() && !kws.isEmpty()) {
+                    out.add(new CustomGroupRule(group, kws));
+                }
+            }
+            return out;
+        }
+
+        public String formatCustomGroupsText() {
+            if (customGroups == null || customGroups.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < customGroups.size(); i++) {
+                CustomGroupRule r = customGroups.get(i);
+                if (r == null || r.group == null || r.keywords == null || r.keywords.isEmpty()) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(r.group).append('=');
+                for (int j = 0; j < r.keywords.size(); j++) {
+                    if (j > 0) sb.append(',');
+                    sb.append(r.keywords.get(j));
+                }
+            }
+            return sb.toString();
+        }
+    }
+
+    public static class EpgHighlightItem implements Serializable {
+        public final IptvChannel channel;
+        public final EpgProgram program;
+        public final boolean isFollowed;
+        public final boolean isLive;
+
+        public EpgHighlightItem(IptvChannel channel, EpgProgram program, boolean isFollowed, boolean isLive) {
+            this.channel = channel;
+            this.program = program;
+            this.isFollowed = isFollowed;
+            this.isLive = isLive;
+        }
+    }
+
+    public static class XtreamUrls {
+        public final String playlistUrl;
+        public final String epgUrl;
+
+        public XtreamUrls(String playlistUrl, String epgUrl) {
+            this.playlistUrl = playlistUrl;
+            this.epgUrl = epgUrl;
+        }
+    }
+
+    public static class IptvLineHealth {
+        private final java.util.Map<String, Integer> fails = new java.util.HashMap<String, Integer>();
+        private final java.util.Map<String, Integer> lastOk = new java.util.HashMap<String, Integer>();
+
+        public synchronized int bestLineIndex(String channelKey, List<String> urls, int fallback) {
+            if (urls == null || urls.size() <= 1) return 0;
+            Integer saved = lastOk.get(channelKey);
+            if (saved != null && saved >= 0 && saved < urls.size()) {
+                String su = urls.get(saved);
+                Integer f = fails.get(su);
+                if (f == null || f < 2) return saved;
+            }
+            int best = Math.max(0, Math.min(fallback, urls.size() - 1));
+            int bestFail = Integer.MAX_VALUE;
+            for (int i = 0; i < urls.size(); i++) {
+                Integer f = fails.get(urls.get(i));
+                int fv = f == null ? 0 : f;
+                if (fv < bestFail) {
+                    bestFail = fv;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        public synchronized void recordSuccess(String channelKey, int lineIndex, String url) {
+            if (url != null && !url.isEmpty()) fails.put(url, 0);
+            if (channelKey != null && !channelKey.isEmpty()) lastOk.put(channelKey, lineIndex);
+        }
+
+        public synchronized void recordFailure(String url) {
+            if (url == null || url.isEmpty()) return;
+            Integer cur = fails.get(url);
+            fails.put(url, Math.min(10, (cur == null ? 0 : cur) + 1));
+        }
+    }
 }

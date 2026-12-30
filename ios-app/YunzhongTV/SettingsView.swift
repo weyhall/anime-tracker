@@ -179,6 +179,14 @@ struct SettingsView: View {
                             Text("\(Int(op * 100))%").tag(op)
                         }
                     }
+                    Picker("字幕样式预设", selection: Binding(
+                        get: { store.subtitleStylePreset },
+                        set: { store.setSubtitleStylePreset($0) }
+                    )) {
+                        Text("标准白字").tag("standard")
+                        Text("黄字黑边").tag("yellow")
+                        Text("大号高对比").tag("large")
+                    }
                     Toggle("社区精准自动跳片头/尾", isOn: Binding(
                         get: { store.smartSkipEnabled },
                         set: { store.setSmartSkipEnabled($0) }

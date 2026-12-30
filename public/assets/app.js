@@ -11385,11 +11385,15 @@
       sources: [],
       activeId: "",
       epgUrl: "",
+      hideKeywords: [],
+      customGroups: [],
+      epgKeywords: [],
       epgChannels: {},
       epgLoadedFor: "",
       loaded: false,
       loading: false,
       channels: [],
+      rawChannels: [],
       selectedGroup: "全部",
       searchKw: "",
       activeChannelObj: null,
@@ -11401,6 +11405,77 @@
       recent: readIptvRecent(),
     };
     let iptvHlsInstance = null;
+
+    const IPTV_LINE_HEALTH_KEY = "iptv_line_health_v1";
+    function readLineHealth() {
+      try { return JSON.parse(localStorage.getItem(IPTV_LINE_HEALTH_KEY) || "{}"); } catch { return {}; }
+    }
+    function writeLineHealth(obj) {
+      try { localStorage.setItem(IPTV_LINE_HEALTH_KEY, JSON.stringify(obj)); } catch {}
+    }
+    function pickBestLineIndex(ch, fallbackIdx = 0) {
+      if (!ch || !Array.isArray(ch.urls) || ch.urls.length <= 1) return 0;
+      const h = readLineHealth();
+      const chKey = iptvChannelFavKey(ch);
+      const lastOk = h.lastOk?.[chKey];
+      if (typeof lastOk === "number" && lastOk >= 0 && lastOk < ch.urls.length) {
+        const failCnt = h.fails?.[ch.urls[lastOk]] || 0;
+        if (failCnt < 2) return lastOk;
+      }
+      let best = fallbackIdx;
+      let bestFail = Infinity;
+      for (let i = 0; i < ch.urls.length; i++) {
+        const f = h.fails?.[ch.urls[i]] || 0;
+        if (f < bestFail) { bestFail = f; best = i; }
+      }
+      return best;
+    }
+    function recordLineOutcome(ch, lineIdx, url, ok) {
+      if (!url) return;
+      const h = readLineHealth();
+      h.fails = h.fails || {};
+      h.lastOk = h.lastOk || {};
+      if (ok) {
+        h.fails[url] = 0;
+        if (ch) h.lastOk[iptvChannelFavKey(ch)] = lineIdx;
+      } else {
+        h.fails[url] = Math.min(10, (h.fails[url] || 0) + 1);
+      }
+      writeLineHealth(h);
+    }
+
+    function applyWebIptvRules(channels) {
+      const list = Array.isArray(channels) ? channels : [];
+      const hides = (webIptvState.hideKeywords || []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+      const groups = (webIptvState.customGroups || []).filter((g) => g && g.group && Array.isArray(g.keywords));
+      if (hides.length === 0 && groups.length === 0) return list;
+      const out = [];
+      for (const ch of list) {
+        const hay = ((ch.name || "") + " " + (ch.group || "")).toLowerCase();
+        if (hides.some((k) => hay.includes(k))) continue;
+        let nextGroup = ch.group;
+        for (const r of groups) {
+          if (r.keywords.some((k) => k && hay.includes(String(k).toLowerCase()))) {
+            nextGroup = r.group;
+            break;
+          }
+        }
+        out.push(nextGroup === ch.group ? ch : { ...ch, group: nextGroup });
+      }
+      return out;
+    }
+
+    function setIptvSoftStatus(msg) {
+      const el = document.getElementById("iptvSoftStatus");
+      if (!el) return;
+      if (msg) {
+        el.textContent = msg;
+        el.classList.remove("hidden");
+      } else {
+        el.textContent = "";
+        el.classList.add("hidden");
+      }
+    }
 
     function formatCatchupPattern(unixSec, pattern) {
       const d = new Date(unixSec * 1000);
@@ -11902,7 +11977,7 @@
       const cntEl = document.getElementById("iptvChannelCount");
       if (!listEl) return;
       const kw = String(webIptvState.searchKw || "").trim().toLowerCase();
-      let filtered = webIptvState.channels.filter((c) => {
+      let filtered = applyWebIptvRules(webIptvState.channels).filter((c) => {
         if (webIptvState.selectedGroup === "★ 收藏") {
           if (!webIptvState.favs.has(iptvChannelFavKey(c))) return false;
         } else if (webIptvState.selectedGroup === "最近观看") {
@@ -11926,12 +12001,18 @@
         return;
       }
       const frag = document.createDocumentFragment();
-      for (const ch of filtered) {
+      for (let ci = 0; ci < filtered.length; ci++) {
+        const ch = filtered[ci];
         const row = document.createElement("div");
         row.role = "button";
         row.tabIndex = 0;
         const isActive = webIptvState.activeChannelObj && webIptvState.activeChannelObj.group === ch.group && webIptvState.activeChannelObj.name === ch.name;
         row.className = "iptv-channel-row" + (isActive ? " active" : "");
+
+        const numEl = document.createElement("span");
+        numEl.className = "iptv-ch-num";
+        numEl.textContent = String(ci + 1).padStart(3, "0");
+        row.appendChild(numEl);
 
         if (ch.logo && isSafeHttpUrl(ch.logo)) {
           const logo = document.createElement("img");
@@ -12178,9 +12259,12 @@
         }
         if (iptvDiagState.reconnects < 2) {
           iptvDiagState.reconnects++;
+          recordLineOutcome(ch, safeIdx, streamUrl, false);
           const waitMs = iptvDiagState.reconnects === 1 ? 1500 : 3000;
           pushDiagLog(iptvDiagState, reason + "，自动重连 (" + iptvDiagState.reconnects + "/2)");
-          setIptvOverlay("直播流异常，正在自动重连 (" + iptvDiagState.reconnects + "/2)…");
+          // Soft-freeze buffering: keep last frame visible with corner frosted status pill
+          setIptvOverlay("");
+          setIptvSoftStatus("弱网重连中 (" + iptvDiagState.reconnects + "/2)…");
           updateIptvDiagPanel();
           iptvDiagState.retryTimer = setTimeout(() => {
             if (webIptvState.activeChannelObj === ch && webIptvState.activeLineIdx === safeIdx) {
@@ -12188,10 +12272,14 @@
             }
           }, waitMs);
         } else if (safeIdx + 1 < ch.urls.length) {
+          recordLineOutcome(ch, safeIdx, streamUrl, false);
           iptvDiagState.reconnects = 0;
           pushDiagLog(iptvDiagState, "重连失败，自动切换线路 " + (safeIdx + 2));
+          setIptvSoftStatus("切至备用线路 " + (safeIdx + 2) + "…");
           playWebIptvChannel(ch, safeIdx + 1, null);
         } else {
+          recordLineOutcome(ch, safeIdx, streamUrl, false);
+          setIptvSoftStatus("");
           pushDiagLog(iptvDiagState, "全部线路均失败：" + reason);
           setIptvOverlay("直播流加载失败（" + reason + "），可切换线路或前往电视端播放");
           updateIptvDiagPanel();
@@ -12199,7 +12287,13 @@
       };
 
       if (hintEl) hintEl.textContent = "正在加载直播流：" + streamUrl;
-      setIptvOverlay("正在连接直播流…");
+      if (video.readyState >= 2 && !isCatchup) {
+        setIptvOverlay("");
+        setIptvSoftStatus("正在切换/缓冲直播流…");
+      } else {
+        setIptvSoftStatus("");
+        setIptvOverlay("正在连接直播流…");
+      }
 
       const isHls = /\.m3u8(\?|$)/i.test(streamUrl) || !/\.(mp4|flv|ts)(\?|$)/i.test(streamUrl);
       const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -12219,6 +12313,8 @@
             iptvHlsInstance.attachMedia(video);
             iptvHlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
               setIptvOverlay("");
+              setIptvSoftStatus("");
+              recordLineOutcome(ch, safeIdx, streamUrl, true);
               updateIptvDiagPanel();
               video.play().catch(() => {});
             });
@@ -12372,9 +12468,18 @@
         webIptvState.sources = Array.isArray(data?.sources) ? data.sources : [];
         webIptvState.activeId = data?.activeId || (webIptvState.sources[0]?.id || "");
         webIptvState.epgUrl = data?.epgUrl || "";
+        webIptvState.hideKeywords = Array.isArray(data?.hideKeywords) ? data.hideKeywords : [];
+        webIptvState.customGroups = Array.isArray(data?.customGroups) ? data.customGroups : [];
+        webIptvState.epgKeywords = Array.isArray(data?.epgKeywords) ? data.epgKeywords : [];
         webIptvState.loaded = true;
         const epgInput = document.getElementById("iptvEpgUrlInput");
         if (epgInput) epgInput.value = webIptvState.epgUrl;
+        const hideEl = document.getElementById("iptvHideKwInput");
+        if (hideEl) hideEl.value = webIptvState.hideKeywords.join(", ");
+        const epgKwEl = document.getElementById("iptvEpgKwInput");
+        if (epgKwEl) epgKwEl.value = webIptvState.epgKeywords.join(", ");
+        const cgEl = document.getElementById("iptvCustomGroupsInput");
+        if (cgEl) cgEl.value = webIptvState.customGroups.map((g) => g.group + "=" + g.keywords.join(",")).join("\n");
         renderWebIptvSources();
         if (webIptvState.activeId === IPTV_MERGED_ID && webIptvState.sources.length >= 2) {
           await loadMergedWebIptvPlaylists(forcePlaylistRefresh);
@@ -12651,5 +12756,156 @@
         body: JSON.stringify({ deltaSec: 60, mediaType }),
       }).catch(() => {});
     }, 60000);
+
+    // HulTV-inspired: Xtream Codes, Channel Rules, EPG Highlights, Subtitle Styles & AI Translate
+    document.getElementById("iptvToggleXtreamBtn")?.addEventListener("click", () => {
+      document.getElementById("iptvXtreamForm")?.classList.toggle("hidden");
+    });
+    document.getElementById("iptvToggleRulesBtn")?.addEventListener("click", () => {
+      document.getElementById("iptvRulesPanel")?.classList.toggle("hidden");
+    });
+    document.getElementById("iptvToggleHighlightsBtn")?.addEventListener("click", () => {
+      const p = document.getElementById("iptvHighlightsPanel");
+      if (!p) return;
+      p.classList.toggle("hidden");
+      if (!p.classList.contains("hidden")) renderWebEpgHighlights();
+    });
+
+    function renderWebEpgHighlights() {
+      const panel = document.getElementById("iptvHighlightsPanel");
+      if (!panel) return;
+      panel.innerHTML = "";
+      const nowSec = Date.now() / 1000;
+      const followed = (webIptvState.epgKeywords || []).map((k) => k.toLowerCase()).filter(Boolean);
+      const curated = ["体育", "足球", "篮球", "欧冠", "英超", "F1", "新闻", "纪录片", "电影"];
+      const hits = [];
+      for (const ch of webIptvState.channels || []) {
+        const normKey = normalizeWebEpgKey(ch.tvgId || "") || normalizeWebEpgKey(ch.name || "");
+        const list = webIptvState.epgChannels?.[normKey] || [];
+        const cur = list.find((p) => p && nowSec >= p.start && nowSec < p.end);
+        if (!cur) continue;
+        const hay = ((cur.title || "") + " " + (ch.name || "")).toLowerCase();
+        const isFol = followed.some((k) => hay.includes(k));
+        const isCur = curated.some((k) => hay.includes(k.toLowerCase()));
+        if (isFol || isCur) hits.push({ ch, prog: cur, isFol });
+      }
+      hits.sort((a, b) => (b.isFol ? 1 : 0) - (a.isFol ? 1 : 0));
+      if (hits.length === 0) {
+        panel.textContent = "暂无匹配的热播/追节目单（先配置 EPG 链接或添加关键词）。";
+        return;
+      }
+      for (const item of hits.slice(0, 18)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "iptv-hl-chip" + (item.isFol ? " followed" : "");
+        const t = document.createElement("strong");
+        t.textContent = (item.isFol ? "★ " : "") + (item.prog.title || "");
+        const sm = document.createElement("small");
+        sm.textContent = item.ch.name + " · 正在播";
+        b.appendChild(t);
+        b.appendChild(sm);
+        b.addEventListener("click", () => playWebIptvChannel(item.ch, pickBestLineIndex(item.ch, 0)));
+        panel.appendChild(b);
+      }
+    }
+
+    document.getElementById("iptvXtreamForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!currentUser) { openAuthModal("login"); return; }
+      const rawSrv = (document.getElementById("iptvXtServerInput")?.value || "").trim();
+      const user = (document.getElementById("iptvXtUserInput")?.value || "").trim();
+      const pass = (document.getElementById("iptvXtPassInput")?.value || "").trim();
+      const name = (document.getElementById("iptvXtNameInput")?.value || "").trim() || "Xtream 直播源";
+      if (!rawSrv || !user || !pass) return;
+      const base = (/^https?:\/\//i.test(rawSrv) ? rawSrv : "http://" + rawSrv).replace(/\/+$/, "");
+      const m3uUrl = base + "/get.php?username=" + encodeURIComponent(user) + "&password=" + encodeURIComponent(pass) + "&type=m3u_plus&output=ts";
+      const epgUrl = base + "/xmltv.php?username=" + encodeURIComponent(user) + "&password=" + encodeURIComponent(pass);
+      try {
+        await api("/api/iptv/sources", { method: "POST", body: JSON.stringify({ name, url: m3uUrl }) });
+        await api("/api/iptv/sources", { method: "PUT", body: JSON.stringify({ epgUrl }) });
+        document.getElementById("iptvXtreamForm")?.classList.add("hidden");
+        showToast("Xtream 直播源与 EPG 已云端同步", { level: "success" });
+        await loadWebIptvSources(true);
+      } catch (err) {
+        showToast(err.message || "Xtream 添加失败", { level: "error" });
+      }
+    });
+
+    document.getElementById("iptvSaveRulesBtn")?.addEventListener("click", async () => {
+      if (!currentUser) { openAuthModal("login"); return; }
+      const splitKw = (s) => String(s || "").split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+      const hideKeywords = splitKw(document.getElementById("iptvHideKwInput")?.value);
+      const epgKeywords = splitKw(document.getElementById("iptvEpgKwInput")?.value);
+      const rawGroups = String(document.getElementById("iptvCustomGroupsInput")?.value || "").split(/\r?\n/);
+      const customGroups = [];
+      for (const line of rawGroups) {
+        const idx = line.indexOf("=");
+        if (idx <= 0) continue;
+        const g = line.slice(0, idx).trim();
+        const kws = splitKw(line.slice(idx + 1));
+        if (g && kws.length > 0) customGroups.push({ group: g, keywords: kws });
+      }
+      try {
+        await api("/api/iptv/sources", {
+          method: "PUT",
+          body: JSON.stringify({ hideKeywords, customGroups, epgKeywords }),
+        });
+        webIptvState.hideKeywords = hideKeywords;
+        webIptvState.customGroups = customGroups;
+        webIptvState.epgKeywords = epgKeywords;
+        renderWebIptvGroups();
+        renderWebIptvChannels();
+        showToast("频道规则与追节目关键词已云端同步", { level: "success" });
+      } catch (err) {
+        showToast(err.message || "保存规则失败", { level: "error" });
+      }
+    });
+
+    const SUB_STYLES = ["standard", "yellow", "large"];
+    const SUB_STYLE_LABELS = { standard: "标准白字", yellow: "黄字黑边", large: "大号高对比" };
+    let curSubStyleIdx = 0;
+    document.getElementById("iptvSubStyleBtn")?.addEventListener("click", () => {
+      curSubStyleIdx = (curSubStyleIdx + 1) % SUB_STYLES.length;
+      const preset = SUB_STYLES[curSubStyleIdx];
+      ["iptvVideo", "dplayerVideo"].forEach((id) => {
+        const v = document.getElementById(id);
+        if (!v) return;
+        v.classList.remove("sub-yellow", "sub-large");
+        if (preset === "yellow") v.classList.add("sub-yellow");
+        if (preset === "large") v.classList.add("sub-large");
+      });
+      showToast("字幕样式：" + SUB_STYLE_LABELS[preset], { level: "info", duration: 1600 });
+    });
+
+    document.getElementById("iptvAiTranslateBtn")?.addEventListener("click", async () => {
+      const ch = webIptvState.activeChannelObj;
+      if (!ch) { showToast("请先播放一个频道", { level: "warning" }); return; }
+      const v = document.getElementById("iptvVideo");
+      let text = "";
+      if (v && v.textTracks) {
+        for (const t of v.textTracks) {
+          if (t.mode === "showing" && t.activeCues && t.activeCues.length > 0) {
+            text = Array.from(t.activeCues).map((c) => c.text || "").join(" ").trim();
+            if (text) break;
+          }
+        }
+      }
+      if (!text) {
+        const epgKey = normalizeWebEpgKey(ch.tvgId || "") || normalizeWebEpgKey(ch.name || "");
+        const now = Date.now() / 1000;
+        const cur = (webIptvState.epgChannels?.[epgKey] || []).find((p) => p && now >= p.start && now < p.end);
+        text = cur?.title || ch.name;
+      }
+      showToast("正在 AI 翻译…", { level: "info", duration: 1800 });
+      try {
+        const res = await api("/api/ai/translate-subtitle", {
+          method: "POST",
+          body: JSON.stringify({ text, targetLang: "zh" }),
+        });
+        showToast("译：" + (res.translatedText || text), { level: "success", duration: 5000 });
+      } catch (err) {
+        showToast(err.message || "AI 翻译失败", { level: "error" });
+      }
+    });
 
     initApp();

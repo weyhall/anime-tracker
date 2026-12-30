@@ -1248,6 +1248,7 @@ struct CloudIptvPayload {
     var sources: [IptvSource] = []
     var activeId: String = ""
     var epgUrl: String = ""
+    var rules: IptvChannelRules = IptvChannelRules()
 }
 
 // MARK: - On-Device M3U8 Ad Cleaner (Zero Worker Hop)
