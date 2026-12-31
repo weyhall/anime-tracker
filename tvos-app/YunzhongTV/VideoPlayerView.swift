@@ -647,26 +647,6 @@ struct VodPlayerView: View {
             .padding(.top, 36)
             .allowsHitTesting(false)
 
-            if isSoftBuffering {
-                HStack {
-                    Spacer()
-                    HStack(spacing: 10) {
-                        ProgressView()
-                            .tint(AppTheme.accent)
-                        Text(reconnectCount > 0 ? "弱网重连 \(reconnectCount)/2 · 保留末帧" : "正在缓冲 · 保留画面")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 1))
-                }
-                .padding(.trailing, 48)
-                .padding(.top, 42)
-                .allowsHitTesting(false)
-            }
-
             if showDiagPanel {
                 HStack {
                     tvStreamDiagOverlayView(title: "点播流诊断", rows: vodDiagRows, logs: diagLogs)
