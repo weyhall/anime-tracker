@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import AVFoundation
+import CoreMedia
 import UIKit
 
 struct NativeAVPlayerView<InfoContent: View>: UIViewControllerRepresentable {

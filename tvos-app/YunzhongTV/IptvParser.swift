@@ -443,7 +443,7 @@ enum IptvParser {
                     out.append(EpgHighlightItem(channel: ch, program: live, isFollowed: isFol, isLive: true))
                 }
             } else if !followed.isEmpty,
-                      let soon = progs.first(where: { $0.start > nowSec && $0.start <= nowSec + 6 * 3600 && followed.contains(where: { kw in $0.title.lowercased().contains(kw) }) }) {
+                      let soon = progs.first(where: { prog in prog.start > nowSec && prog.start <= nowSec + 6 * 3600 && followed.contains(where: { kw in prog.title.lowercased().contains(kw) }) }) {
                 out.append(EpgHighlightItem(channel: ch, program: soon, isFollowed: true, isLive: false))
             }
         }

@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CoreMedia
 import MediaPlayer
 import SwiftUI
 import UIKit
